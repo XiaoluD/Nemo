@@ -570,6 +570,16 @@ Section Install
         ${AndIf} $1 != $INSTDIR
         ${AndIf} ${FileExists} "$1\uninstall.exe"
           ExecWait '"$1\uninstall.exe" /S' $2
+          ; Uninstallers shipped before the RMDir /r change below only delete
+          ; the files their own template lists.  An old leftover (for example
+          ; a VC runtime DLL from an earlier bundle) therefore survives and
+          ; keeps the whole per-user folder alive.  Finish the job here too,
+          ; but only for our two dedicated default folders so that files the
+          ; user keeps next to the app in a custom folder are never touched.
+          ${If} $1 == "$LOCALAPPDATA\${PRODUCTNAME}"
+          ${OrIf} $1 == "$PROGRAMFILES64\NemoTV"
+            RMDir /r "$1"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -731,7 +741,19 @@ Section Uninstall
   {{#each resources_ancestors}}
   RMDir /REBOOTOK "$INSTDIR\\{{this}}"
   {{/each}}
-  RMDir "$INSTDIR"
+  ; Remove the app directory itself.  Releases before 2.1.4 shipped an older
+  ; set of VC runtime DLLs (e.g. vccorlib140.dll, vcruntime140_threads.dll);
+  ; the current template no longer lists them, so the plain RMDir failed on
+  ; the non-empty folder and left the whole install directory behind after an
+  ; uninstall or a scope switch.  Our two dedicated default folders belong to
+  ; the app alone, so wipe them recursively; a custom folder keeps the plain
+  ; RMDir so user files stored next to the app are never touched.
+  ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${OrIf} $INSTDIR == "$PROGRAMFILES64\NemoTV"
+    RMDir /r "$INSTDIR"
+  ${Else}
+    RMDir "$INSTDIR"
+  ${EndIf}
 
   ; Remove shortcuts if not updating
   ${If} $UpdateMode <> 1
