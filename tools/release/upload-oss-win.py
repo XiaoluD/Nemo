@@ -18,9 +18,15 @@
     python3 tools/release/upload-oss-win.py v2.1.4 --dry-run
 
 上传顺序（**不能乱**，客户端按「先见包、后见 manifest」被服务）：
-    1. releases/{tag}/nemo-full-x64.zip          主资产
-    2. releases/{tag}/nemo-full-x64.zip.sha256   校验清单（幂等重传）
-    3. latest-win.json                           最后写 —— 这一笔落地前，Windows 客户端看不到新版本
+    1. releases/{tag}/nemo-full-x64.zip              更新 zip（旧客户端换包更新仍在用）
+    2. releases/{tag}/nemo-full-x64.zip.sha256       校验清单（幂等重传）
+    3. releases/{tag}/nemo-full-x64-setup.exe        安装包（新客户端应用内更新 = 下载它 + 静默安装）
+    4. releases/{tag}/nemo-full-x64-setup.exe.sha256 校验清单
+    5. latest-win.json                               最后写 —— 这一笔落地前，Windows 客户端看不到新版本
+
+manifest 同时带两套资产，互相独立、任一坏掉不影响另一条路：
+    url / sha256 / size       → zip（旧客户端只认这三个字段，必须原样保留）
+    setup.url / sha256 / size → 安装包（2.1.4 之后的新客户端优先走它）
 
 环境变量：
     ALIYUN_OSS_AK / ALIYUN_OSS_SK   RAM 用户（自定义策略只授这个桶的 Get/Put/List）的密钥，
@@ -53,6 +59,7 @@ for _stream in (sys.stdout, sys.stderr):
 DEFAULT_BUCKET = "xiaochouyu-nemo"
 DEFAULT_ENDPOINT = "https://oss-cn-shanghai.aliyuncs.com"
 ASSET = "nemo-full-x64.zip"
+SETUP_ASSET = "nemo-full-x64-setup.exe"
 MANIFEST_KEY = "latest-win.json"
 
 # 一年：releases/{tag}/ 下的对象内容永不改变（tag 不可变），让浏览器 / 代理放心缓存
@@ -98,6 +105,22 @@ def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str):
     size = zip_path.stat().st_size
     prefix = f"releases/{tag}"
     base = base_url.rstrip("/")
+
+    # 安装包：和应用内更新同一条底线 —— 缺文件 / 缺清单 / 哈希对不上都拒绝上传，
+    # 不能出现「manifest 指向一个 sha 不符或根本不存在的 setup.exe」。
+    setup_path = dist / SETUP_ASSET
+    setup_sha_path = dist / f"{SETUP_ASSET}.sha256"
+    for p in (setup_path, setup_sha_path):
+        if not p.is_file():
+            die(f"找不到 {p} —— 先在仓库根目录跑完 scripts/package-windows.ps1（会产出 dist\\{SETUP_ASSET}）")
+    if setup_path.stat().st_size < 1024 * 1024:
+        die(f"{setup_path} 只有 {setup_path.stat().st_size} 字节，不像是完整安装包")
+    want_setup = setup_sha_path.read_text(encoding="utf-8").split()[0].strip().lower()
+    have_setup = sha256_file(setup_path)
+    if want_setup != have_setup:
+        die(f"{setup_sha_path.name}（{want_setup[:16]}…）与安装包实际 sha256（{have_setup[:16]}…）不一致，拒绝上传")
+    setup_size = setup_path.stat().st_size
+
     manifest = {
         "tag": tag,
         "version": version,
@@ -108,6 +131,13 @@ def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str):
         "url": f"{base}/{prefix}/{ASSET}",
         # 应用内更新只认阿里云 OSS 源，客户端会丢弃非 OSS 域名的候选；这里留空数组
         "mirrors": [],
+        # 新客户端（方案 B）：应用内更新 = 下载安装包 → 校验 → 静默安装并重启。
+        # 旧客户端读不到这个字段也照常走上面的 zip（字段只增不改）。
+        "setup": {
+            "url": f"{base}/{prefix}/{SETUP_ASSET}",
+            "sha256": have_setup,
+            "size": setup_size,
+        },
     }
     return {
         "version": version,
@@ -115,9 +145,15 @@ def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str):
         "sha_path": sha_path,
         "sha256": have,
         "size": size,
+        "setup_path": setup_path,
+        "setup_sha_path": setup_sha_path,
+        "setup_sha256": have_setup,
+        "setup_size": setup_size,
         "rows": [
             (f"{prefix}/{ASSET}", zip_path, {"Content-Type": "application/zip", "Cache-Control": IMMUTABLE}),
             (f"{prefix}/{ASSET}.sha256", sha_path, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": IMMUTABLE}),
+            (f"{prefix}/{SETUP_ASSET}", setup_path, {"Content-Type": "application/octet-stream", "Cache-Control": IMMUTABLE}),
+            (f"{prefix}/{SETUP_ASSET}.sha256", setup_sha_path, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": IMMUTABLE}),
             (
                 MANIFEST_KEY,
                 json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
@@ -146,6 +182,7 @@ def main():
     print(f"base url : {p['base']}")
     print(f"tag      : {args.tag} (version {p['version']})")
     print(f"asset    : {p['zip_path'].name} · {p['size']} B · sha256 {p['sha256']}")
+    print(f"setup    : {p['setup_path'].name} · {p['setup_size']} B · sha256 {p['setup_sha256']}")
     for key, payload, _ in p["rows"]:
         shape = f"{len(payload)} B" if isinstance(payload, bytes) else f"{len(payload.read_bytes())} B"
         print(f"  -> {key} ({shape})")
@@ -187,6 +224,7 @@ def main():
     if remote != p["manifest"]:
         die(f"回读 {MANIFEST_KEY} 与刚写入的不一致：{remote}")
     print(f"完成：Windows 客户端查版本将看到 {p['manifest']['tag']} → {p['manifest']['url']}")
+    print(f"      新版客户端静默安装包：{p['manifest']['setup']['url']}（{p['setup_size'] / 1048576:.1f} MB）")
     print(f"约计：一次更新下载 ≈ {p['size'] / 1048576:.1f} MB ≈ {p['size'] / 1048576 * 0.5 / 1024:.3f} 元（OSS 下行 0.5 元/GB）")
 
 

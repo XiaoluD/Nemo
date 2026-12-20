@@ -20,6 +20,18 @@
 //!   - 平台分工：macOS 读 `latest.json`、资产 `nemo-{variant}-arm64.zip`；Windows 读
 //!     `latest-win.json`、资产 `nemo-{variant}-x64.zip`（两个平台包体与 sha256 不同，
 //!     不能共用一份 manifest）。两份 manifest 都由发版脚本上传到同一个桶。
+//!
+//! **2026-12-20（方案 B）Windows 应用内更新改为「下载安装包 + 静默安装一遍」**：
+//!   - manifest 新增 `setup: {url, sha256, size}`（旧字段 `url/sha256/size` 仍是 zip，
+//!     已发布的旧客户端照常走它们，不受影响）；
+//!   - Windows `install` 优先走 `install_windows_setup`：下载 `nemo-{variant}-x64-setup.exe`
+//!     → 校验 manifest 里的 setup.sha256（缺失即拒绝）→ 写一个脱离本进程的 cmd 脚本：
+//!     等本进程退出 → 按安装范围静默运行 `setup.exe /S /UPDATE [/ALLUSERS] /D=<安装目录>`
+//!     （安装器统一负责文件、版本号、快捷方式、注册表、范围切换清理；所有用户安装由安装器
+//!     自己提权弹一次 UAC）→ 无论成功失败都重新拉起 `nemo.exe`（普通权限）；
+//!   - manifest 里没有 setup（旧 manifest / 版本对不上）时退回原来的 zip 换包流程
+//!     （`install_windows_legacy`），不把已发布的升级路径弄断。
+//!   macOS 逻辑完全不变。
 
 // Windows 编译时 mac 专属函数会有一批 dead_code / unused_imports，统一在这里放行，
 // 避免淹没真正的告警。
@@ -241,6 +253,17 @@ pub struct Manifest {
     pub url: String,
     /// 备用下载源（**只收阿里云 OSS 域名**；发版脚本现在写空数组，第三方地址一律丢弃）
     pub mirrors: Vec<String>,
+    /// 安装包资产（方案 B）：Windows 新客户端优先走它；旧 manifest 没有这个字段 → None
+    pub setup: Option<SetupAsset>,
+}
+
+/// manifest `setup` 字段：Windows 安装包（`nemo-{variant}-x64-setup.exe`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupAsset {
+    pub url: String,
+    pub sha256: String,
+    /// 仅用于展示/校验日志，可为 0（旧脚本没写时）
+    pub size: u64,
 }
 
 /// 把 `2.2.0` / `v2.2.0` 统一成带 `v` 前缀的写法。
@@ -294,7 +317,30 @@ pub fn parse_manifest(text: &str) -> Option<Manifest> {
                 .collect()
         })
         .unwrap_or_default();
-    Some(Manifest { tag: normalize_tag(tag_raw), sha256, url, mirrors })
+    // setup（安装包）是可选字段：老 manifest 没有它、mac 的 latest.json 也没有它。
+    // 字段存在但内容不合格（非 OSS 地址 / sha 不是 64 位 hex）→ 当作没有（None），
+    // Windows 退回 zip 换包流程；不因此把整份 manifest 判死，旧客户端才不会跟着遭殃。
+    let setup = v.get("setup").and_then(parse_setup_asset);
+    Some(Manifest { tag: normalize_tag(tag_raw), sha256, url, mirrors, setup })
+}
+
+/// 解析 manifest 的 `setup` 对象；任何一项不合格返回 None（不放松 OSS 与 sha 的底线）。
+fn parse_setup_asset(v: &serde_json::Value) -> Option<SetupAsset> {
+    let sha256 = v
+        .get("sha256")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let url = v.get("url").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
+    if !is_oss_asset_url(&url) {
+        return None;
+    }
+    let size = v.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
+    Some(SetupAsset { url, sha256, size })
 }
 
 /// 拉 OSS 上的 manifest。**8 秒总超时**：挂了不能把「检查更新」拖成 30 秒，
@@ -313,6 +359,25 @@ fn fetch_manifest() -> Result<Manifest, String> {
 fn oss_zip_url(variant: &str, tag: &str) -> String {
     let arch = if cfg!(windows) { "x64" } else { "arm64" };
     format!("{OSS_BASE}/releases/{tag}/nemo-{variant}-{arch}.zip")
+}
+
+/// 安装包资产的 OSS 地址：`nemo-{variant}-{arch}-setup.exe`（与 `dist/` 里 CI 产物同名）。
+fn oss_setup_url(variant: &str, tag: &str) -> String {
+    let arch = if cfg!(windows) { "x64" } else { "arm64" };
+    format!("{OSS_BASE}/releases/{tag}/nemo-{variant}-{arch}-setup.exe")
+}
+
+/// 安装包候选源（去重，**仅阿里云 OSS**）：按本机变体拼出的地址 + manifest 给的 setup.url。
+fn setup_candidates(variant: &str, tag: &str, primary: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut push = |u: String| {
+        if is_oss_asset_url(&u) && !v.contains(&u) {
+            v.push(u);
+        }
+    };
+    push(oss_setup_url(variant, tag));
+    push(primary.to_string());
+    v
 }
 
 /// 安装包候选源（去重，**仅阿里云 OSS**）：第一个永远是按本机变体拼出的 OSS 地址，
@@ -587,6 +652,30 @@ fn expected_sha256(zip_url: &str, manifest: Option<&Manifest>, tag: &str) -> Res
     Ok(hex)
 }
 
+/// 安装包的校验清单：manifest 的 `setup.sha256`（tag 对得上）优先，否则拉 `{url}.sha256`；
+/// 任何一步拿不到合法 64 位 hex → Err（fail-closed，与 zip 同一条底线）。
+fn expected_setup_sha256(
+    setup_url: &str,
+    manifest: Option<&Manifest>,
+    tag: &str,
+) -> Result<String, String> {
+    if let Some(m) = manifest {
+        if m.tag == tag {
+            if let Some(s) = &m.setup {
+                return Ok(s.sha256.clone());
+            }
+        }
+    }
+    let text = download_text(&format!("{setup_url}.sha256"), 1 << 16).map_err(|_| {
+        "安装包缺少校验清单（.sha256），已拒绝安装。请到发布页手动下载安装包".to_string()
+    })?;
+    let hex = text.split_whitespace().next().unwrap_or("").trim().to_lowercase();
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("校验清单格式非法（不是 64 位 sha256），已拒绝安装。".into());
+    }
+    Ok(hex)
+}
+
 /// 下载 + 校验（Windows 与 macOS 共用）：候选只走阿里云 OSS，逐个试；
 /// 一个候选下不下来或校验不过就换下一个，全部失败才报错（错误带最后那个候选的原因）。
 fn download_verified(
@@ -676,15 +765,298 @@ pub fn install(
     }
 }
 
-/// Windows 自更新：从阿里云 OSS 下载 `nemo-{full|lite}-x64.zip` → 校验 → `tar.exe` 解包 →
-/// 写一个替换脚本（等本进程退出后 robocopy 覆盖安装目录、删临时目录、重启）。
+/// Windows 自更新入口（方案 B）：manifest 里带 `setup` 就走安装包静默安装，
+/// 否则退回老的 zip 换包流程（`install_windows_legacy`）。
+///
+/// 为什么由 Rust 重新读 manifest 决定走哪条路、而不是信前端传来的字段：
+/// 前端发过来的 `{tag, url}` 是 Swift 时代的契约（mac 还在用），不该为 Windows
+/// 改那套字段；而且 manifest 是唯一可信来源（setup 的 sha256 也在里面）。
+#[cfg(windows)]
+fn install_windows(
+    tag: &str,
+    zip_url: &str,
+    on_progress: &mut dyn FnMut(&'static str, i64, i64),
+) -> Result<(), String> {
+    let manifest = fetch_manifest().ok();
+    let setup = manifest
+        .as_ref()
+        .filter(|m| m.tag == tag)
+        .and_then(|m| m.setup.clone());
+    if let Some(setup) = setup {
+        return install_windows_setup(tag, &setup, manifest.as_ref(), on_progress);
+    }
+    install_windows_legacy(tag, zip_url, on_progress)
+}
+
+/// 方案 B：下载安装包 → 校验 → 交给脱离进程的脚本静默跑一遍安装器 → 自动重启。
+///
+/// 为什么不像旧流程那样自己换文件：文件、版本号（注册表 DisplayVersion）、快捷方式、
+/// Uninstall 键、从单用户切到所有用户时的旧安装清理……这些规则已经全在安装器里了，
+/// 应用内更新再实现一遍就是第二套真相 —— 换包方式永远写不对版本号，而「所有用户」
+/// 安装下的文件替换还得自己申请 UAC。统一交给 setup.exe（静默）后只剩两件事：
+/// 下载校验、等本进程退出后以正确范围运行安装器并重启。
+#[cfg(windows)]
+fn install_windows_setup(
+    tag: &str,
+    setup: &SetupAsset,
+    manifest: Option<&Manifest>,
+    on_progress: &mut dyn FnMut(&'static str, i64, i64),
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    let cur_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let install_dir = cur_exe
+        .parent()
+        .ok_or("取不到安装目录")?
+        .to_path_buf();
+    let exe_path = cur_exe.clone();
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or("系统没有 LOCALAPPDATA，无法更新")?;
+    let update_root = local.join("Nemo").join("update");
+    let ver = tag.trim_start_matches('v');
+    let tmp = update_root.join(format!("v{ver}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("创建更新目录失败：{e}"))?;
+    let setup_exe = tmp.join("setup.exe");
+
+    on_progress("download", 0, -1);
+    if let Err(e) = download_verified_setup(tag, &setup.url, manifest, &setup_exe, on_progress) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+
+    on_progress("install", 0, -1);
+    // 安装范围：看注册表里哪个卸载项正好指向本安装目录（HKLM=所有用户 / HKCU=仅我）；
+    // 都指不到时按目录可写性兜底（Program Files 不可写 → 所有用户）。
+    let all_users = install_dir_is_all(&install_dir);
+    let script = update_cmd(std::process::id(), all_users);
+    let script_path = update_root.join(format!("update-v{ver}.cmd"));
+    std::fs::write(&script_path, script).map_err(|e| format!("写更新脚本失败：{e}"))?;
+    // 路径全部走环境变量（脚本纯 ASCII，见 update_cmd 的说明）。
+    let envs = update_cmd_env(&setup_exe, &install_dir, &exe_path, &tmp);
+    // DETACHED_PROCESS 0x8 | CREATE_NEW_PROCESS_GROUP 0x200：不继承本进程控制台，
+    // 本进程退出也不会把它带走（脚本里有 :wait 等本进程真正退出）。
+    // 标准句柄一律接 NUL：脚本里会拉起图形界面进程，不能让它攥着本进程的管道。
+    std::process::Command::new("cmd.exe")
+        .raw_arg(format!("/C \"\"{}\"\"", script_path.display()))
+        .envs(envs)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0000_0008 | 0x0000_0200)
+        .spawn()
+        .map_err(|e| format!("拉起更新脚本失败：{e}"))?;
+    Ok(())
+}
+
+/// 下载 + 校验安装包（仅 OSS 候选；校验不过/清单缺失都拒绝）。
+#[cfg(windows)]
+fn download_verified_setup(
+    tag: &str,
+    setup_url: &str,
+    manifest: Option<&Manifest>,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(&'static str, i64, i64),
+) -> Result<(), String> {
+    let candidates = setup_candidates(variant(), tag, setup_url);
+    let agent = download_agent();
+    let mut verified = false;
+    let mut last_err = String::new();
+    for url in &candidates {
+        // 换源清掉残片：不同源的字节不拼在一起
+        let _ = std::fs::remove_file(dest);
+        on_progress("download", 0, -1);
+        if let Err(e) = download_from_source(&agent, url, dest, |d, t| on_progress("download", d, t))
+        {
+            last_err = format!("{url}：{e}");
+            continue;
+        }
+        let expected = match expected_setup_sha256(url, manifest, tag) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = format!("{url}：{e}");
+                continue;
+            }
+        };
+        let actual = sha256_of(dest)?;
+        if expected != actual {
+            last_err = format!(
+                "{url}：安装包校验值不一致（期望 {}…，实得 {}…）",
+                &expected[..16],
+                &actual[..16]
+            );
+            continue;
+        }
+        verified = true;
+        break;
+    }
+    if !verified {
+        return Err(format!("安装包下载失败（仅阿里云 OSS 源）：{last_err}"));
+    }
+    Ok(())
+}
+
+/// 卸载项路径按安装目录归一：去引号、去尾分隔符、小写（Windows 路径大小写不敏感）。
+fn norm_dir(s: &str) -> String {
+    let s = s.trim().trim_matches('"');
+    s.trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// 从 UninstallString（`"C:\...\uninstall.exe"`）取父目录并归一；空/非法返回空串。
+fn uninstall_dir_norm(s: &str) -> String {
+    let s = s.trim().trim_matches('"');
+    match Path::new(s).parent() {
+        Some(p) => norm_dir(&p.to_string_lossy()),
+        None => String::new(),
+    }
+}
+
+/// 范围判定（纯函数，单测钉住）：
+///   1. HKLM 卸载项的 UninstallString 指向本目录 → 所有用户（all）；
+///   2. HKCU 卸载项指向本目录 → 仅我（user）；
+///   3. 两个都指不到（安装被挪过 / 注册表缺失）→ 目录不可写当 all，否则 user。
+fn scope_is_all_for(
+    hklm_uninstall: Option<&str>,
+    hkcu_uninstall: Option<&str>,
+    install_dir: &Path,
+    dir_writable: bool,
+) -> bool {
+    let want = norm_dir(&install_dir.to_string_lossy());
+    if let Some(s) = hklm_uninstall {
+        if !s.trim().is_empty() && uninstall_dir_norm(s) == want {
+            return true;
+        }
+    }
+    if let Some(s) = hkcu_uninstall {
+        if !s.trim().is_empty() && uninstall_dir_norm(s) == want {
+            return false;
+        }
+    }
+    !dir_writable
+}
+
+/// 读注册表字符串值（64 位视图；安装器 SetContext 里已 SetRegView 64，同一份视图）。
+#[cfg(windows)]
+fn reg_read_sz(
+    hive: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value: &str,
+) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    let sub: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            hive,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let n = (len as usize / 2).saturating_sub(1); // 去掉结尾 NUL
+    buf.truncate(n.min(buf.len()));
+    Some(String::from_utf16_lossy(&buf))
+}
+
+/// 当前安装是不是「所有用户」范围（HKLM 卸载项名字与安装器 `UNINSTKEY` 一致）。
+#[cfg(windows)]
+fn install_dir_is_all(install_dir: &Path) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const UNINST_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\小丑鱼";
+    let hklm = reg_read_sz(HKEY_LOCAL_MACHINE, UNINST_SUBKEY, "UninstallString");
+    let hkcu = reg_read_sz(HKEY_CURRENT_USER, UNINST_SUBKEY, "UninstallString");
+    scope_is_all_for(hklm.as_deref(), hkcu.as_deref(), install_dir, dir_writable(install_dir))
+}
+
+/// 更新脚本用**环境变量**拿路径（`spawn` 时通过 `Command::env` 传入，见 `update_cmd_env`）。
+///
+/// 为什么不再把路径直接写进 .cmd：安装目录 `%LOCALAPPDATA%\小丑鱼` 含中文，配 `chcp 65001`
+/// 时 cmd.exe 读完含多字节字符的行后文件指针会多走「每汉字 2 字节」，把**下一行的行首**
+/// 吃掉 —— 实测 `start "" "…\小丑鱼\nemo.exe"` 被读成 `"" "…\nemo.exe"`，静默安装成功了
+/// 但自动重启悄悄失效（用户名带中文时连 `tmp`/`exe` 这种原本纯 ASCII 的行也会中招）。
+/// 环境变量走进程环境块的 UTF-16 通道，批处理文本里一个非 ASCII 字节都没有，既不需要
+/// chcp 也永远碰不到这个指针 bug；脚本里只剩 ASCII，任何代码页下解码结果都一样。
+const UPD_ENV_SETUP: &str = "NEMO_UPD_SETUP";
+const UPD_ENV_DIR: &str = "NEMO_UPD_DIR";
+const UPD_ENV_EXE: &str = "NEMO_UPD_EXE";
+const UPD_ENV_TMP: &str = "NEMO_UPD_TMP";
+
+/// 脚本要读的四个路径（单测钉住取值）。
+#[cfg(windows)]
+fn update_cmd_env(
+    setup: &Path,
+    dir: &Path,
+    exe: &Path,
+    tmp: &Path,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    vec![
+        (UPD_ENV_SETUP, setup.as_os_str().to_os_string()),
+        (UPD_ENV_DIR, dir.as_os_str().to_os_string()),
+        (UPD_ENV_EXE, exe.as_os_str().to_os_string()),
+        (UPD_ENV_TMP, tmp.as_os_str().to_os_string()),
+    ]
+}
+
+/// 生成方案 B 的更新脚本（纯函数，单测钉住关键行）：
+///   等本进程退出 → 静默运行安装包（`/D=` 放最后且**不能带引号**，NSIS 规定）→
+///   无论安装成功还是失败（比如 UAC 被拒、安装器报错）都把 `nemo.exe` 拉起来，
+///   不让用户面对「窗口关了、软件没了」。
+///
+/// 重启用 `start "" "%NEMO_UPD_EXE%"` 由这个**普通权限**的 cmd 拉起：安装在 all 范围时
+/// 安装器是提权跑完的，这里天然降权，不会把应用以管理员身份拉起来。
+///
+/// 三条收尾命令写成**同一行**（`&` 串联）：安装器/`start`/`rd` 之间不再有「下一行」可被
+/// 指针错位吃掉；批处理里 cmd 会等 GUI 程序（setup.exe）退出才继续执行 `start`，
+/// 所以 `rd` 删临时目录时安装器已经跑完了。
+#[cfg(windows)]
+fn update_cmd(pid: u32, all_users: bool) -> String {
+    let all = if all_users { " /ALLUSERS" } else { "" };
+    // Everything here runs under cmd.exe, and Windows resolves bare names like
+    // `find` from PATH.  Git Bash (dev machines) puts its own GNU `find` first,
+    // which then fails on `find "1234"` and the wait loop falls through while
+    // the app is still running - so always call the System32 tools by full path.
+    let tasklist = r"%SystemRoot%\System32\tasklist.exe";
+    let findstr = r"%SystemRoot%\System32\findstr.exe";
+    let ping = r"%SystemRoot%\System32\ping.exe";
+    format!(
+        "@echo off\r\n\
+         :wait\r\n\
+         \"{tasklist}\" /FI \"PID eq {pid}\" /NH 2>nul | \"{findstr}\" /C:\"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+         \x20 \"{ping}\" -n 1 -w 400 127.0.0.1 >nul\r\n\
+         \x20 goto wait\r\n\
+         )\r\n\
+         \"%{env_setup}%\" /S /UPDATE{all} /D=%{env_dir}% & start \"\" \"%{env_exe}%\" & rd /s /q \"%{env_tmp}%\" >nul 2>nul\r\n",
+        pid = pid,
+        all = all,
+        tasklist = tasklist,
+        findstr = findstr,
+        ping = ping,
+        env_setup = UPD_ENV_SETUP,
+        env_dir = UPD_ENV_DIR,
+        env_exe = UPD_ENV_EXE,
+        env_tmp = UPD_ENV_TMP,
+    )
+}
+
+/// Windows 旧自更新（保留作回退）：从阿里云 OSS 下载 `nemo-{full|lite}-x64.zip` → 校验 →
+/// `tar.exe` 解包 → 写一个替换脚本（等本进程退出后 robocopy 覆盖安装目录、删临时目录、重启）。
 ///
 /// 为什么换包必须离开本进程：正在运行的 exe / mpv-2.dll 被系统锁着不能覆盖，
 /// 只能由一个外部 `cmd.exe` 在进程退出后动手（与 macOS 的 swap.sh 同一个思路）。
 /// 包内布局与 `scripts/package-windows.ps1` 打出的 `dist\nemo-full-x64.zip` 一致：
 /// 根目录下 `nemo.exe`、`mpv-2.dll`、`LICENSE-GPL-2.0.txt`、`web/`（以及运行库 DLL）。
 #[cfg(windows)]
-fn install_windows(
+fn install_windows_legacy(
     tag: &str,
     zip_url: &str,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
@@ -748,9 +1120,18 @@ fn install_windows(
 
     on_progress("swap", 0, -1);
     let pid = std::process::id();
-    let script = swap_cmd(pid, &pkg, &install_dir, &pkg_exe, &exe_name, &tmp);
+    // A machine-wide install ("all users on this PC", C:\Program Files\NemoTV)
+    // is read-only for the unelevated app: the swap script has to run with an
+    // administrator token (one UAC prompt) or robocopy fails with access denied
+    // and the update silently does nothing.  The script then restarts Nemo via
+    // explorer.exe so the app comes back at normal (non-admin) rights.
+    let elevated = !dir_writable(&install_dir);
+    let script = swap_cmd(pid, &pkg, &install_dir, &pkg_exe, &exe_name, &tmp, elevated);
     let script_path = update_root.join(format!("apply-v{}.cmd", tag.trim_start_matches('v')));
     std::fs::write(&script_path, script).map_err(|e| format!("写替换脚本失败：{e}"))?;
+    if elevated {
+        return launch_elevated(&script_path);
+    }
     // DETACHED_PROCESS 0x8 | CREATE_NEW_PROCESS_GROUP 0x200：不继承本进程控制台，
     // 本进程退出也不会把它带走。
     std::process::Command::new("cmd.exe")
@@ -759,6 +1140,60 @@ fn install_windows(
         .spawn()
         .map_err(|e| format!("拉起替换脚本失败：{e}"))?;
     Ok(())
+}
+
+/// 目录对当前用户是否可写：新建一个探针文件再删掉（比只看 ACL 可靠，也能识别
+/// 只读介质 / 受保护目录）。更新前用它判断要不要提权换包。
+#[cfg(windows)]
+fn dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".nemo-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 通过 UAC 以管理员身份运行换包脚本（`ShellExecuteW` + `"runas"`，隐藏控制台窗口）。
+/// 用户点「否」/ 没授权时返回可操作的错误，而不是静默失败。
+#[cfg(windows)]
+fn launch_elevated(script: &Path) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+    let cmd = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("cmd.exe");
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = cmd.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let params: Vec<u16> = format!("/C \"\"{}\"\"", script.display())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SW_HIDE = 0：提权的 cmd 不弹黑框
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if r as isize > 32 {
+        Ok(())
+    } else {
+        Err(
+            "更新需要管理员权限（当前安装在受保护目录，例如 C:\\Program Files\\NemoTV）。\
+             刚才没有获得授权，更新已取消：请重新点更新并在系统提示里选「是」，\
+             或到发布页手动下载安装包。"
+                .into(),
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -775,13 +1210,28 @@ fn tar_exe() -> PathBuf {
 }
 
 /// 生成替换脚本（纯函数，单测钉住关键行）。逐行注释见 `install_windows`。
+/// `elevated = true`：脚本以管理员身份运行（所有用户安装，目录在 Program Files），
+/// 重启新 exe 走 `explorer.exe`（由普通权限的桌面 shell 拉起，避免应用以管理员身份运行）。
 #[cfg(windows)]
-fn swap_cmd(pid: u32, pkg: &Path, dir: &Path, pkg_exe: &Path, exe_name: &str, tmp: &Path) -> String {
+fn swap_cmd(
+    pid: u32,
+    pkg: &Path,
+    dir: &Path,
+    pkg_exe: &Path,
+    exe_name: &str,
+    tmp: &Path,
+    elevated: bool,
+) -> String {
+    let relaunch = if elevated {
+        format!("explorer.exe \"{exe}\"", exe = dir.join(exe_name).display())
+    } else {
+        format!("start \"\" \"{exe}\"", exe = dir.join(exe_name).display())
+    };
     format!(
         "@echo off\r\n\
          chcp 65001 >nul\r\n\
          :wait\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         \"%SystemRoot%\\System32\\tasklist.exe\" /FI \"PID eq {pid}\" /NH 2>nul | \"%SystemRoot%\\System32\\findstr.exe\" /C:\"{pid}\" >nul\r\n\
          if not errorlevel 1 (\r\n\
          \x20 ping -n 1 -w 400 127.0.0.1 >nul\r\n\
          \x20 goto wait\r\n\
@@ -790,12 +1240,13 @@ fn swap_cmd(pid: u32, pkg: &Path, dir: &Path, pkg_exe: &Path, exe_name: &str, tm
          if errorlevel 8 xcopy \"{pkg}\\*\" \"{dir}\\\" /E /Y /I >nul\r\n\
          if not exist \"{exe}\" copy /Y \"{src}\" \"{exe}\" >nul\r\n\
          rd /s /q \"{tmp}\" >nul 2>nul\r\n\
-         start \"\" \"{exe}\"\r\n",
+         {relaunch}\r\n",
         pkg = pkg.display(),
         dir = dir.display(),
         exe = dir.join(exe_name).display(),
         src = pkg_exe.display(),
         tmp = tmp.display(),
+        relaunch = relaunch,
     )
 }
 
@@ -1112,9 +1563,261 @@ mod tests {
             sha256: sha.clone(),
             url: format!("{OSS_BASE}/releases/v2.2.0/nemo-full-x64.zip"),
             mirrors: vec![],
+            setup: None,
         };
         let got = expected_sha256(&m.url, Some(&m), "v2.2.0").unwrap();
         assert_eq!(got, sha);
+    }
+
+    /// manifest 的 `setup`（安装包资产）：合法就解析出来；内容不合格只丢 setup，
+    /// 不影响整份 manifest（旧客户端与 zip 回退路径不能被它拖死）。
+    #[test]
+    fn manifest_parses_optional_setup_asset() {
+        let zip_sha = "a".repeat(64);
+        let setup_sha = "c".repeat(64);
+        let oss_base = OSS_BASE;
+        let base = format!(
+            r#"{{
+              "tag": "v2.1.5", "sha256": "{zip_sha}",
+              "url": "{oss_base}/releases/v2.1.5/nemo-full-x64.zip", "mirrors": [],
+              "setup": {{ "url": "{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe", "sha256": "{setup_sha}", "size": 47874758 }}
+            }}"#
+        );
+        let m = parse_manifest(&base).expect("带 setup 的 manifest 必须能解析");
+        let s = m.setup.clone().expect("setup 必须被解析出来");
+        assert_eq!(s.sha256, setup_sha);
+        assert_eq!(s.size, 47874758);
+        assert!(s.url.ends_with("/releases/v2.1.5/nemo-full-x64-setup.exe"));
+        // 顶层 zip 字段不被 setup 顶掉（旧客户端只读这些）
+        assert_eq!(m.sha256, zip_sha);
+        assert!(m.url.ends_with("/releases/v2.1.5/nemo-full-x64.zip"));
+
+        // 没有 setup（老 manifest / mac 的 latest.json）→ 正常解析、setup=None
+        let no_setup = format!(
+            r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","mirrors":[]}}"#
+        );
+        assert!(parse_manifest(&no_setup).unwrap().setup.is_none());
+
+        // setup 各项不合格 → 只丢 setup，manifest 仍然可用（Windows 退回 zip 换包）
+        for bad_setup in [
+            format!(r#"{{"url":"{oss_base}/x-setup.exe","sha256":"{}"}}"#, "d".repeat(32)),
+            format!(r#"{{"url":"https://github.com/XiaoluD/Nemo/releases/download/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}"}}"#),
+            format!(r#"{{"url":"{oss_base}.evil.example/x-setup.exe","sha256":"{setup_sha}"}}"#),
+            format!(r#"{{"sha256":"{setup_sha}"}}"#),
+        ] {
+            let txt = format!(
+                r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","setup":{bad_setup}}}"#
+            );
+            let parsed = parse_manifest(&txt).unwrap_or_else(|| panic!("manifest 不该被 setup 拖死：{bad_setup}"));
+            assert!(parsed.setup.is_none(), "不合格的 setup 不该被接受：{bad_setup}");
+            assert_eq!(parsed.tag, "v2.1.5");
+        }
+    }
+
+    /// 安装包候选源与 zip 一样只认阿里云 OSS、去重。
+    #[test]
+    fn setup_candidates_only_keep_oss_sources() {
+        let oss = oss_setup_url("full", "v2.1.5");
+        assert!(oss.ends_with("/releases/v2.1.5/nemo-full-x64-setup.exe"), "{oss}");
+        assert!(is_oss_asset_url(&oss));
+        let gh = "https://github.com/XiaoluD/Nemo/releases/download/v2.1.5/nemo-full-x64-setup.exe".to_string();
+        assert_eq!(setup_candidates("full", "v2.1.5", &oss), vec![oss.clone()]);
+        assert_eq!(setup_candidates("full", "v2.1.5", &gh), vec![oss.clone()]);
+        for u in setup_candidates("full", "v2.1.5", &gh) {
+            assert!(is_oss_asset_url(&u), "混进了非 OSS 源：{u}");
+        }
+    }
+
+    /// 安装包的期望校验值取自 manifest 的 `setup.sha256`（不是 zip 的 sha256）。
+    #[test]
+    fn expected_setup_sha_uses_manifest_when_tag_matches() {
+        let zip_sha = "a".repeat(64);
+        let setup_sha = "c".repeat(64);
+        let m = Manifest {
+            tag: "v2.1.5".into(),
+            sha256: zip_sha,
+            url: format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64.zip"),
+            mirrors: vec![],
+            setup: Some(SetupAsset {
+                url: format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64-setup.exe"),
+                sha256: setup_sha.clone(),
+                size: 1,
+            }),
+        };
+        let got = expected_setup_sha256(
+            &format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64-setup.exe"),
+            Some(&m),
+            "v2.1.5",
+        )
+        .unwrap();
+        assert_eq!(got, setup_sha, "必须用 setup.sha256，不能误用 zip 的 sha256");
+    }
+
+    /// 安装范围判定：HKLM 卸载项指向本目录 = 所有用户；HKCU 指向本目录 = 仅我；
+    /// 都指不到才看目录可写性。路径大小写/引号/尾斜杠不影响判断。
+    #[test]
+    fn scope_detection_matches_registry_entries() {
+        let all_dir = Path::new(r"C:\Program Files\NemoTV");
+        let user_dir = Path::new(r"C:\Users\u\AppData\Local\小丑鱼");
+
+        // HKLM 指向 Program Files\NemoTV → all（哪怕当前令牌碰巧能写）
+        assert!(scope_is_all_for(
+            Some(r#""C:\Program Files\NemoTV\uninstall.exe""#),
+            None,
+            all_dir,
+            true
+        ));
+        // 仅 HKCU 指向本目录 → user（哪怕目录不可写，比如用户自选的受保护目录）
+        assert!(!scope_is_all_for(
+            None,
+            Some(r#""C:\Users\u\AppData\Local\小丑鱼\uninstall.exe""#),
+            user_dir,
+            false
+        ));
+        // 所有用户装在用户可写的自定义目录：HKLM 说了算 → 仍走 /ALLUSERS
+        let custom = Path::new(r"D:\Apps\Nemo");
+        assert!(scope_is_all_for(
+            Some(r#""D:\Apps\Nemo\uninstall.exe""#),
+            None,
+            custom,
+            true
+        ));
+        // 大小写 / 斜杠 / 双引号不敏感
+        assert!(scope_is_all_for(
+            Some(r#""c:\program files\nemotv\uninstall.exe""#),
+            None,
+            Path::new(r"C:\Program Files\NemoTV\"),
+            true
+        ));
+        // HKLM 指向别处（残留键）而 HKCU 指向本目录 → user
+        assert!(!scope_is_all_for(
+            Some(r#""C:\Program Files\NemoTV\uninstall.exe""#),
+            Some(r#""C:\Users\u\AppData\Local\小丑鱼\uninstall.exe""#),
+            user_dir,
+            true
+        ));
+        // 都指不到 → 目录不可写当 all，可写当 user
+        assert!(scope_is_all_for(None, None, Path::new(r"C:\Somewhere"), false));
+        assert!(!scope_is_all_for(None, None, Path::new(r"C:\Somewhere"), true));
+    }
+
+    /// 方案 B 的更新脚本：等进程退出 → 静默跑安装器（/D= 放最后且**不带引号**）→
+    /// 拉起 nemo.exe → 清理临时目录；all 范围带 /ALLUSERS。
+    /// 脚本必须**纯 ASCII**（路径走环境变量）：含中文的行 + chcp 65001 会让 cmd 吃掉
+    /// 下一行行首（实测把 `start ""` 吃成 `""`，自动重启静默失效）。
+    #[cfg(windows)]
+    #[test]
+    fn update_cmd_runs_setup_silently_and_restarts() {
+        let user = update_cmd(1234, false);
+        assert!(user.starts_with("@echo off\r\n"), "批处理要 CRLF：{user}");
+        assert!(user.is_ascii(), "脚本必须纯 ASCII：{user}");
+        assert!(!user.contains("chcp"), "纯 ASCII 脚本不需要 chcp：{user}");
+        assert!(user.contains("PID eq 1234"), "必须等本进程退出：{user}");
+        assert!(
+            user.contains(r#""%NEMO_UPD_SETUP%" /S /UPDATE /D=%NEMO_UPD_DIR%"#),
+            "单用户：静默更新、/D= 必须是最后一个参数且不带引号：{user}"
+        );
+        assert!(!user.contains("/ALLUSERS"), "单用户不该带 /ALLUSERS：{user}");
+        assert!(user.contains(r#"start "" "%NEMO_UPD_EXE%""#), "装完要自动重启：{user}");
+        assert!(user.contains(r#"rd /s /q "%NEMO_UPD_TMP%""#), "应清理临时目录：{user}");
+        assert!(!user.contains(" /R"), "重启交给脚本 start，不依赖安装器的 /R：{user}");
+        // 安装 / 重启 / 清理必须在同一行末尾：中间不能再有「下一行」被指针错位吃掉
+        let tail = user.lines().last().unwrap_or("");
+        assert!(
+            tail.contains(
+                r#""%NEMO_UPD_SETUP%" /S /UPDATE /D=%NEMO_UPD_DIR% & start "" "%NEMO_UPD_EXE%" & rd /s /q "%NEMO_UPD_TMP%" >nul 2>nul"#
+            ),
+            "收尾三步必须同行用 & 串联：{tail}"
+        );
+
+        let all = update_cmd(77, true);
+        assert!(
+            all.contains(r#""%NEMO_UPD_SETUP%" /S /UPDATE /ALLUSERS /D=%NEMO_UPD_DIR%"#),
+            "所有用户：带 /ALLUSERS（安装器自己弹 UAC），/D= 仍放最后且不带引号：{all}"
+        );
+        assert!(
+            all.contains(r#"start "" "%NEMO_UPD_EXE%""#),
+            "安装器提权跑完后由普通权限的脚本重启（降权）：{all}"
+        );
+
+        // 环境变量 = 传入的四个路径（含中文的安装目录原样保留）
+        let envs = update_cmd_env(
+            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5\setup.exe"),
+            Path::new(r"C:\Users\u\AppData\Local\小丑鱼"),
+            Path::new(r"C:\Users\u\AppData\Local\小丑鱼\nemo.exe"),
+            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5"),
+        );
+        let get = |k: &str| {
+            envs.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(get("NEMO_UPD_SETUP"), r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5\setup.exe");
+        assert_eq!(get("NEMO_UPD_DIR"), r"C:\Users\u\AppData\Local\小丑鱼");
+        assert_eq!(get("NEMO_UPD_EXE"), r"C:\Users\u\AppData\Local\小丑鱼\nemo.exe");
+        assert_eq!(get("NEMO_UPD_TMP"), r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5");
+    }
+
+    #[cfg(windows)]
+    fn nemo_pids() -> Vec<u32> {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq nemo.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        out.lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("\"nemo.exe\""))
+            .filter_map(|l| l.split("\",\"").nth(1).and_then(|s| s.trim_matches('"').parse::<u32>().ok()))
+            .collect()
+    }
+
+    /// 真机手动端到端（默认不跑：会真的装一遍本机安装 + 弹应用窗口）：
+    /// 先用 `%LOCALAPPDATA%\Nemo\update\v2.1.4\setup.exe` 备好安装包，再用真实的
+    /// `update_cmd` 生成脚本并执行 → 静默跑安装器 → 确认临时目录被清理、nemo.exe 真被拉起。
+    /// 运行：`cargo test --bin nemo manual_update_cmd -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[ignore]
+    #[test]
+    fn manual_update_cmd_runs_real_installer() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"));
+        let tmp = local.join("Nemo").join("update").join("v2.1.4");
+        let setup_src = tmp.join("setup.exe");
+        assert!(setup_src.is_file(), "先把安装包放到 {}", setup_src.display());
+        let dir = local.join("小丑鱼");
+        let exe = dir.join("nemo.exe");
+        let script = update_cmd(999999, false);
+        let script_path = tmp.parent().unwrap().join("update-e2e.cmd");
+        std::fs::write(&script_path, &script).unwrap();
+        let before = nemo_pids();
+        // stdio 全接 NUL：脚本 start 出来的 nemo.exe 会继承句柄，接管道会让测试挂住
+        let st = std::process::Command::new("cmd.exe")
+            .arg("/C")
+            .arg(&script_path)
+            .envs(update_cmd_env(&setup_src, &dir, &exe, &tmp))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        println!("script exit: {st:?}");
+        assert!(st.success(), "更新脚本退出码非 0");
+        assert!(!tmp.exists(), "临时目录没被清理：{}", tmp.display());
+        assert!(exe.is_file(), "nemo.exe 不存在：{}", exe.display());
+        // 关键断言：脚本最后一步真的把 nemo.exe 拉起来了（指针错位那会儿就是这里静默失败）
+        let mut started = Vec::new();
+        for _ in 0..100 {
+            started = nemo_pids().into_iter().filter(|p| !before.contains(p)).collect();
+            if !started.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        println!("restarted nemo.exe pid: {started:?}");
+        assert!(!started.is_empty(), "安装完没有自动重启 nemo.exe");
+        for p in &started {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &p.to_string()]).status();
+        }
     }
 
     /// 哈希计算的路径污染回归：路径里带一堆 hex 字符（abcdef0123456789）不能影响结果。
@@ -1173,6 +1876,7 @@ mod tests {
             Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.2.0\pkg\nemo.exe"),
             "nemo.exe",
             Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.2.0"),
+            false,
         );
         assert!(s.contains("PID eq 4242"), "必须等本进程退出：{s}");
         assert!(s.contains("robocopy") && s.contains("/E /IS /IT"), "必须整目录覆盖：{s}");
@@ -1180,5 +1884,45 @@ mod tests {
         assert!(s.contains(r#"start "" "C:\Users\u\AppData\Local\Nemo\nemo.exe""#), "必须重启：{s}");
         assert!(s.contains(r#"rd /s /q "C:\Users\u\AppData\Local\Nemo\update\v2.2.0""#), "应清理临时目录：{s}");
         assert!(s.starts_with("@echo off\r\n"), "批处理要 CRLF：{s}");
+    }
+
+    /// 所有用户安装（Program Files）的换包脚本：以管理员身份跑，重启新 exe 必须经
+    /// explorer.exe（普通权限），不能用 `start` 把应用以管理员身份拉起来。
+    #[cfg(windows)]
+    #[test]
+    fn elevated_swap_cmd_relaunches_via_explorer() {
+        let s = swap_cmd(
+            77,
+            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.2.0\pkg"),
+            Path::new(r"C:\Program Files\NemoTV"),
+            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.2.0\pkg\nemo.exe"),
+            "nemo.exe",
+            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.2.0"),
+            true,
+        );
+        assert!(s.contains(r#"robocopy "C:\Users\u\AppData\Local\Nemo\update\v2.2.0\pkg" "C:\Program Files\NemoTV""#), "{s}");
+        assert!(s.contains(r#"explorer.exe "C:\Program Files\NemoTV\nemo.exe""#), "提权后要用 explorer 降权重启：{s}");
+        assert!(!s.contains(r#"start """#), "提权脚本里不能再出现 start：{s}");
+    }
+
+    /// 可写性探测：用户临时目录可写，Windows 的受保护目录（非管理员令牌下）不可写。
+    #[cfg(windows)]
+    #[test]
+    fn dir_writable_distinguishes_user_temp_from_program_files() {
+        let tmp = std::env::temp_dir();
+        assert!(dir_writable(&tmp), "临时目录应可写：{}", tmp.display());
+        let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        let probe_dir = pf.join("NemoTV");
+        if probe_dir.is_dir() {
+            // 只在确实没有管理员权限时断言；以管理员跑的 CI 上 Program Files 是可写的
+            let token_elevated = std::process::Command::new("net")
+                .args(["session"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !token_elevated {
+                assert!(!dir_writable(&probe_dir), "非提权令牌下 Program Files 不应可写");
+            }
+        }
     }
 }

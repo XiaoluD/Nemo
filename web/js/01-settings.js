@@ -29,6 +29,9 @@ const storedSettings = store.json(SET_KEY, {});
 const SETTINGS_DEFAULTS = Object.freeze({
   theme: 'light', density: 'normal', resume: true, hwdec: true, hq: 'off',
   hotkeys: true, autoCheck: true, autoInstall: true, favOnly: false, nameSort: false,
+  // skippedVersion：用户点了「跳过这个版本」的 tag（如 'v2.1.5'）。只跳过这一个版本 ——
+  // 更高的版本照常提示；空串 = 没跳过。放进 settings 所以导出/导入/恢复默认都跟着走。
+  skippedVersion: '',
     // skin：配色皮肤（2026-12-13 十五改），'default'（中性灰）| 'graphite'（冷灰）| 'paper'（米黄宣纸）。
     // **与 theme 正交**：theme 管明暗（light/dark/system），skin 管色相与冷暖。
     // 合成一档的话「跟随系统」就没法回答「系统切深色时用哪个皮肤」，见 theme.css 的皮肤块。

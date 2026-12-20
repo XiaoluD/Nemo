@@ -84,6 +84,7 @@ const UPD_TITLE = {
   download: '正在下载更新',
   unknown: '正在下载更新',
   unzip: '正在解压…',
+  install: '正在安装更新',
   swap: '即将重启…',
   error: '更新失败',
 };
@@ -91,6 +92,7 @@ const UPD_NOTE = {
   download: '完成后自动重启，不会打断正在看的直播',
   unknown: '服务器没给文件总长，只能显示已下载量',
   unzip: '安装包已下完，正在解压（这一步没有细分进度）',
+  install: '马上运行安装程序并自动重启，画面会闪一下',
   swap: '马上重启，画面会闪一下',
   error: '重试会重新下载整个安装包（没有断点续传）',
 };
@@ -111,7 +113,7 @@ function updDlgPaint(stage, pctText, meta) {
   if (note) note.textContent = UPD_NOTE[stage] || UPD_NOTE.download;
 
   // 步骤条：1 检查（进来时已完成）· 2 下载 · 3 安装
-  const cur = stage === 'download' || stage === 'unknown' ? 2 : (stage === 'unzip' ? 3 : 0);
+  const cur = stage === 'download' || stage === 'unknown' ? 2 : ((stage === 'unzip' || stage === 'install') ? 3 : 0);
   const allDone = stage === 'swap';   // 替换阶段三步全绿，没有「当前」
   d.querySelectorAll('[data-upd-step]').forEach((el) => {
     const n = Number(el.getAttribute('data-upd-step')) || 0;
@@ -201,6 +203,14 @@ window.__upd = function (stage, done, total) {
       if (updState.collapsed) updStrip(100); else updStripHide();
       setUpdateText('正在解压…', true);
       if (detail) detail.textContent = '下载完成，正在解压安装包';
+    } else if (stage === 'install') {
+      // 方案 B（Windows）：安装包已下完并校验通过，交给安装器静默装一遍然后自动重启。
+      // 这一段在原生侧只是眨眼之间（脚本拉起后 App 就退出），文案说清「马上重启」。
+      updState.pct = 100;
+      updDlgPaint('install', '100%', '下载完成，正在安装并自动重启');
+      if (updState.collapsed) updStrip(100); else updStripHide();
+      setUpdateText('正在安装…', true);
+      if (detail) detail.textContent = '下载完成，正在安装并自动重启';
     } else if (stage === 'swap') {
       updState.pct = 100;
       updDlgPaint('swap', '100%', '正在替换应用，稍后会自动重启');
@@ -230,11 +240,22 @@ window.__updErr = function (msg) {
     // 安装线程已退出（原生在 emit updErr 之前已释放单飞锁），允许重试
     updState.installing = false;
     updState.checking = false;
+    updSyncSkip();   // 失败后待装版本还在，把「跳过此版本」放回来
     updDlgShow();
     updDlgPaint('error', '—', String(msg || '未知原因'));
     if (typeof toast === 'function') toast('更新失败：' + (msg || '未知原因'));
   } catch (e) { /* 同上 */ }
 };
+
+/* 待装版本（有值时升级按钮＝「升级到 vX」，并显示「跳过此版本」）。
+   放模块级是因为 __updErr（原生失败回调）和跳过逻辑都要动它。 */
+let updPending = null;
+
+/* 「跳过此版本」只在该版本待装、且没在安装时出现。 */
+function updSyncSkip() {
+  const b = $('setSkipUpdate');
+  if (b) b.hidden = !(updPending && !updState.installing);
+}
 
 /* 应用自更新：检查阿里云 OSS 上的版本清单 → 可升级时按钮变成「升级到 vX.Y.Z」 */
 function setupAppUpdate() {
@@ -242,14 +263,14 @@ function setupAppUpdate() {
   try {
     const btn = $('checkupd');
     if (!nativeBridge) return;
-    let pending = null;
+    const skipBtn = $('setSkipUpdate');
 
     const reset = (text) => {
       // 先给结果，2.5 秒后回到待命文案。pending 存在时**不动** disabled ——
       // 那颗键能不能点是「有没有待装版本」决定的，不该被一次提示重置掉。
       setUpdateText(text, true);
       setTimeout(() => {
-        if (pending) setUpdateText('升级到 ' + pending.tag);
+        if (updPending) setUpdateText('升级到 ' + updPending.tag);
         else setUpdateText('检查更新', false);
       }, 2500);
     };
@@ -259,6 +280,7 @@ function setupAppUpdate() {
       if (!info || !info.zipURL || updState.installing) return;
       updState.installing = true;
       updState.checking = false;
+      updSyncSkip();   // 安装中不给跳过
       setUpdateText('准备下载…', true);
       try {
         await nativeBridge.postMessage({
@@ -268,6 +290,7 @@ function setupAppUpdate() {
         // 装包失败原先会让按钮永久钉在「更新中，即将重启…」——用户只能重启 App。
         // 这里复位并说明原因（契约 §7：失败提示必须带原因）。
         updState.installing = false;
+        updSyncSkip();
         setUpdateText('升级到 ' + info.tag, false);
         bus.emit(EV.uiToast, { text: '更新失败：' + ((e && e.message) || e) });
         try {
@@ -280,10 +303,10 @@ function setupAppUpdate() {
     btn._check = async function ({ silent } = {}) {
       // 正在安装 / 已有待装版本（静默定时器晚到）→ 不再重复查、更不重复装
       if (updState.installing) return null;
-      if (updState.checking) return pending;
-      if (pending) {
-        if (!silent) setUpdateText('升级到 ' + pending.tag, false);
-        return pending;
+      if (updState.checking) return updPending;
+      if (updPending) {
+        if (!silent) setUpdateText('升级到 ' + updPending.tag, false);
+        return updPending;
       }
       updState.checking = true;
       try {
@@ -303,7 +326,14 @@ function setupAppUpdate() {
           if (!silent) reset('已是最新');
           return null;
         }
-        pending = r;
+        // 「跳过这个版本」：只对这一个 tag 生效。静默检查完全不打扰（不标亮、不自动装）；
+        // 用户手动点检查时明说已跳过；更高版本 tag 不同，照常提示。
+        if (settings.skippedVersion && r.tag === settings.skippedVersion) {
+          if (!silent) reset('已跳过 ' + r.tag);
+          return null;
+        }
+        updPending = r;
+        updSyncSkip();
         setUpdateText('升级到 ' + r.tag, false);
         btn.classList.add('ok');
         if (settings.autoInstall) {
@@ -320,8 +350,8 @@ function setupAppUpdate() {
     };
 
     btn.addEventListener('click', async () => {
-      if (pending) {
-        await startInstall(pending);
+      if (updPending) {
+        await startInstall(updPending);
         return; // App 会自行退出并换包重启
       }
       if (updState.checking || updState.installing) return;
@@ -329,14 +359,29 @@ function setupAppUpdate() {
       btn._check();
     });
 
+    /* 「跳过此版本」：记下 tag 并落进 settings（导出/导入/恢复默认都跟着走），
+       清掉待装版本与按钮标亮。下次检查若还是这个版本就不提示，更高版本照常。 */
+    if (skipBtn) {
+      skipBtn.addEventListener('click', () => {
+        if (!updPending || updState.installing) return;
+        const tag = updPending.tag;
+        updPending = null;
+        saveSettings({ skippedVersion: tag });
+        btn.classList.remove('ok');
+        updSyncSkip();
+        reset('已跳过 ' + tag);
+        if (typeof toast === 'function') toast('已跳过 ' + tag + '，更高版本发布时仍会提示');
+      });
+    }
+
     /* 失败态的「重试」：再走一次 install。原生没有断点续传（每次 install 都先删掉半包
        重下），所以说明文字写的是「重试会重新下载」，不能写成「接着下」——
        这类文案一旦说了假话，用户下次就不信那个百分比了。 */
     const retryBtn = $('updDlgRetry');
     if (retryBtn) {
       retryBtn.addEventListener('click', async () => {
-        if (!pending || updState.installing) return;
-        await startInstall(pending);
+        if (!updPending || updState.installing) return;
+        await startInstall(updPending);
       });
     }
   } catch (e) {

@@ -22,13 +22,14 @@
  *
  *   ../../../../_tools/zig/ziglang/zig.exe cc -target x86-windows-gnu -shared -O2 \
  *     -o ../plugins/x86-unicode/NemoWiz.dll nemowiz.c \
- *     -lgdiplus -luser32 -lgdi32 -lole32 -luuid -lshell32
+ *     -lgdiplus -luser32 -lgdi32 -lole32 -luuid -lshell32 -ladvapi32
  *
  * (delete the emitted NemoWiz.pdb / nemowiz.lib afterwards; only the DLL is
  * tracked).  Pure C + GDI+ flat API: no C++ runtime, the DLL unloads cleanly.
  */
 #include "wiz_gfx.h"
 #include <objbase.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 
@@ -99,8 +100,17 @@ enum {
     IT_CANCEL, IT_NEXT, IT_BACK, IT_INSTALL, IT_CHANGE,
     IT_PILL_DESK, IT_PILL_START, IT_PILL_RUN,
     IT_CANCEL_INSTALL, IT_CLOSE_ERR, IT_DONE, IT_LAUNCH,
-    IT_LANG_ZH, IT_LANG_EN
+    IT_LANG_ZH, IT_LANG_EN,
+    IT_MODE_USER, IT_MODE_ALL
 };
+
+/* Who the install is for.  MODE_USER: per-user install into %LOCALAPPDATA%,
+ * no elevation (the installer manifest is asInvoker).  MODE_ALL: machine-wide
+ * install into C:\Program Files\NemoTV; the wizard only picks the folder and
+ * then hands over to an elevated copy of setup.exe (/ALLUSERS), which owns the
+ * actual Program Files + HKLM + all-users shortcut work. */
+enum { MODE_USER = 0, MODE_ALL = 1 };
+#define MAX_ITEMS 14
 
 typedef struct { int id; float x, y, w, h; int disabled; } Item;
 
@@ -123,6 +133,8 @@ typedef struct {
     wchar_t verKind[16];        /* "new" | "same" | "upgrade" | "downgrade" (from wizard.nsh) */
     wchar_t instDir[600];
     wchar_t defaultDir[600];    /* per-user default folder offered when instDir is not writable */
+    wchar_t sharedDir[600];     /* all-users default folder: %ProgramFiles%\NemoTV */
+    int mode;                   /* MODE_USER | MODE_ALL */
     unsigned long long requiredBytes;
     wchar_t pkgSize[32];        /* e.g. "47.4 MB" */
 
@@ -144,7 +156,7 @@ typedef struct {
 
     /* interaction */
     int hot, pressed, focus, kbd, tracking;
-    Item items[10];
+    Item items[MAX_ITEMS];
     int nitems;
     int primaryId;
 
@@ -306,6 +318,74 @@ static int dir_writable(const wchar_t *dir)
     return 1;
 }
 
+/* Is the current process running with an elevated (administrator) token?
+ * The installer manifest is asInvoker, so the interactive wizard is never
+ * elevated; only the /ALLUSERS child copy of setup.exe is. */
+static int is_elevated(void)
+{
+    HANDLE tok = NULL;
+    TOKEN_ELEVATION te;
+    DWORD n = 0;
+    int r = 0;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        if (GetTokenInformation(tok, TokenElevation, &te, sizeof(te), &n)) r = te.TokenIsElevated ? 1 : 0;
+        CloseHandle(tok);
+    }
+    return r;
+}
+
+/* Start `file` with `params` through the UAC "runas" verb.  Returns 1 when the
+ * elevated child was started, 0 when the user declined the UAC prompt (or the
+ * launch failed).  wait != 0 blocks until that child exits and reports its exit
+ * code through *exitcode (used by the uninstaller hand-over so the caller can
+ * clean up afterwards). */
+static int run_elevated(const wchar_t *file, const wchar_t *params, int wait, DWORD *exitcode)
+{
+    SHELLEXECUTEINFOW sei;
+    if (!file || !file[0]) return 0;
+    ZeroMemory(&sei, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"runas";
+    sei.lpFile = file;
+    sei.lpParameters = params && params[0] ? params : NULL;
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) return 0;
+    if (wait) {
+        DWORD ec = 0;
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        if (GetExitCodeProcess(sei.hProcess, &ec) && exitcode) *exitcode = ec;
+    }
+    CloseHandle(sei.hProcess);
+    return 1;
+}
+
+/* Localised message box the scripts can call without carrying UTF-8 strings
+ * (NSIS scripts here stay ASCII-only; the plugin owns every localised word). */
+static void info_box(const wchar_t *key)
+{
+    int zhUi = W.appVer[0] ? W.isZh : 1;   /* before Page1 nothing is loaded: default to Chinese */
+    if (lstrcmpW(key, L"needadmin") == 0) {
+        MessageBoxW(NULL,
+            zhUi ? L"安装给所有用户需要管理员权限。\n\n刚才没有获得管理员授权，安装已取消。\n如仍要装给所有用户，请重新点「开始安装」并在系统弹出的确认框里选「是」；或改用「仅我使用」。"
+                 : L"Installing for all users needs administrator rights.\n\nAdministrator approval was not granted, so setup stopped.\nClick Install again and choose Yes in the Windows prompt, or pick \"Only me\".",
+            zhUi ? L"需要管理员权限" : L"Administrator rights needed",
+            MB_ICONWARNING | MB_OK);
+    } else if (lstrcmpW(key, L"needadmin_remove") == 0) {
+        MessageBoxW(NULL,
+            zhUi ? L"这台电脑上原来是为「所有用户」安装的（程序在 C:\\Program Files\\NemoTV）。\n\n改为「仅我使用」需要管理员权限先把旧版本卸载掉，刚才没有获得授权，安装已取消。\n请重新点「开始安装」并在系统确认框里选「是」，或者继续选择「本机所有用户」。"
+                 : L"Nemo was previously installed for all users (in C:\\Program Files\\NemoTV).\n\nSwitching to \"Only me\" needs administrator rights to remove that copy first. Approval was not granted, so setup stopped.\nClick Install again and choose Yes in the Windows prompt, or keep \"All users on this PC\".",
+            zhUi ? L"需要管理员权限" : L"Administrator rights needed",
+            MB_ICONWARNING | MB_OK);
+    } else if (lstrcmpW(key, L"needadmin_uninstall") == 0) {
+        MessageBoxW(NULL,
+            zhUi ? L"小丑鱼是为「本机所有用户」安装的，卸载需要管理员权限。\n\n刚才没有获得授权，卸载已取消。"
+                 : L"Nemo is installed for all users on this PC; uninstalling it needs administrator rights.\n\nApproval was not granted, so uninstall stopped.",
+            zhUi ? L"需要管理员权限" : L"Administrator rights needed",
+            MB_ICONWARNING | MB_OK);
+    }
+}
+
 /* Append src to dst (dst always stays NUL-terminated). */
 static void wcat(wchar_t *dst, int cap, const wchar_t *src)
 {
@@ -452,7 +532,7 @@ static void render_and_update(void)
 
 static void add_item(int id, float x, float y, float w, float h, int disabled)
 {
-    if (W.nitems >= 10) return;
+    if (W.nitems >= MAX_ITEMS) return;
     Item *it = &W.items[W.nitems++];
     it->id = id; it->x = x; it->y = y; it->w = w; it->h = h; it->disabled = disabled;
 }
@@ -497,6 +577,7 @@ static void focus_list(int *ids, int *n)
     *n = 0;
     if (W.state == ST_WELCOME) { ids[(*n)++] = IT_CANCEL; ids[(*n)++] = IT_NEXT; }
     else if (W.state == ST_OPTIONS) {
+        ids[(*n)++] = IT_MODE_USER; ids[(*n)++] = IT_MODE_ALL;
         ids[(*n)++] = IT_CHANGE; ids[(*n)++] = IT_PILL_DESK; ids[(*n)++] = IT_PILL_START; ids[(*n)++] = IT_PILL_RUN;
         ids[(*n)++] = IT_BACK; ids[(*n)++] = IT_INSTALL;
     } else if (W.state == ST_DONE) {
@@ -819,19 +900,38 @@ static void render_options(void)
     float y = 48.0f;   /* below the language switch (y 14..40) */
 
     /* title */
-    float titleTop = y + 10.0f, hTitle = 20.0f * 1.3f;
+    float titleTop = y + 8.0f, hTitle = 20.0f * 1.3f;
     wtext(zh(L"安装到哪个文件夹？", L"Where should Nemo be installed?"), x0, titleTop + hTitle / 2.0f, 20.0f, 1, 0, ARGB_RGB(0xF4, 0xEC, 0xE6), 0);
     y = titleTop + hTitle;
 
-    /* sub */
-    float subTop = y + 3.0f, hSub = 12.5f * 1.55f;
-    wtext(zh(L"只装给当前用户，不需要管理员权限；升级时会沿用这个位置。",
-             L"For the current user only \u2014 no admin rights needed. Upgrades keep this folder."),
+    /* sub: explains the selected scope */
+    float subTop = y + 2.0f, hSub = 12.5f * 1.55f;
+    wtext(W.mode == MODE_ALL
+              ? zh(L"装给这台电脑上的所有用户：需要管理员权限，安装时会弹出系统确认框。",
+                   L"For everyone on this PC: needs admin rights \u2014 Windows asks for confirmation.")
+              : zh(L"只装给当前用户，不需要管理员权限；升级时会沿用这个位置。",
+                   L"For the current user only \u2014 no admin rights needed. Upgrades keep this folder."),
           x0, subTop + hSub / 2.0f, 12.5f, 0, 0, ARGB_RGB(0xA8, 0x91, 0x7F), 0);
     y = subTop + hSub;
 
+    /* who is it for: [仅我使用] [本机所有用户] */
+    float modeTop = y + 8.0f, modeH = 32.0f;
+    {
+        const wchar_t *lblU = zh(L"仅我使用", L"Only me");
+        const wchar_t *lblA = zh(L"本机所有用户", L"All users on this PC");
+        float px = x0, pw;
+        pw = pill_width(lblU);
+        draw_pill(lblU, px, modeTop, W.mode == MODE_USER, W.hot == IT_MODE_USER, W.pressed == IT_MODE_USER, W.kbd && W.focus == IT_MODE_USER);
+        add_item(IT_MODE_USER, px, modeTop, pw, modeH, 0);
+        px += pw + 8.0f;
+        pw = pill_width(lblA);
+        draw_pill(lblA, px, modeTop, W.mode == MODE_ALL, W.hot == IT_MODE_ALL, W.pressed == IT_MODE_ALL, W.kbd && W.focus == IT_MODE_ALL);
+        add_item(IT_MODE_ALL, px, modeTop, pw, modeH, 0);
+    }
+    y = modeTop + modeH;
+
     /* path box */
-    float boxTop = y + 16.0f, boxH = 42.0f;
+    float boxTop = y + 10.0f, boxH = 42.0f;
     fill_round(x0, boxTop, cw, boxH, 11.0f, ARGB_RGB(0x21, 0x18, 0x14));
     stroke_round(x0 + 0.5f, boxTop + 0.5f, cw - 1.0f, boxH - 1.0f, 10.5f, ARGB_RGB(0x3A, 0x2B, 0x23), 1.0f);
     draw_folder(x0 + 12.0f, boxTop + 21.0f - 8.0f, 16.0f, ARGB_RGB(0xFF, 0x7A, 0x54));
@@ -849,7 +949,7 @@ static void render_options(void)
     y = boxTop + boxH;
 
     /* meta row */
-    float metaTop = y + 9.0f, hMeta = 11.5f * 1.55f, metaCy = metaTop + hMeta / 2.0f;
+    float metaTop = y + 8.0f, hMeta = 11.5f * 1.55f, metaCy = metaTop + hMeta / 2.0f;
     {
         float mx = x0, mw, mh;
         wchar_t buf[96];
@@ -874,7 +974,7 @@ static void render_options(void)
     y = metaTop + hMeta;
 
     /* pills */
-    float pillTop = y + 14.0f, pillH = 32.0f;
+    float pillTop = y + 8.0f, pillH = 32.0f;
     {
         const wchar_t *labels[3];
         int states[3], ids[3];
@@ -893,9 +993,11 @@ static void render_options(void)
         }
     }
 
-    /* inline notice when the chosen folder is not writable by this user */
-    if (!W.dirWritable) {
-        float wy = pillTop + pillH + 17.0f;
+    /* inline notice when the chosen folder is not writable for this user.
+     * Not shown for "all users": that install runs elevated after C2, so the
+     * current (unelevated) token's write access says nothing about it. */
+    if (W.mode == MODE_USER && !W.dirWritable) {
+        float wy = pillTop + pillH + 15.0f;
         wtext(zh(L"\u25CF 这个文件夹无法写入（需要管理员权限，小丑鱼只装给当前用户）。",
                  L"\u25CF This folder needs admin rights; Nemo installs per user."),
               x0, wy, 12.0f, 1, 0, ARGB_RGB(0xFF, 0x8A, 0x8A), 0);
@@ -1339,6 +1441,27 @@ static int pick_folder(wchar_t *out, int cap)
     return got;
 }
 
+/* Recompute free space + writability after the folder or the scope changed.
+ * For MODE_ALL the elevated child will do the writing, so the current token's
+ * write access is irrelevant: treat the folder as installable. */
+static void refresh_dir_state(void)
+{
+    update_space();
+    W.dirWritable = (W.mode == MODE_ALL) ? 1 : dir_writable(W.instDir);
+}
+
+/* Switch between "only me" and "all users on this PC".  Each scope starts at
+ * its own default folder (%LOCALAPPDATA%\小丑鱼 / C:\Program Files\NemoTV);
+ * "更改…" afterwards still allows any other folder for either scope. */
+static void set_mode(int m)
+{
+    if (W.mode == m) return;
+    W.mode = m;
+    if (m == MODE_ALL) { if (W.sharedDir[0]) wcopy(W.instDir, 600, W.sharedDir); }
+    else { if (W.defaultDir[0]) wcopy(W.instDir, 600, W.defaultDir); }
+    refresh_dir_state();
+}
+
 static void apply_new_dir(const wchar_t *dir)
 {
     int n = wlen(dir);
@@ -1349,8 +1472,7 @@ static void apply_new_dir(const wchar_t *dir)
     if (wlen(tmp) < 3) return;                       /* drive root: refuse */
     if (tmp[1] == L':' && tmp[2] == L'\\' && wlen(tmp) == 3) return;
     wcopy(W.instDir, 600, tmp);
-    update_space();
-    W.dirWritable = dir_writable(W.instDir);
+    refresh_dir_state();
 }
 
 /* Ask before dropping an install that is already running.  Used by the
@@ -1453,10 +1575,12 @@ static void activate(int id)
         return;
     }
     if (W.state == ST_WELCOME) {
-        if (id == IT_NEXT) { W.dirWritable = dir_writable(W.instDir); enter_state(ST_OPTIONS); render_all(); render_and_update(); }
+        if (id == IT_NEXT) { refresh_dir_state(); enter_state(ST_OPTIONS); render_all(); render_and_update(); }
         else if (id == IT_CANCEL) { wcopy(W.action, 32, L"cancel"); W.modal_done = 1; }
     } else if (W.state == ST_OPTIONS) {
         if (id == IT_BACK) { enter_state(ST_WELCOME); render_all(); render_and_update(); }
+        else if (id == IT_MODE_USER) { set_mode(MODE_USER); render_all(); render_and_update(); }
+        else if (id == IT_MODE_ALL) { set_mode(MODE_ALL); render_all(); render_and_update(); }
         else if (id == IT_CHANGE) {
             wchar_t picked[600];
             picked[0] = 0;
@@ -1478,6 +1602,14 @@ static void activate(int id)
                 wcat(msg, 900, zh(L"\n\n请清理磁盘，或点「更改…」换到别的磁盘或文件夹。",
                                   L"\n\nFree some space, or click Change\u2026 to pick another drive or folder."));
                 MessageBoxW(W.hwnd, msg, zh(L"空间不足", L"Not enough space"), MB_ICONWARNING | MB_OK);
+                return;
+            }
+            /* All users: the elevated child of setup.exe does the writing after
+             * a UAC prompt; the wizard only reports the choice. */
+            if (W.mode == MODE_ALL) {
+                W.dirWritable = 1;
+                wcopy(W.action, 32, L"install");
+                W.modal_done = 1;
                 return;
             }
             /* Never hand a non-writable folder to Section Install: NSIS would
@@ -1510,7 +1642,7 @@ static void activate(int id)
 
 static void key_down(WPARAM vk)
 {
-    int ids[8], n = 0, i;
+    int ids[16], n = 0, i;
     focus_list(ids, &n);
     W.kbd = 1;
     if (vk == VK_TAB) {
@@ -1528,7 +1660,8 @@ static void key_down(WPARAM vk)
         /* Enter is the page's default action: clicking a pill with the mouse
          * leaves keyboard focus on that pill, and Enter must not just flip
          * the pill back (native dialogs send Enter to the default button). */
-        if (W.state == ST_OPTIONS && (target == IT_PILL_DESK || target == IT_PILL_START || target == IT_PILL_RUN))
+        if (W.state == ST_OPTIONS && (target == IT_PILL_DESK || target == IT_PILL_START || target == IT_PILL_RUN
+                                      || target == IT_MODE_USER || target == IT_MODE_ALL))
             target = W.primaryId ? W.primaryId : IT_INSTALL;
         activate(target);
         return;
@@ -1548,8 +1681,15 @@ static void key_down(WPARAM vk)
         return;
     }
     if (W.state == ST_OPTIONS && (vk == VK_LEFT || vk == VK_RIGHT)) {
-        /* left/right walk the pill toggles only when one of them has focus */
-        if (W.focus == IT_PILL_DESK || W.focus == IT_PILL_START || W.focus == IT_PILL_RUN) {
+        /* left/right walk a segmented choice only when one of its items has focus.
+         * The scope pills are a radio pair: walking them also selects, so ←/→
+         * alone switches between 仅我使用 and 本机所有用户. */
+        if (W.focus == IT_MODE_USER || W.focus == IT_MODE_ALL) {
+            int want = (vk == VK_RIGHT) ? MODE_ALL : MODE_USER;
+            W.focus = (want == MODE_ALL) ? IT_MODE_ALL : IT_MODE_USER;
+            set_mode(want);
+            render_all(); render_and_update();
+        } else if (W.focus == IT_PILL_DESK || W.focus == IT_PILL_START || W.focus == IT_PILL_RUN) {
             int order[3] = { IT_PILL_DESK, IT_PILL_START, IT_PILL_RUN };
             int cur = (W.focus == IT_PILL_DESK) ? 0 : (W.focus == IT_PILL_START ? 1 : 2);
             cur = (cur + (vk == VK_RIGHT ? 1 : 2)) % 3;
@@ -1811,12 +1951,21 @@ static const wchar_t *run_modal(int entering_state)
 /* exported NSIS plugin functions                                         */
 /* ---------------------------------------------------------------------- */
 
-/* NemoWiz::Page1 existingVersion appVersion instDir estimatedKB language versionKind defaultDir */
+/* NemoWiz::Page1 existingVersion appVersion instDir estimatedKB language versionKind defaultDir sharedDir mode
+ *
+ * defaultDir: per-user default folder (%LOCALAPPDATA%\小丑鱼)
+ * sharedDir : all-users default folder (%ProgramFiles%\NemoTV)
+ * mode      : "user"  -> interactive wizard, "仅我使用" preselected
+ *             "all"   -> interactive wizard, "本机所有用户" preselected (an
+ *                        all-users install already exists in HKLM)
+ *             "child" -> elevated /ALLUSERS copy of setup: no C1/C2, attach the
+ *                        overlay straight to C3 and report "install" */
 __declspec(dllexport) void Page1(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
 {
     (void)sz; (void)vars;
     keep_loaded(extra);
-    wchar_t sPrev[96], sVer[48], sDir[600], sKb[32], sLang[16], sKind[16], sDefDir[600];
+    wchar_t sPrev[96], sVer[48], sDir[600], sKb[32], sLang[16], sKind[16], sDefDir[600], sShareDir[600], sMode[16];
+    int child;
     pop_str(top, sPrev, 96);
     pop_str(top, sVer, 48);
     pop_str(top, sDir, 600);
@@ -1824,12 +1973,18 @@ __declspec(dllexport) void Page1(HWND parent, int sz, wchar_t *vars, void *top, 
     pop_str(top, sLang, 16);
     pop_str(top, sKind, 16);
     pop_str(top, sDefDir, 600);
+    pop_str(top, sShareDir, 600);
+    pop_str(top, sMode, 16);
 
     wcopy(W.prevVer, 64, sPrev);
     wcopy(W.verKind, 16, sKind);
     wcopy(W.appVer, 40, sVer);
     wcopy(W.instDir, 600, sDir);
     wcopy(W.defaultDir, 600, sDefDir);
+    wcopy(W.sharedDir, 600, sShareDir);
+    child = (lstrcmpW(sMode, L"child") == 0);
+    if (child || lstrcmpW(sMode, L"all") == 0) W.mode = MODE_ALL;
+    else W.mode = MODE_USER;
     /* Simplified Chinese by default; only an explicit English language id
        starts in English.  The [中文][English] switch flips it at runtime. */
     W.isZh = 1;
@@ -1859,8 +2014,29 @@ __declspec(dllexport) void Page1(HWND parent, int sz, wchar_t *vars, void *top, 
         }
     }
     W.optDesk = 1; W.optStart = 1; W.optRun = 1;
-    update_space();
-    W.dirWritable = dir_writable(W.instDir);
+    refresh_dir_state();
+
+    if (child) {
+        /* Elevated /ALLUSERS run: skip C1/C2 and show the installing page right
+         * away.  The NSIS window is created hidden and only shown after the
+         * first page callback returns, so show it here like run_modal() does.
+         * wizard.nsh reads the chosen dir/options from its own arguments and
+         * calls EnterInstall() next, which resets and renders the first frame. */
+        if (!ensure_window(parent)) { push_str(top, L"cancel"); return; }
+        W.live = 1;
+        W.state = ST_INSTALL;
+        render_all();
+        render_and_update();
+        if (!IsWindowVisible(W.parent)) {
+            ShowWindow(W.parent, SW_SHOWNORMAL);
+            SetForegroundWindow(W.parent);
+            dark_titlebar();
+            hide_siblings_and_raise();
+        }
+        SetFocus(W.hwnd);
+        push_str(top, L"install");
+        return;
+    }
 
     if (!ensure_window(parent)) { push_str(top, L"cancel"); return; }
     W.live = 1;
@@ -2014,7 +2190,73 @@ __declspec(dllexport) void GetOption(HWND parent, int sz, wchar_t *vars, void *t
     if (!W.hwnd) { push_str(top, L""); return; }
     if (lstrcmpW(key, L"desktop") == 0) push_str(top, W.optDesk ? L"1" : L"0");
     else if (lstrcmpW(key, L"startmenu") == 0) push_str(top, W.optStart ? L"1" : L"0");
+    else if (lstrcmpW(key, L"run") == 0) push_str(top, W.optRun ? L"1" : L"0");
     else push_str(top, L"");
+}
+
+/* NemoWiz::GetMode -> "user" or "all" (who the install is for) */
+__declspec(dllexport) void GetMode(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    push_str(top, W.mode == MODE_ALL ? L"all" : L"user");
+}
+
+/* NemoWiz::SetOptions <desktop> <startmenu> <run> - presets the toggles for
+ * the elevated child (its choices were made in the parent wizard, /O=xxxx). */
+__declspec(dllexport) void SetOptions(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    wchar_t d[8], s[8], r[8];
+    d[0] = s[0] = r[0] = 0;
+    pop_str(top, d, 8);
+    pop_str(top, s, 8);
+    pop_str(top, r, 8);
+    W.optDesk = (d[0] == L'1');
+    W.optStart = (s[0] == L'1');
+    W.optRun = (r[0] == L'1');
+}
+
+/* NemoWiz::IsElevated -> "1" when this process has an administrator token */
+__declspec(dllexport) void IsElevated(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    push_str(top, is_elevated() ? L"1" : L"0");
+}
+
+/* NemoWiz::RunElevated <exe> <params> -> "1" started, "0" declined / failed */
+__declspec(dllexport) void RunElevated(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    wchar_t file[600], params[1024];
+    file[0] = params[0] = 0;
+    pop_str(top, file, 600);
+    pop_str(top, params, 1024);
+    push_str(top, run_elevated(file, params, 0, NULL) ? L"1" : L"0");
+}
+
+/* NemoWiz::RunElevatedWait <exe> <params> -> "1:<exit code>" when the elevated
+ * child ran to completion, "0" when UAC was declined / it could not start */
+__declspec(dllexport) void RunElevatedWait(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    wchar_t file[600], params[1024], res[48];
+    DWORD ec = 0;
+    file[0] = params[0] = 0;
+    pop_str(top, file, 600);
+    pop_str(top, params, 1024);
+    if (!run_elevated(file, params, 1, &ec)) { push_str(top, L"0"); return; }
+    wsprintfW(res, L"1:%lu", (unsigned long)ec);
+    push_str(top, res);
+}
+
+/* NemoWiz::Info <key> - localised message box (see info_box) */
+__declspec(dllexport) void Info(HWND parent, int sz, wchar_t *vars, void *top, void *extra)
+{
+    (void)parent; (void)sz; (void)vars; (void)extra;
+    wchar_t key[48];
+    key[0] = 0;
+    pop_str(top, key, 48);
+    info_box(key);
 }
 
 /* NemoWiz::DirWritable <dir> -> "1" when this user can create/write <dir>, "0" otherwise.

@@ -43,8 +43,8 @@
       }
     },
     "b-drawers.js": {
-      "sha256": "320acb57a356d00a5c165509dfc09ae035e7c4bac2a9b8fc87233b8ca76a5fef",
-      "bytes": 53797,
+      "sha256": "5568e909a8df922ac382a643b2f4f7c1cf51b7de044b99f223f63d7fd0ed7def",
+      "bytes": 54008,
       "inputs": {
         "src-tauri/tauri.conf.json": "3b8004e91e03e76e148e74b22b1be37f58c3defdd44301708bbf739c9ff6b33e",
         "web-next/package-lock.json": "07df8b7055ff4a3f009b867beb620f984ebe56e00781d55665376b51547a97b8",
@@ -52,7 +52,7 @@
         "web-next/src/components/drawers/AiDrawer.vue": "a256034da772bfebfa8abb88c2f777f6e6361a79441584be1761842724d7808f",
         "web-next/src/components/drawers/EpgGridDrawer.vue": "d85d2b97522f956c88cc40e5c12903a018924f58d30b61d78bc5d90756600463",
         "web-next/src/components/drawers/NotifyDrawer.vue": "922b19baa68d41987ad1ef348a9a80d3e4eeaf9d729bc97b025c493cfd75aa28",
-        "web-next/src/components/drawers/SettingsDrawer.vue": "b6f32b996c1ec5693e965b67cd41e2142241d03bfbe0a0db260e797c0cc2b7b6",
+        "web-next/src/components/drawers/SettingsDrawer.vue": "94cda50df3ce834a41ad4934b45ce7b669a295eae2bc6aa8ad93b9c0e0b16280",
         "web-next/src/components/drawers/WatchDrawer.vue": "9b9c5fefd45c62d28b26a88c37c3f907a8a8e4f7967e848b09834991f46c9d4c",
         "web-next/src/entries/drawers.js": "d6ba61bdfd5ada58ee0f5048a320d101ccf503a55f3923d13ae263024be5374c",
         "web-next/vite.lib.config.js": "e9757de978c77dbeca52adf25a232f6e1b6c15a1fd0e3277c00b8beee71d8094"
@@ -74,7 +74,7 @@
         "web-next/src/components/drawers/AiDrawer.vue": "a256034da772bfebfa8abb88c2f777f6e6361a79441584be1761842724d7808f",
         "web-next/src/components/drawers/EpgGridDrawer.vue": "d85d2b97522f956c88cc40e5c12903a018924f58d30b61d78bc5d90756600463",
         "web-next/src/components/drawers/NotifyDrawer.vue": "922b19baa68d41987ad1ef348a9a80d3e4eeaf9d729bc97b025c493cfd75aa28",
-        "web-next/src/components/drawers/SettingsDrawer.vue": "b6f32b996c1ec5693e965b67cd41e2142241d03bfbe0a0db260e797c0cc2b7b6",
+        "web-next/src/components/drawers/SettingsDrawer.vue": "94cda50df3ce834a41ad4934b45ce7b669a295eae2bc6aa8ad93b9c0e0b16280",
         "web-next/src/components/drawers/WatchDrawer.vue": "9b9c5fefd45c62d28b26a88c37c3f907a8a8e4f7967e848b09834991f46c9d4c",
         "web-next/src/components/ui/badge/Badge.vue": "0bac92fc7be25b694806dcd1fd0bc37c96e883a77d6738efb924d0fb61f70a00",
         "web-next/src/components/ui/badge/index.ts": "f2b297030434460b8280ddee4b58fcab828d12d934ae4721732507888c8c0416",

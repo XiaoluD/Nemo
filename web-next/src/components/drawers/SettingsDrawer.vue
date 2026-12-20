@@ -497,8 +497,11 @@
               <button class="switch" id="setAutoInstall" role="switch" aria-checked="true"><span></span></button>
             </div>
             <div class="row">
-              <div class="row-label">当前版本<em>检查是否有新版本；结果写在「关于」的版本详情里</em></div>
-              <button class="btn" id="setCheckUpdate">检查更新</button>
+              <div class="row-label">当前版本<em>检查是否有新版本；有新版本时可点「跳过此版本」不再提示它（更高版本仍会提示）</em></div>
+              <div class="cfg-actions">
+                <button class="btn" id="setSkipUpdate" type="button" hidden>跳过此版本</button>
+                <button class="btn" id="setCheckUpdate">检查更新</button>
+              </div>
             </div>
           </div>
           <div class="danger-zone">

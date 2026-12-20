@@ -127,6 +127,18 @@ Var ExistingVersion
 ; 0 if equal, 1 if we are upgrading and -1 if we are downgrading
 Var VersionCompareResult
 
+; Install scope, decided at runtime (the manifest stays asInvoker):
+;   "user" -> per-user install: %LOCALAPPDATA%\小丑鱼, HKCU, current-user shortcuts
+;   "all"  -> machine-wide install: C:\Program Files\NemoTV, HKLM, all-user
+;             shortcuts.  Only ever runs elevated: the interactive wizard hands
+;             over to an elevated copy of setup.exe with /ALLUSERS (see
+;             wizard.nsh NemoWizardPage), and a scripted /ALLUSERS run without
+;             admin rights re-launches itself the same way in .onInit.
+Var InstMode
+Var AllUsersArg    ; 1 when /ALLUSERS was passed (elevated child run)
+Var AllUsersOpt    ; /O=ddd: desktop, start menu, launch-when-done toggles
+Var AllUsersLang   ; /L=<langid> NemoWiz language chosen in the parent wizard
+
 ; Macros and variables only, with no instructions and no dependency on installer
 ; state, so that they stay safe to include from anywhere in a template
 !include "console.nsh"
@@ -299,11 +311,55 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; Install scope (see the InstMode variable).  "all" is only meaningful with
+  ; an administrator token: an unelevated /ALLUSERS run (scripted, or the
+  ; elevated hand-over from the wizard) re-launches setup.exe through UAC with
+  ; the very same arguments and exits.
+  StrCpy $InstMode "user"
+  StrCpy $AllUsersArg 0
+  ${GetOptions} $InstallerArgs "/ALLUSERS" $AllUsersArg
+  ${IfNot} ${Errors}
+    StrCpy $AllUsersArg 1
+  ${EndIf}
+  ${GetOptions} $InstallerArgs "/O=" $AllUsersOpt
+  ${GetOptions} $InstallerArgs "/L=" $AllUsersLang
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
 
   !insertmacro SetContext
+
+  ${If} $AllUsersArg = 1
+    StrCpy $InstMode "all"
+    NemoWiz::IsElevated
+    Pop $0
+    ${If} $0 != "1"
+      ; Wait for the elevated copy and pass its exit code back: the in-app
+      ; updater runs this silently and treats a non-zero exit code as
+      ; "the update did not happen" (it then relaunches the existing app).
+      ; A fire-and-forget hand-over would always report 0 even when the user
+      ; declined UAC.  "1:<code>" = elevated copy ran to completion,
+      ; "0" = UAC declined / could not start.
+      NemoWiz::RunElevatedWait "$EXEPATH" "$InstallerArgs"
+      Pop $0
+      ${If} $0 == "0"
+        ${IfNot} ${Silent}
+          NemoWiz::Info "needadmin"
+        ${EndIf}
+        SetErrorLevel 2
+      ${ElseIf} $0 != "1:0"
+        SetErrorLevel 5
+      ${EndIf}
+      Quit
+    ${EndIf}
+    ; Elevated child: everything goes to the machine (HKLM, Program Files,
+    ; all-user shortcuts); SHCTX follows SetShellVarContext.
+    SetShellVarContext all
+    ${If} $AllUsersLang != ""
+      StrCpy $LANGUAGE $AllUsersLang
+    ${EndIf}
+  ${EndIf}
 
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     ; Remember the install dir passed with `/D=`,
@@ -325,6 +381,9 @@ Function .onInit
       ${EndIf}
     !else if "${INSTALLMODE}" == "currentUser"
       StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+      ${If} $InstMode == "all"
+        StrCpy $INSTDIR "$PROGRAMFILES64\NemoTV"
+      ${EndIf}
     !endif
 
     Call RestorePreviousInstallLocation
@@ -463,6 +522,9 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  ; "user" (HKCU) or "all" (HKLM): the uninstaller reads this to know whether
+  ; it has to elevate itself and which shell/registry context to clean up.
+  WriteRegStr SHCTX "${UNINSTKEY}" "InstallMode" "$InstMode"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
@@ -490,6 +552,27 @@ Section Install
   ; Create desktop shortcut (wizard toggle, on for silent/passive installs)
   ${If} $WizDesktop = 1
     Call CreateOrUpdateDesktopShortcut
+  ${EndIf}
+
+  ; Switching from "only me" to "all users": remove this user's old per-user
+  ; install (its uninstaller runs elevated with our token, so it can delete its
+  ; files, HKCU entry and per-user shortcuts right away).  It cleans up in the
+  ; background; the folders/keys of the two scopes do not overlap.
+  ${If} $InstMode == "all"
+  ${AndIf} $UpdateMode <> 1
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallMode"
+    ${If} $0 != "all"
+      ReadRegStr $1 HKCU "${UNINSTKEY}" "UninstallString"
+      ${If} $1 != ""
+        StrCpy $1 $1 -1 1
+        ${GetParent} $1 $1
+        ${If} $1 != ""
+        ${AndIf} $1 != $INSTDIR
+        ${AndIf} ${FileExists} "$1\uninstall.exe"
+          ExecWait '"$1\uninstall.exe" /S' $2
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL
@@ -524,6 +607,54 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
+
+  ; Which scope was this copy installed with?  The "all users" install has its
+  ; uninstall entry in HKLM (InstallMode=all): removing Program Files, HKLM and
+  ; the all-user shortcuts needs an administrator token.  uninstall.exe itself
+  ; has an asInvoker manifest, so a normal launch of it (Apps & features, Start
+  ; menu, or `uninstall.exe /S`) re-launches itself elevated with the same
+  ; arguments and steps aside.  If UAC is declined nothing is removed.
+  ;
+  ; Decide from the entry whose UninstallString points at *this* uninstall.exe:
+  ; while switching scopes an old per-user uninstaller can still be running
+  ; next to a fresh HKLM entry, and both keys share the same value names.
+  StrCpy $InstMode "user"
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+  ${If} $0 != ""
+    StrCpy $0 $0 -1 1
+    ${GetParent} $0 $0
+  ${EndIf}
+  ReadRegStr $1 HKLM "${UNINSTKEY}" "UninstallString"
+  ${If} $1 != ""
+    StrCpy $1 $1 -1 1
+    ${GetParent} $1 $1
+  ${EndIf}
+  ${If} $1 == $INSTDIR
+    StrCpy $InstMode "all"
+  ${ElseIf} $0 == $INSTDIR
+    StrCpy $InstMode "user"
+  ${Else}
+    ; Neither entry points here (should not happen): fall back to the marker.
+    ReadRegStr $2 HKLM "${UNINSTKEY}" "InstallMode"
+    ${If} $2 == "all"
+      StrCpy $InstMode "all"
+    ${EndIf}
+  ${EndIf}
+  ${If} $InstMode == "all"
+    SetShellVarContext all
+    NemoWiz::IsElevated
+    Pop $0
+    ${If} $0 != "1"
+      ${un.GetParameters} $InstallerArgs
+      NemoWiz::RunElevated "$INSTDIR\uninstall.exe" "$InstallerArgs"
+      Pop $0
+      ${If} $0 != "1"
+        NemoWiz::Info "needadmin_uninstall"
+        SetErrorLevel 2
+      ${EndIf}
+      Quit
+    ${EndIf}
+  ${EndIf}
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_UNINIT
@@ -633,14 +764,13 @@ Section Uninstall
     ${EndIf}
   ${EndIf}
 
-  ; Remove registry information for add/remove programs
-  !if "${INSTALLMODE}" == "both"
-    DeleteRegKey SHCTX "${UNINSTKEY}"
-  !else if "${INSTALLMODE}" == "perMachine"
+  ; Remove registry information for add/remove programs (HKCU for "only me",
+  ; HKLM for "all users"; un.onInit set $InstMode from the HKLM marker)
+  ${If} $InstMode == "all"
     DeleteRegKey HKLM "${UNINSTKEY}"
-  !else
+  ${Else}
     DeleteRegKey HKCU "${UNINSTKEY}"
-  !endif
+  ${EndIf}
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
   ; This ensures the program does not launch automatically after uninstallation if it exists.
