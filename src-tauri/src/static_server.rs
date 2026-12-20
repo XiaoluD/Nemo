@@ -14,6 +14,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,8 +37,29 @@ struct Ctx {
 /// 起服务。返回实际端口（固定端口被占时退回随机端口，功能照常，只是设置重新开始记）。
 pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io::Result<StaticServer> {
     let ctx = Arc::new(Ctx { root, overlay, app });
+    let (listener, host) = open_listener(&ctx.app)?;
+    spawn(ctx, listener, host)
+}
 
-    let (listener, host) = open_listener()?;
+/// 在指定回环地址（同一端口）再起一份服务。
+///
+/// 只给启动看门狗用（见 `spawn_boot_watchdog`）：已经起在 `127.0.0.1:39107` 的服务没法
+/// 半路换 IP，只能在同一端口的另一个地址（`127.0.0.2:39107`）再绑一份，再把窗口导航过去。
+/// 旧监听留着不管（进程退出自然消失），页面里的相对路径、IPC 白名单都认得 127.0.0.2。
+#[cfg(windows)]
+pub fn start_on(
+    host: &str,
+    port: u16,
+    root: PathBuf,
+    overlay: PathBuf,
+    app: tauri::AppHandle,
+) -> std::io::Result<StaticServer> {
+    let listener = TcpListener::bind((host, port))?;
+    let ctx = Arc::new(Ctx { root, overlay, app });
+    spawn(ctx, listener, host.to_string())
+}
+
+fn spawn(ctx: Arc<Ctx>, listener: TcpListener, host: String) -> std::io::Result<StaticServer> {
     let port = listener.local_addr()?.port();
     log(&format!("静态服务 {host}:{port} root={:?}", ctx.root));
 
@@ -62,13 +84,54 @@ pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io:
     Ok(StaticServer { port, host })
 }
 
+// ---- 页面就绪信号（启动看门狗用） ----
+
+/// 页面 JS 有没有报过到（桥垫片 / 启动脚本通过 jslog 发回来的任意一行）。
+static PAGE_ANY_JS: AtomicBool = AtomicBool::new(false);
+/// `99-boot.js` 是否已执行到启动取证行 `boot[now]`（或已摘掉启动遮罩）。
+/// 到了这一行就说明整条 `<script>` 链已经走到最后一个文件，遮罩一定会被摘掉。
+static PAGE_BOOTED: AtomicBool = AtomicBool::new(false);
+
+/// 由 bridge 的 `jslog` 分支喂进来（每一条 `[JS] …` 日志）。
+pub fn note_js_log(text: &str) {
+    PAGE_ANY_JS.store(true, Ordering::Relaxed);
+    if text.starts_with("boot[now]") || text.starts_with("boot[splash]") {
+        PAGE_BOOTED.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn page_booted() -> bool {
+    PAGE_BOOTED.load(Ordering::Relaxed)
+}
+
+pub fn page_any_js() -> bool {
+    PAGE_ANY_JS.load(Ordering::Relaxed)
+}
+
+/// 静态资源（index.html / js / vendor）已经被请求过多少条。看门狗用它区分
+/// 「页面根本没来拿资源」和「资源在拿、只是解析得慢」—— 后一种要多给点时间。
+static PAGE_ASSETS_REQ: AtomicU64 = AtomicU64::new(0);
+
+fn note_asset_request(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or("");
+    let hit = path == "/index.html" || path.starts_with("/js/") || path.starts_with("/vendor/");
+    if hit {
+        PAGE_ASSETS_REQ.fetch_add(1, Ordering::Relaxed);
+    }
+    hit
+}
+
+pub fn page_assets_requested() -> u64 {
+    PAGE_ASSETS_REQ.load(Ordering::Relaxed)
+}
+
 /// 选择回环监听地址。
 ///
 /// 非 Windows 与原先完全一致（127.0.0.1 固定端口）。Windows 多一步「回环 HTTP 自检」，
 /// 因为 2026-12-17 在真机上踩到：
 ///
 /// 这台 Windows 装了 AdGuard（WFP 过滤驱动在跑），发往 `127.0.0.1` 的 HTTP 连接会被它
-/// 随机接管 —— 请求能到我们的服务、服务端 write 也全部成功（日志无任何错误），但约
+/// 随机重置 —— 请求能到我们的服务、服务端 write 也全部成功（日志无任何错误），但约
 /// 两成连接的回程被重置（裸 socket 实测 80 次里 18 次 ConnectionResetError，
 /// 换 `127.0.0.2`（或 `[::1]`）同样 80 次 0 失败；`[::1]` 不列入候选是因为能力白名单的 URL 模式不接受 IPv6 字面量；与端口、与我们的进程都无关）。
 /// 在浏览器里症状就是 `fetch()` 随机 `Failed to fetch`、若干 script 标签加载失败：
@@ -76,18 +139,66 @@ pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io:
 /// 看起来是「白屏」，很容易误判成前端或 IPC 的问题。
 ///
 /// 所以 Windows 上按 `127.0.0.1 → 127.0.0.2` 依次试：绑上之后对自己的端口连续发
-/// 24 次真实 HTTP 请求，全须收到 `nemo-ok` 才算通过（24 次全过时，两成失效率的假通过
-/// 概率只有 0.78^24 ≈ 0.3%）。正常机器第一次就过，origin 仍是 `127.0.0.1:39107`；
-/// 只有本机回环被干扰时才换地址，页面、能力白名单、mpv 拿到的中继地址都跟着用新地址。
+/// `SELFCHECK_ROUNDS` 次真实 HTTP 请求，全须收到 `nemo-ok` 才算通过。
+///
+/// ⚠️ 2026-12-20 补：轮数从 24 提到 64。24 轮时「两成失效率下全过」的概率还有
+/// 0.8^24 ≈ 0.5%，真机上**确实撞上了**（用户打开就是启动动画：这次自检假通过留在
+/// 127.0.0.1，随后页面脚本加载被重置打挂，一条 `[JS]` 日志都没有，遮罩永远不摘）。
+/// 64 轮时 0.8^64 ≈ 6e-7，0.15 失效率下 3e-5 —— 采样上已经不可能误判。
+/// 采样只能把概率压到很低、不能归零（干扰若是偶发，仍可能漏过），所以还有第二道网：
+/// 运行时看门狗 `spawn_boot_watchdog` —— 页面 3.5s（或有 JS 日志但 9s）没报到
+/// `boot[now]` 就换地址重新加载，并把换过的地址记下来，下次直接用它。
+///
+/// **选中过的地址写盘（`<data_root>/loopback-host`）**，下次启动先用它：
+/// 否则今天干扰在、明天干扰没了，地址会在 127.0.0.1 / 127.0.0.2 之间来回漂，
+/// 而 localStorage 按 origin 隔离 —— 设置会一会儿是这份、一会儿是那份。
+/// 正常机器第一次就过，origin 仍是 `127.0.0.1:39107`，与旧版完全一致。
 #[cfg(windows)]
 const LOOPBACK_CANDIDATES: &[&str] = &["127.0.0.1", "127.0.0.2"];
 
 #[cfg(windows)]
-const SELFCHECK_ROUNDS: u32 = 24;
+const SELFCHECK_ROUNDS: u32 = 64;
 
-fn open_listener() -> std::io::Result<(TcpListener, String)> {
+#[cfg(windows)]
+fn host_file(app: &tauri::AppHandle) -> PathBuf {
+    crate::paths::data_root(app).join("loopback-host")
+}
+
+#[cfg(windows)]
+fn read_saved_host(app: &tauri::AppHandle) -> Option<String> {
+    let s = std::fs::read_to_string(host_file(app)).ok()?;
+    let s = s.trim().to_string();
+    if LOOPBACK_CANDIDATES.contains(&s.as_str()) {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn save_host(app: &tauri::AppHandle, host: &str) {
+    let p = host_file(app);
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&p, format!("{host}\n"));
+}
+
+/// 排障/回归用逃生口：`NEMO_FORCE_LOOPBACK_HOST=127.0.0.1`（或 127.0.0.2）直接绑这个地址，
+/// 跳过自检、不读也不写 `<data_root>/loopback-host`。只用来复现「地址不干净」的现场，
+/// 正常人不会设这个环境变量。
+#[cfg(windows)]
+fn forced_host() -> Option<String> {
+    std::env::var("NEMO_FORCE_LOOPBACK_HOST")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| LOOPBACK_CANDIDATES.contains(&s.as_str()))
+}
+
+fn open_listener(app: &tauri::AppHandle) -> std::io::Result<(TcpListener, String)> {
     #[cfg(not(windows))]
     {
+        let _ = app;
         match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)) {
             Ok(l) => Ok((l, "127.0.0.1".to_string())),
             Err(e) => {
@@ -98,7 +209,23 @@ fn open_listener() -> std::io::Result<(TcpListener, String)> {
     }
     #[cfg(windows)]
     {
+        if let Some(fh) = forced_host() {
+            log(&format!("NEMO_FORCE_LOOPBACK_HOST 生效：跳过自检，直接用 {fh}:{PREFERRED_PORT}"));
+            let l = TcpListener::bind((fh.as_str(), PREFERRED_PORT))?;
+            return Ok((l, fh));
+        }
+        let saved = read_saved_host(app);
+        // 上次定下的地址排最前（防 origin 漂移，见上面注释）；其余候选按原顺序补在后面。
+        let mut order: Vec<&str> = Vec::new();
+        if let Some(s) = saved.as_deref() {
+            order.push(s);
+        }
         for &h in LOOPBACK_CANDIDATES {
+            if !order.contains(&h) {
+                order.push(h);
+            }
+        }
+        for &h in &order {
             let l = match TcpListener::bind((h, PREFERRED_PORT)) {
                 Ok(l) => l,
                 Err(e) => {
@@ -111,14 +238,29 @@ fn open_listener() -> std::io::Result<(TcpListener, String)> {
                 Err(_) => continue,
             };
             if loopback_ok(&l, h, port, SELFCHECK_ROUNDS) {
+                if saved.as_deref() != Some(h) {
+                    if saved.is_some() || h != "127.0.0.1" {
+                        log(&format!(
+                            "回环地址定为 {h}:{port}（上次：{}），后续启动固定用它",
+                            saved.as_deref().unwrap_or("无")
+                        ));
+                    }
+                    save_host(app, h);
+                }
                 if h != "127.0.0.1" {
-                    log(&format!(
-                        "127.0.0.1 的回环 HTTP 被本机软件随机重置（自检 {SELFCHECK_ROUNDS} 次有失败），改用 {h}:{port}"
-                    ));
+                    if saved.as_deref() == Some(h) {
+                        log(&format!("沿用上次定下的回环地址 {h}:{port}（127.0.0.1 的回环会被本机软件随机重置）"));
+                    } else {
+                        log(&format!(
+                            "127.0.0.1 的回环 HTTP 被本机软件随机重置（自检 {SELFCHECK_ROUNDS} 次有失败），改用 {h}:{port}"
+                        ));
+                    }
                 }
                 return Ok((l, h.to_string()));
             }
-            log(&format!("{h}:{port} 回环自检不过（响应被重置/改写），换下一个地址"));
+            log(&format!(
+                "{h}:{port} 回环自检不过（{SELFCHECK_ROUNDS} 次里至少一次响应被重置/改写），换下一个地址"
+            ));
         }
         log("回环地址全部自检不过，退回 127.0.0.1 随机端口");
         Ok((TcpListener::bind(("127.0.0.1", 0))?, "127.0.0.1".to_string()))
@@ -185,7 +327,7 @@ fn loopback_ok(listener: &TcpListener, host: &str, port: u16, rounds: u32) -> bo
                     // 被动过的连接会先发它自己的探测请求：忽略，接着等自己的那次
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(3))
+                    std::thread::sleep(Duration::from_millis(1))
                 }
                 Err(_) => break,
             }
@@ -198,6 +340,252 @@ fn loopback_ok(listener: &TcpListener, host: &str, port: u16, rounds: u32) -> bo
     }
     let _ = listener.set_nonblocking(false);
     all_ok
+}
+
+/// 对**已经在跑**的服务（accept 线程已起）连发 `rounds` 次 `GET /__selfcheck`，全过才算通。
+/// 看门狗用它在切换前先确认备用地址真的干净，别刚换过去又踩一遍重置。
+#[cfg(windows)]
+pub fn probe_http(host: &str, port: u16, rounds: u32) -> bool {
+    for _ in 0..rounds {
+        let mut good = false;
+        if let Ok(mut s) = TcpStream::connect((host, port)) {
+            let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+            let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
+            let req = format!("GET /__selfcheck HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            if s.write_all(req.as_bytes()).is_ok() {
+                let mut buf = [0u8; 128];
+                let mut total = 0usize;
+                while total < buf.len() {
+                    match s.read(&mut buf[total..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            total += n;
+                            if buf[..total].windows(7).any(|w| w == b"nemo-ok") {
+                                good = true;
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        if !good {
+            return false;
+        }
+    }
+    true
+}
+
+/// 启动看门狗（仅 Windows）：页面 JS 没在期限内报到就换回环地址重载。
+///
+/// 为什么自检都过了还要它：自检是**抽样**，只能把「假通过」压到很低；而页面要加载
+/// 六七十个资源，哪怕只剩 0.1% 的单连接失效率，整页至少挂一个脚本的概率也有 ~6%。
+/// 真到了那一步，用户看到的就是一块永远不摘的启动动画（2026-12-20 实际发生）。
+/// 看门狗不抽样、只看结果：`99-boot.js` 有没有跑到 `boot[now]`（或摘掉遮罩）。
+///
+/// 期限分两档：
+///   * 3.5s 内一条 JS 日志都没有 —— 页面根本没跑起来（HTML 都没拿到或桥都没装），不等了；
+///   * 有 JS 日志但还没 `boot[now]` —— 页面在加载只是最后没走到，给到 9s（慢机冷启动）。
+///
+/// 换地址前先 `probe_http` 24 次确认备用地址干净；换成功后把新地址写盘，下次启动直接用。
+/// 全部候选都试过还不行就只记一行日志，不再折腾（把现场留给 tick.log）。
+#[cfg(windows)]
+pub fn spawn_boot_watchdog(
+    app: tauri::AppHandle,
+    root: PathBuf,
+    overlay: PathBuf,
+    host: String,
+    port: u16,
+) {
+    use tauri::Manager;
+
+    let _ = std::thread::Builder::new()
+        .name("nemo.bootwd".into())
+        .spawn(move || {
+            const WAIT_NO_REQ_MS: u64 = 4000;
+            const WAIT_SILENT_MS: u64 = 6000;
+            const WAIT_ANYJS_MS: u64 = 9000;
+            const WAIT_AFTER_SWITCH_MS: u64 = 8000;
+
+            let t0 = std::time::Instant::now();
+            loop {
+                if page_booted() {
+                    return;
+                }
+                let ms = t0.elapsed().as_millis() as u64;
+                // 三档：有 JS 日志（页面在跑，给 9s）→ 有资源请求但还没 JS（给 6s）→
+                // 连静态资源都没来拿（4s 就够判：正常页面 1s 内就会开始拉 js）
+                let limit = if page_any_js() {
+                    WAIT_ANYJS_MS
+                } else if page_assets_requested() > 0 {
+                    WAIT_SILENT_MS
+                } else {
+                    WAIT_NO_REQ_MS
+                };
+                if ms >= limit {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+
+            crate::bridge::append_line(
+                &app,
+                &format!(
+                    "[http] 页面在 {host}:{port} {:.1}s 内没报到 boot[now]（{}，静态资源请求 {} 条），准备换地址重载",
+                    t0.elapsed().as_secs_f64(),
+                    if page_any_js() { "有 JS 日志" } else { "无 JS 日志" },
+                    page_assets_requested()
+                ),
+            );
+
+            // 先当场给原地址做一次 24 连探测，判断「是不是回环还在丢包」。
+            //   · 探测不过 → 回环确实脏了：直接换地址，成功后把新地址写盘；
+            //   · 探测全过 → 回环此刻是干净的（可能只是瞬时抖动，或问题不在回环）：
+            //     先原地址重载一次，别轻易把用户永久搬到另一个 origin（设置按 origin 存）。
+            let orig_dirty = !probe_http(&host, port, 24);
+            crate::bridge::append_line(
+                &app,
+                &format!(
+                    "[http] 原地址 {host}:{port} 当场 24 连探测：{}",
+                    if orig_dirty { "有失败，回环仍在丢包" } else { "全过，回环此刻干净" }
+                ),
+            );
+            if !orig_dirty {
+                let page = format!("http://{host}:{port}/index.html");
+                let a1 = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(w) = a1.get_webview_window("main") {
+                        if let Ok(u) = page.parse() {
+                            if let Err(e) = w.navigate(u) {
+                                crate::bridge::append_line(
+                                    &a1,
+                                    &format!("[http] 原地址重新加载失败：{e}"),
+                                );
+                            }
+                        }
+                    }
+                });
+                crate::bridge::append_line(&app, "[http] 先在原地址重新加载一次，等页面报到…");
+                let t1 = std::time::Instant::now();
+                while t1.elapsed() < Duration::from_millis(WAIT_AFTER_SWITCH_MS) {
+                    if page_booted() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                if page_booted() {
+                    crate::bridge::append_line(
+                        &app,
+                        &format!(
+                            "[http] 原地址重新加载后页面启动成功（{:.1}s 内报到 boot[now]），地址不变",
+                            t1.elapsed().as_secs_f64()
+                        ),
+                    );
+                    return;
+                }
+                crate::bridge::append_line(&app, "[http] 原地址重新加载后仍没报到，改试其他回环地址");
+            }
+
+            let mut plan: Vec<String> = LOOPBACK_CANDIDATES
+                .iter()
+                .filter(|h| **h != host)
+                .map(|s| s.to_string())
+                .collect();
+            if LOOPBACK_CANDIDATES.contains(&host.as_str()) {
+                // 原地址放最后再给一次机会（可能只是瞬时干扰）
+                plan.push(host.clone());
+            }
+            let mut _keep: Vec<StaticServer> = Vec::new();
+            for h in plan {
+                let reachable = if h == host {
+                    true
+                } else {
+                    match start_on(&h, port, root.clone(), overlay.clone(), app.clone()) {
+                        Ok(s) => {
+                            _keep.push(s);
+                            let ok = probe_http(&h, port, 24);
+                            if !ok {
+                                crate::bridge::append_line(
+                                    &app,
+                                    &format!("[http] 备用地址 {h}:{port} 探测不过（24 次有失败），跳过"),
+                                );
+                            }
+                            ok
+                        }
+                        Err(e) => {
+                            crate::bridge::append_line(
+                                &app,
+                                &format!("[http] 备用地址 {h}:{port} 起不来：{e}"),
+                            );
+                            false
+                        }
+                    }
+                };
+                if !reachable {
+                    continue;
+                }
+                let page = format!("http://{h}:{port}/index.html");
+                let pip = format!("http://{h}:{port}/pip.html");
+                let a1 = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(w) = a1.get_webview_window("main") {
+                        match page.parse() {
+                            Ok(u) => {
+                                if let Err(e) = w.navigate(u) {
+                                    crate::bridge::append_line(
+                                        &a1,
+                                        &format!("[http] 主窗口换地址失败：{e}"),
+                                    );
+                                }
+                            }
+                            Err(e) => crate::bridge::append_line(
+                                &a1,
+                                &format!("[http] 新地址解析失败：{e}"),
+                            ),
+                        }
+                    }
+                    // 画中画窗是启动时预建的，还在旧 origin 上，一起搬过去
+                    if let Some(p) = a1.get_webview_window("pip") {
+                        if let Ok(u) = pip.parse() {
+                            let _ = p.navigate(u);
+                        }
+                    }
+                });
+                crate::bridge::append_line(
+                    &app,
+                    &format!("[http] 主窗口改从 {h}:{port} 重新加载，等页面报到…"),
+                );
+                let t1 = std::time::Instant::now();
+                while t1.elapsed() < Duration::from_millis(WAIT_AFTER_SWITCH_MS) {
+                    if page_booted() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                if page_booted() {
+                    if forced_host().is_none() {
+                        save_host(&app, &h);
+                    }
+                    crate::bridge::append_line(
+                        &app,
+                        &format!(
+                            "[http] 换到 {h}:{port} 后页面启动成功（{:.1}s 内报到 boot[now]），已记为固定地址",
+                            t1.elapsed().as_secs_f64()
+                        ),
+                    );
+                    return;
+                }
+                crate::bridge::append_line(
+                    &app,
+                    &format!("[http] 换到 {h}:{port} 后页面仍没报到，继续试下一个"),
+                );
+            }
+            crate::bridge::append_line(
+                &app,
+                "[http] 所有回环地址都试过了，页面仍未启动（详见上面的 JS / http 日志）",
+            );
+        });
 }
 
 fn log(msg: &str) {
@@ -243,6 +631,12 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         "GET" | "HEAD" => {}
         _ => return respond(stream, 405, "text/plain", b"method not allowed", head_only),
     }
+
+    // 回环自检（看门狗对已起好的服务探测用；启动时那次自检在 accept 层直接应答）。
+    if target.starts_with("/__selfcheck") {
+        return respond(stream, 200, "text/plain", b"nemo-ok", head_only);
+    }
+    let _ = note_asset_request(target);
 
     // ---- 壳诊断信标：/__shell?t=tauri2|none ----
     // 网页自己看不见「我在哪个壳里」，但服务端看得到这次请求。

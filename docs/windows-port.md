@@ -434,7 +434,7 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 | 15 | 无边框透明窗口在后台时 WebView2 把网页执行压后几十秒 | 实测：`app.emit` 发出 40 秒后才在网页批量执行，页面 `setInterval`/`rAF` 也近乎停摆（窗口回前台才恢复）。先给 WebView2 加 `additional_browser_args`：`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding`（注意它会**替换** wry 的默认 `--disable-features`，默认那三项要自己写回）；再把「暂停/继续」从网页链路挪到原生直切（`win_shell.rs` 调 `Player::toggle_paused()`），网页图标只做随事件对齐 —— 按键功能不再依赖网页脚本是否被节流 |
 | 16 | DWM 逐像素透明只对顶层窗口生效 | 宿主做成顶层弹窗（无边框、无激活、不占任务栏）贴在主窗口正下方；子窗口方案真机「有声音没画面」 |
 | 17 | 同步命令里建新窗口死锁 | `bridge` 同步命令跑在 WebView2 `WebMessageReceived` 回调里，此时 `WebviewWindowBuilder::build()` 要等同线程消息循环送异步完成回调 → 永不返回。对策：工作线程 + `run_on_main_thread` 排进事件循环空档（`Menu` 的 `send_user_message` 在主线程内联执行，不能直接调） |
-| 18 | 回环过滤软件（AdGuard 等）劫持 `127.0.0.1:39107` | 起服务前自检：临时监听 + 真实客户端连回自己；回环被劫持/拒连就换 `127.0.0.2`，并让页面与中继都用实际 `host` |
+| 18 | 回环过滤软件（AdGuard 等）劫持 `127.0.0.1:39107` | 起服务前自检：临时监听 + 真实客户端连回自己；回环被劫持/拒连就换 `127.0.0.2`，并让页面与中继都用实际 `host`。**2026-12-20 加严**：自检 24→64 轮、选定地址写盘固定、加启动看门狗、网页遮罩兜底（见 #57/#58、§9.21） |
 | 19 | TS→MP4 的 `mdat` 64 位长度偏移写错 | `largesize` 字段从 `ftyp` 结束处（`ftyp.len()+8`）写，不是从文件头 +8；错位时普通播放器还能猜，libmpv 直接解不出。`remux_win.rs` 有单测 + 真机产物用 libmpv 解码校验 |
 | 20 | `cfg` 分支把变量定义也删了（mac 交叉检查才暴露） | `recording.rs` 的 `before` 只在非 Windows 匹配臂用：定义加 `#[cfg(not(windows))]`，别整体删。mac 交叉检查是硬门禁 |
 | 21 | 网页跨脚本改 `mpvPaused` | `mpvPaused` 是 10-mpv-pip.js 顶层 `let`（全局词法环境，不在 `window` 上）；`00-tauri-bridge.js` 里直接 `mpvPaused = …` 并调全局 `setPauseUI()` 可行，但要 `try/catch` 兜住加载顺序 |
@@ -474,6 +474,9 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 | 54 | 静默 `/S /ALLUSERS` 要在安装器内部自己提权并把结果告诉调用者 | `installer.nsi` 的 `.onInit`：`$AllUsersArg=1` 且 `NemoWiz::IsElevated != 1` → `NemoWiz::RunElevatedWait "$EXEPATH" "$InstallerArgs"`（`WaitForSingleObject(INFINITE)` 拿子进程退出码，返回 `"1:<code>"`；UAC 被拒/起不来返回 `"0"`）→ `"0"` 时非静默 `NemoWiz::Info "needadmin"`、`SetErrorLevel 2`；`"1:0"` 成功；其它 `SetErrorLevel 5`；然后 `Quit`。不用 `RunElevated`（不等子进程，调用方拿不到成败，会立刻返回 0 假成功） |
 | 55 | 打开 app 时屏幕后面弹出一个 cmd 黑框 | `main.rs` 少了 `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`：2026-12-16 删 Windows 支持时把原属性连根删了，移植回 Tauri 壳没补 → exe 的 PE 子系统是 CUI(3)，双击启动系统就配一个空控制台窗口。核对：PE optional header 的 Subsystem 字段（PE32+ 为 opt+68）应为 2（GUI）；debug 构建保留控制台。日志不受影响（`SetStdHandle(STD_ERROR_HANDLE, tick.log)` 自己接管 stderr） |
 | 56 | 无控制台（`DETACHED_PROCESS` / GUI 进程）里起的 `cmd.exe` 跑 `tasklist /FI "PID eq …" /NH ｜ findstr …` 轮询会**永久挂死** | 真机（2026-12-20 走 OSS 自更新）抓到：应用是 GUI 子系统，脚本以 `DETACHED_PROCESS ｜ CREATE_NEW_PROCESS_GROUP` 拉起，脚本停在 `:wait` 不动——`findstr.exe` 常驻不退、死等管道 EOF（`tasklist` 早已退出），静默安装与自动重启都不发生；同一脚本在带控制台的终端（cargo test / 手跑）一切正常，所以 §9.19 的手测漏过了。修法：等待不用任何子进程、不开管道——应用以 `share_mode(0)` 打开 `%NEMO_UPD_LOCK%` 并一直持有到进程退出，脚本 `:wait` 里只用内建命令 `del /f /q "%NEMO_UPD_LOCK%" >nul 2>nul` + `if exist "%NEMO_UPD_LOCK%" goto wait`（本进程活着时 `del` 必共享冲突失败，退出后内核释放句柄 `del` 立刻成功）。回归测试 `wait_loop_works_in_detached_consoleless_cmd`（`creation_flags(0x8 ｜ 0x200)` 起无控制台 cmd）钉住。旁证两条：① `certutil` 对刚下载完的安装包偶尔首次失败（疑安全软件扫描锁文件），`sha256_of` 改为重试 3 次并在报错里带退出码/stderr；② 工具沙箱里直接 `Popen`/`os.startfile`/`explorer.exe` 拉起的 `nemo.exe` 都是白窗（WebView2 无 renderer，见 #37），测试时给进程加环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu --disable-features=msWebOOUI"` 页面就能跑起来（仅测试手段，不要写进产品） |
+
+| 57 | 回环自检「假通过」→ 打开应用一直是启动动画（一条 `[JS]` 日志都没有） | 2026-12-20 用户真机报障。24 轮自检在两成失效率下仍有 0.8^24≈0.5% 全过概率，这次碰巧过了留在 `127.0.0.1:39107`，随后页面约 60 个脚本加载途中被随机重置打断（`99-boot.js` 没跑，`#boot` 遮罩无人摘），tick.log 只有 `[http] 静态服务 127.0.0.1:39107`、零 `[JS]`。修法四件套：① 自检 24→64 轮（0.8^64≈6e-7）；② 选定地址写 `<data_root>/loopback-host`，下次先用它（`127.0.0.1` 干净才过自检，`127.0.0.2` 一旦定下不再回漂）；③ `static_server::spawn_boot_watchdog`：页面 4s（无资源请求）/6s（有请求无 JS）/9s（有 JS 无 `boot[now]`）没报到就先对原地址 24 连 `probe_http` —— 脏则同端口在备用回环地址 `start_on` 再起一份服务、`navigate` 主窗口与 `pip` 重载并写盘新地址；干净则原地址重载一次不换 origin；④ `index.html` 内联兜底：9s 遮罩还在就亮「点这里重新加载」。判据信号：`bridge.rs` 的 `jslog` 分支喂 `note_js_log`（任意 jslog 置 `PAGE_ANY_JS`，`boot[now]`/`boot[splash]` 置 `PAGE_BOOTED`）；`handle()` 补答 `/__selfcheck` 供活体探测。逃生口：`NEMO_FORCE_LOOPBACK_HOST`。验证：强制 127.0.0.1 启动 9.1s 判脏 → 10.3s 起 127.0.0.2 → `boot[now]` 0.7s 到、首帧 12.7s；正常启动（无记录）64 轮自检不过 → 127.0.0.2 写盘、`boot[now]` +1.8s；二次启动直接用 127.0.0.2（+1.8s）；把记录改成 127.0.0.1 后启动自动纠正回 127.0.0.2 |
+| 58 | 同一份设置在两次启动间「像被重置」 | 设置存 `localStorage`，按 origin（`http://127.0.0.1:39107` / `http://127.0.0.2:39107`）隔离。地址按自检结果漂移时，两个 origin 各有一份（实测卡住那次 `[menu] 勾位 hwdec=false resume=false`，换到 127.0.0.2 的正常实例是 `hwdec=true resume=true`）。`loopback-host` 固定地址后不再漂；看门狗只在原地址探测确实丢包时才换并写盘，原地址干净时只原地重载，避免把设置搬丢。历史遗留的另一份 origin 数据不自动迁移（不合并、不删除） |
 
 ## 6. 待决 / 待办（滚动更新）
 
@@ -1019,6 +1022,10 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 端到端（`wiz_e2e.py`，真实安装器）：加范围选择后 13 组用例连续两轮 **73/73 通过**（含 C2 范围切换、单用户默认目录、`nonwritable` 选 `C:\Program Files\NemoTV` 提示后改默认目录、`/S` 安装 + 卸载、`/S /D=Program Files` 拒绝 rc=5）。
 - 真机 `/S` 静默覆盖安装（每轮重建后都做）：rc=0，`%LOCALAPPDATA%\小丑鱼` 内 `nemo.exe`、`web/`、`uninstall.exe`、`DisplayVersion=2.1.4` 齐全无残留进程。
 - **待补**：需要真 UAC 的「所有用户共用」全流程（`elev_run.cmd` 以管理员右键运行：A 切换 all 覆盖旧单用户 → B 静默更新 → C 卸载清理，结果落 `elev_result.txt`）。工具沙箱里 `ShellExecuteW("runas")` 返回 5 跑不了，等用户手动跑一轮确认。
+- **2026-12-20 16:00 用户管理员右键实跑一轮 `elev_run.cmd`（真 UAC）**：3 处 FAIL，拆开看是 2 个真 bug + 1 个测试脚本 bug：
+  - `A: old per-user files removed` / `C: no HKCU leftovers`（同根因）：旧版带过的 VC 运行时（`vccorlib140.dll`、`vcruntime140_threads.dll`）不在卸载清单里 → 旧 `uninstall.exe /S` 只按清单删文件、目录非空 → `RMDir "$INSTDIR"` 静默失败 → `%LOCALAPPDATA%\小丑鱼` 残留。修（`c0d708b`）：`Section Uninstall` 对两个专用默认目录 `RMDir /r`、范围切换时安装器再兜底 `RMDir /r`，自选目录仍逐个删；本地实测新卸载器 `uninstall.exe /S /DELETEAPPDATA` 卸「带两个旧 DLL 的目录」→ 目录清干净。
+  - `B: child wizard installs straight to C4`：`elev_suite.py` 用 Python 列表传 `/D=C://Program Files\NemoTV` 被加了引号 → NSIS 收到带引号的非法路径 → 弹「Cannot write to the installation folder」框停在 C2（产品侧 `wizard.nsh`/`nemowiz.c` 的 child 分支确实跳过 C1/C2）。修测试脚本：`wizlib.Installer(raw=…)` 传整串原始命令行、`save()` 空图保护、`run_b` 改 `raw`。
+  - **第二轮待跑**：`elev_run.cmd` 需再管理员右键跑一次（`wiz-test-setup.exe` 换成含上述修复 + 回环修复后的 2.1.4 包）。
 
 ### 9.19 应用内更新「方案 B」：下载安装包 → 校验 → 静默安装 → 自动重启 + 跳过此版本（2026-12-20，`feat/windows`，v2.1.4 工作区）
 
@@ -1063,3 +1070,27 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - OSS / 发布回正：`workflow_dispatch` `windows.yml` `publish_tag=v2.1.4`（run `50598663892` success，head `d859ccb`）→ 重新打包并发布**含全部 Windows 修复的 2.1.4**：GitHub Release `v2.1.4` 的 x64 setup/zip 刷新、OSS `releases/v2.1.4/*` 覆盖、`latest-win.json` 回 `v2.1.4`（zip 59,164,478 B sha `58201035…`；setup 48,007,011 B sha `c6768a24…`；`pub_date 2026-12-20T07:58:24Z`）。**遗留**：`releases/v2.1.99/` 下 4 个对象删不掉——仓库 Secrets 的 RAM 密钥没有 `DeleteObject` 权限（`oss-admin` 工作流两次 run `50598698009`/`50598702856` 均 AccessDenied，也列不出对象），现已在 OSS 上成为无任何清单引用的孤儿文件（约 107 MB）；要彻底清掉需在阿里云控制台删除该前缀，或给 RAM 加 DeleteObject 后用 `oss-admin`（`delete_prefix=releases/v2.1.99/`）。
 - 本机：静默装回本地 `tauri build --bundles nsis` 产出的 `小丑鱼_2.1.4_x64-setup.exe`（47,876,469 B，含全部修复）→ HKCU `DisplayVersion=2.1.4`、`nemo.exe` 12,440,064 B / Subsystem=2；`%LOCALAPPDATA%\Nemo\update` 已清空。
 - CI 旁注：`tauri-check` 工作流在 `10f5b7d`/`3174038` 上为 failure（历史即红，与本次无关）；推分支会按 `concurrency` 取消同 ref 的旧 `windows` 运行，所以清理提交必须等发布 run 跑完再推。
+
+### 9.21 打开应用一直是启动动画：回环自检假通过 → 64 轮 + 地址写盘 + 启动看门狗（2026-12-20 16:45–18:30，`feat/windows`，v2.1.4 重建）
+
+**现象**：用户装完「所有用户共用」版 2.1.4 打开，窗口永远停在启动动画（截图：三竖条 + 「正在摸鱼」）。第一反应「是不是卸载残留修复搞坏的」。
+
+**取证**（排除了代码回退）：`C://Program Files\NemoTV` 存在，`web/` 194 个文件与仓库逐文件 sha256 一致（不是装坏文件）；`nemo.exe` 16:43 启动的实例日志里 `[http] 静态服务 127.0.0.1:39107`、**一条 `[JS]` 都没有**（`[selftest] tauri ipc ok` 没来、`boot[now]` 没来），也没有「回环自检不过」行 —— 说明这次自检全过、留在 127.0.0.1，页面脚本加载被本机回环干扰打挂，`99-boot.js` 没跑、遮罩无人摘。杀掉后用测试方式（#37 的 `--no-sandbox` 环境变量）从同目录启动：日志 `127.0.0.1:39107 回环自检不过…改用 127.0.0.2:39107` → 页面完全正常（`[selftest] tauri ipc ok`、`boot[now]`、`boot[splash] 摘除`、`[upd] 已是最新 2.1.4`），连启 6 次均正常。裸 socket 再测：127.0.0.1 失效率 14/120、20/120、14/90、16/60；127.0.0.2 全 0；24 次一批 ×20 批**全过 0/20** —— 说明 24 轮自检的「全过」在数学上仍有 ~0.5%（0.8^24），只是这次偏偏发生。
+
+**修复**（`src-tauri/src/static_server.rs`、`main.rs`、`bridge.rs`、`web/index.html`）：
+- 自检轮数 24 → 64（0.8^64≈6e-7；0.15 失效率下 3e-5）；accept 轮询 sleep 3ms → 1ms。
+- 选定地址写盘 `<data_root>/loopback-host`（`%APPDATA%\top.wusi321.nemo\loopback-host`），下次启动先试它，`127.0.0.2` 一旦定下不再回漂；`127.0.0.1` 干净时仍保持原 origin。
+- 启动看门狗 `spawn_boot_watchdog`（`main.rs` setup 在 `win_rect::restore` 之后起线程）：三档期限（4s 无静态资源请求 / 6s 有请求无 JS / 9s 有 JS 无 `boot[now]`）→ 对原地址 `probe_http` 24 连判脏 → 脏：`start_on(备用地址, 同端口)` 起第二份服务、`run_on_main_thread` 里 `navigate` 主窗口与预建的 `pip` 窗、成功后写盘；干净：原地址 `navigate` 重载一次，不换 origin。`handle()` 补答 `/__selfcheck` 给活体探测；`jslog` 分支喂 `note_js_log`。
+- `index.html` 内联兜底：9s 后 `#boot` 还在（未 `gone`）就追加可点的「界面没有加载出来，点这里重新加载」（`location.reload()`）。
+- 排障逃生口：`NEMO_FORCE_LOOPBACK_HOST=127.0.0.1|127.0.0.2` 跳过自检、不读不写 `loopback-host`。
+- 附带发现：两个 origin 各有一份 localStorage（#58），固定地址后不再分裂。
+
+**真机验证**（`target/release/nemo.exe`，`--no-sandbox` 测试环境变量，每次 `taskkill /F /T` 收尾；时间戳为 tick.log 相对进程启动的毫秒）：
+| 场景 | 日志/结果 |
+|---|---|
+| 强制 `127.0.0.1`（跳过自检） | `+1666ms [selftest] tauri ipc ok` → `+10275ms 页面在 127.0.0.1:39107 9.1s 内没报到 boot[now]（有 JS 日志，静态资源请求 62 条），准备换地址重载` → `+10285ms 原地址当场 24 连探测：有失败，回环仍在丢包` → `+10336ms 主窗口改从 127.0.0.2:39107 重新加载` → `+10986ms boot[now]` → `+11061ms 换到 127.0.0.2 后页面启动成功（0.7s），已记为固定地址` → `+12751ms boot[splash] 摘除：首帧`；`loopback-host` 未写（强制模式不落盘） |
+| 正常启动（无记录） | `127.0.0.1:39107 回环自检不过（64 次…）` → `回环地址定为 127.0.0.2:39107` → `+1824ms boot[now]` → `+3472ms 摘除：首帧`；文件写入 `127.0.0.2` |
+| 二次启动（记录=127.0.0.2） | `沿用上次定下的回环地址 127.0.0.2:39107` → `+1789ms boot[now]` → `+3210ms 摘除：首帧` |
+| 把记录改成 127.0.0.1 再启动 | 自检不过 → `回环地址定为 127.0.0.2:39107（上次：127.0.0.1）` → `+1882ms boot[now]`，文件纠正回 `127.0.0.2` |
+
+**出包**：`tauri build --bundles nsis` → `小丑鱼_2.1.4_x64-setup.exe` **47,880,726 字节（45.66 MiB）**，SHA256 `7acfdd64821c939b7416d70929d8b5a5f2ed47adac8c02c302a2c438762907fa`；同包 `nemo.exe` 12,456,960 字节；已复制到桌面。`bash tools/test/run.sh` → **173 pass / 0 fail**（各闸门 OK）。

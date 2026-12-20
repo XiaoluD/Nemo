@@ -197,6 +197,7 @@ pub fn bridge(
         "jslog" => {
             let text = s(&msg, "msg");
             eprintln!("[JS] {text}");
+            crate::static_server::note_js_log(&text);
             append_tick_log(&app, &text);
             Ok(json!({ "ok": true }))
         }

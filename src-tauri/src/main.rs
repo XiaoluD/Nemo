@@ -547,7 +547,7 @@ fn main() {
             // 中继的日志要进同一份 tick.log：GUI 进程的 stderr 是黑洞，
             // 而「切台耗时花在中继的哪一段」只能靠真机操作时的读数（见 relay::note）。
             relay::attach_log(handle.clone());
-            let server = static_server::start(root, overlay, handle.clone())?;
+            let server = static_server::start(root.clone(), overlay.clone(), handle.clone())?;
             let host = if server.host.contains(':') { format!("[{}]", server.host) } else { server.host.clone() };
             let url = format!("http://{host}:{}/index.html", server.port);
 
@@ -643,6 +643,18 @@ fn main() {
             // 必须在 mpv 视图挂上来之前：视图几何跟着窗口走，先摆好窗口再建子窗口少一次重算。
             #[cfg(windows)]
             crate::win_rect::restore(&handle, &win);
+
+            // Windows：启动看门狗（2026-12-20）。本机回环被过滤软件随机重置时，启动自检
+            // 可能碰巧全过、页面脚本却在加载途中挂掉一两个 —— 表现就是启动动画永远不摘。
+            // 页面 JS 没在期限内报到 boot[now] 就换回环地址重载（见 static_server）。
+            #[cfg(windows)]
+            static_server::spawn_boot_watchdog(
+                handle.clone(),
+                root.clone(),
+                overlay.clone(),
+                server.host.clone(),
+                server.port,
+            );
 
             // 窗口可能落在已拔掉的显示器坐标上（Tauri 不校验，Swift 版自己校验）。
             // 结果会记一行，正常情况这行是「在可见区内」，异常时会写"已居中"。

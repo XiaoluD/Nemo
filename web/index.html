@@ -185,6 +185,24 @@
 <div class="settings-scrim" id="epgGridScrim" hidden></div>
 <div class="settings-scrim" id="watchScrim" hidden></div>
 
+<!-- 启动遮罩兜底（2026-12-20）：正常情况下 99-boot.js 会在 2.6s 内摘掉 #boot。
+     但本机回环被过滤软件随机重置时，几十个脚本里只要挂一个，#boot 就永远留在屏幕上
+     （真机遇到：打开就是启动动画）。这段是内联脚本，index.html 能解析到就一定执行，
+     9s 后遮罩还在就亮一个可点的「重新加载」，至少别让人只能杀进程。
+     自动换地址重载由原生侧看门狗负责（static_server::spawn_boot_watchdog）。 -->
+<script>
+(function () {
+  setTimeout(function () {
+    var el = document.getElementById('boot');
+    if (!el || el.dataset.gone) return;
+    var tip = document.createElement('div');
+    tip.textContent = '界面没有加载出来，点这里重新加载';
+    tip.style.cssText = 'position:fixed;left:50%;bottom:14%;transform:translateX(-50%);z-index:99999;cursor:pointer;color:#fff;background:rgba(0,0,0,.72);padding:10px 18px;border-radius:999px;font:15px/1.4 system-ui,sans-serif;';
+    tip.onclick = function () { location.reload(); };
+    document.body.appendChild(tip);
+  }, 9000);
+})();
+</script>
 <script src="./vendor/livekit-client.umd.js"></script>
 <!-- B 版迁移（P1..P4）：顶栏 / 侧栏 / 画面区 / 六个抽屉都由 Vue 渲染，
      所以这几个产物必须排在**所有 js/ 之前**，不能只抢在 99-boot 前。
