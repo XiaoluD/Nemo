@@ -1094,3 +1094,40 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 | 把记录改成 127.0.0.1 再启动 | 自检不过 → `回环地址定为 127.0.0.2:39107（上次：127.0.0.1）` → `+1882ms boot[now]`，文件纠正回 `127.0.0.2` |
 
 **出包**：`tauri build --bundles nsis` → `小丑鱼_2.1.4_x64-setup.exe` **47,880,726 字节（45.66 MiB）**，SHA256 `7acfdd64821c939b7416d70929d8b5a5f2ed47adac8c02c302a2c438762907fa`；同包 `nemo.exe` 12,456,960 字节；已复制到桌面。`bash tools/test/run.sh` → **173 pass / 0 fail**（各闸门 OK）。
+
+### 9.22 安装流程 + 应用内更新流程真机复测（带关键过程截图）（2026-12-20 19:40–20:15，`feat/windows`）
+
+**目的**：用户要求「再测试一下安装流程和更新流程，把一些关键的这过程截图发我看一下」。分两段：① 用 9.21 的 2.1.4 修复版包（`7acfdd64…`）真机走安装向导与静默安装；② 照 9.20 的办法临时发 2.1.99 测试版，用装好的 2.1.4 走一遍真实 OSS 的应用内更新全链路（发现新版本 → 跳过 → 重启静默 → 再次升级 → 下载 → 静默安装 → 自动重启 → 关于页版本），截完图即清理测试版。关键截图在 `C:\Users\seanw\WorkBuddy\2026-12-19-01-15-52\r32-shots\`（`I0*` 安装流程、`U0*` 更新流程；测试脚本与截图不进仓库）。
+
+**① 安装流程（交互向导 + 静默 `/S`）**
+| 步骤 | 截图 | 结果 |
+|---|---|---|
+| 欢迎页（已装 2.1.4） | `I01_c1_welcome_existing.png` | 「已安装 2.1.4，继续将覆盖重装；频道与设置都会保留」 |
+| 范围页默认 | `I02_c2_default_all.png` | HKLM 有 all 安装 → 预选「本机所有用户」+ `C:\Program Files\NemoTV`，注明需管理员权限；空间/桌面快捷方式/开始菜单/完成后启动 |
+| 切「仅我使用」 | `I03_c2_scope_user.png` | 路径变 `C:\Users\seanw\AppData\Local\小丑鱼`，「不需要管理员权限；升级时会沿用这个位置」 |
+| 已有 all 安装时选仅我使用 → 开始安装 | `I04_dialog_needadmin.png`（PrintWindow 抓的 620×356 对话框） | 弹「需要管理员权限」：改为仅我使用得先卸载旧的 all 版，没拿到授权已取消，可重选「所有用户」——预期防呆，点 OK 后干净退出（rc 0，安装目录文件时间戳未动） |
+| 静默 `/S` 重装 | `I05_app_after_install.png` | rc 0 / 6.8 s；HKCU `DisplayVersion=2.1.4 / Mode=user`；桌面与开始菜单 `.lnk` 均指向 `%LOCALAPPDATA%\小丑鱼`；启动后 `boot[now] v=2.1.4`、`selftest tauri ipc ok`、首帧 1920×1080、`[upd] 检查完成 已是最新 current=2.1.4` |
+
+> 本轮没截到 C3（安装进度）/C4（完成页）：本机已有 HKLM 的 all 安装 + 工具进程非提权，交互选「所有用户」会停在 UAC 授权、选「仅我使用」被上表那条防呆挡住；C3/C4 见 9.13/9.17 的同一向导历史截图（`e2e-shots/03_c3.png`、`04_c4_norun.png`、`06_c4_launch.png`）。
+
+**② 应用内更新流程（2.1.4 → 2.1.99 测试版）**
+发版：`Cargo.toml`/`tauri.conf.json` → `2.1.99`，CHANGELOG 顶加 `## v2.1.99` 段 + `.changes/win-2.1.99-test.md`，`cd web-next && npm run build:all`；**踩坑**：Windows 工作区 `core.autocrlf` 会把改过的文本写成 CRLF，`build:all` 按 CRLF 哈希 `tauri.conf.json`，CI 检出是 LF → `b-vendor-fresh` 第 3 条红（4 个产物「源码改了没重新构建？」）；用 Python 把 4 个改动文件字节级 `\r\n`→`\n` 后重跑 `build:all`，本地 `node --test tools/test/b-vendor-fresh.test.js` 4 pass 才推。本机 `git push` 到 github.com 不通（`Connection was aborted`/`Empty reply`；`api.github.com` 正常），改走 GitHub REST API（blobs/trees/commits/refs）推送并打 tag `v2.1.99`；mac `release` 工作流被 tag 触发后用 `POST /actions/runs/{id}/cancel`（不带 body）取消。
+| 步骤 | 截图 | 结果 |
+|---|---|---|
+| 关自动安装（`user-prefs.json` `autoInstall=false`）后启动检查 | `U01_prompt_c_data.png` | 日志 `[upd] 检查完成 有新版本 tag=v2.1.99 current=2.1.4`；设置 → 数据与更新页出现「升级到 v2.1.99」+「跳过此版本」 |
+| 点「跳过此版本」 | `U02_skipped_toast.png` | 按钮变「已跳过 v2.1.99」+ 底部 toast「已跳过 v2.1.99，更高版本发布时仍会提示」；`user-prefs.json` 落盘 `skippedVersion=v2.1.99` |
+| 重启（跳过生效） | `U03_after_skip_restart_c_data.png` | 静默检查仍有 `有新版本 tag=v2.1.99` 日志，但界面不标亮不提示、按钮是「检查更新」、无「跳过此版本」 |
+| 手动点「检查更新」 | `U03b_manual_check_skipped.png` | 按钮显示「已跳过 v2.1.99」 |
+| 清掉 `skippedVersion` 重启 → 点「升级到 v2.1.99」 | `U05_dl_start_0pct.png` → `U05b_dl_43pct.png` → `U05c_dl_89pct.png` | 日志 `[upd] 开始安装 tag=v2.1.99 源=…/releases/v2.1.99/nemo-full-x64.zip`；对话框「正在下载更新」：0.1→13.0→40.9 MB / 45.8 MB，0%→43%→89%，约 38 MB/s；按钮同步「下载中 N%」 |
+| 下载完成进入安装 | `U06_installing.png` | 对话框「正在安装更新 · 100% 下载完成，正在安装并自动重启」；点升级后 **+2.8 s** 主窗口消失（应用退出安装） |
+| 自动重启 | `U07_new_version_a_main.png` | **+7.6 s** 新窗口起来（安装+重启共约 4.8 s，期间无 cmd 黑框）；侧栏版本 `v2.1.99`、正常出首帧；日志 `[upd] 检查完成 已是最新 current=2.1.99`；HKCU `DisplayVersion=2.1.99` |
+| 关于页 | `U08_new_version_about.png` | 「v2.1.99 · 更新源：阿里云 OSS」 |
+
+核对：`%LOCALAPPDATA%\小丑鱼\nemo.exe` 12,461,056 B（sha `2f9e0ba9…`）；`%LOCALAPPDATA%\Nemo\update\v2.1.99` 被脚本删净，只剩 `update-v2.1.99.cmd`（下次安装前自动清）。
+
+**测试版清理 + 2.1.4 回正**：
+- GitHub：删 Release `v2.1.99`（id 489976789，204）、远端/本地 tag `v2.1.99`（204 / `git tag -d`）。
+- 代码：文件从 `b780f19` 还原（删 `.changes/win-2.1.99-test.md`、CHANGELOG、`Cargo.toml`/`tauri.conf.json` 回 `2.1.4`、`npm run build:all` 重编，验证新提交的 tree 与 `b780f19` 的 tree 完全相同 `31020cd6…`），提交 `79890ab`（远端 `2f52907`，REST API 推）。
+- 重发 2.1.4：`workflow_dispatch` `windows.yml` `publish_tag=v2.1.4`（run `50622371884` success，约 9.8 分钟）→ GitHub Release `v2.1.4` 的 x64 资产与 OSS `releases/v2.1.4/*` 覆盖、`latest-win.json` 回 `v2.1.4`（zip 59,172,844 B sha `e8830ccd…`；setup **48,012,066 B sha `c0675088…`**；`pub_date 2026-12-20T12:08:34Z`）。
+- 本机：用 OSS 新包静默 `/S` 从 2.1.99 降回 2.1.4（rc 0 / 6.6 s）→ HKCU `DisplayVersion=2.1.4 / Mode=user`、`nemo.exe` 12,461,056 B sha `57154a66…`；启动后 `boot[now] v=2.1.4`、`[upd] 检查完成 已是最新 current=2.1.4`（`U09_back_on_214_c_data.png`）；`user-prefs.json` 的 `autoInstall=true / skippedVersion=""` 已恢复、`%LOCALAPPDATA%\Nemo\update` 清空；桌面 `小丑鱼_2.1.4_x64-setup.exe` 换成新发布的 `c0675088…`。
+- **遗留**：OSS `releases/v2.1.99/` 下 4 个对象（zip 59,172,539 B + setup 48,012,081 B + 2 个 .sha256，约 102 MiB）同样因 RAM 密钥无 `DeleteObject` 删不掉，成为无清单引用的孤儿；需在阿里云控制台删该前缀，或给 RAM 加 `DeleteObject` 后跑 `oss-admin`。`C:\Program Files\NemoTV` 的旧 all-users 2.1.4 安装仍在（需管理员卸载）。
