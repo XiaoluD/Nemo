@@ -61,7 +61,7 @@ test('没配时的提示直接给出界面去处，不让人去翻 localStorage'
   const { get } = boot();
   const hint = get('ENDPOINTS').missingHint('一起看服务地址');
   assert.match(hint, /一起看服务地址/);
-  assert.match(hint, /设置 › 服务端点/);
+  assert.match(hint, /设置 › 智能 › 高级设置/);
   // 旧文案把用户指去改 localStorage，那是开发者视角，已废弃
   assert.ok(!/localStorage/.test(hint), '提示里不该再出现 localStorage');
 });

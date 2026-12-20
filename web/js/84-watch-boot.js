@@ -117,7 +117,8 @@ function setupWatch() {
         if (dv) dv.textContent = duckPct + '%';
       });
     }
-    // 邀请链接：https://watch.wusi321.top/?watch=房间码&key=密钥 打开自动进房（免输入），
+    // 邀请链接：<一起看网页地址>/?watch=房间码&key=密钥 打开自动进房（免输入），
+    // 基址来自设置 › 一起看网页地址，或当前 https 网页版同源（不写死域名）；
     // 对方不用装 App——失败（房间过期/撤销）回退到手动输入面板
     const u = new URLSearchParams(location.search);
     const m = u.get('watch');

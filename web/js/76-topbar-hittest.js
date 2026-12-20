@@ -62,6 +62,7 @@ setupHeaderHitTest();
    服务端只签 token，同步全走 LiveKit DataChannel。
    端点不再写死在源码里（2026-12-08）：改由 00-config.js 的 ENDPOINTS 提供，
    源码内零 IP、零域名。换 SFU / 换 token 服务只改配置，本文件不动。
-   配置入口是「设置 › 服务端点」（界面可填），也可由部署注入 window.NEMO_ENDPOINTS。 */
+   配置入口是「设置 › 智能 › 高级设置 › 一起看服务地址」（界面可填），
+   也可由部署注入 window.NEMO_ENDPOINTS。 */
 
 setupHeaderHitTest();

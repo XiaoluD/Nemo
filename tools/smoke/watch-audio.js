@@ -15,8 +15,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       '--autoplay-policy=no-user-gesture-required', '--auto-select-desktop-capture-source=Entire screen'],
   });
   // 端点配置化适配（2026-12-08）：源码零硬编码地址，冒烟用测试夹具注入。
-  // 默认 ECS watch-svc；可用 NEMO_WATCH_API 覆盖（如 LiveKit Cloud Worker）。
-  const WATCH_API = process.env.NEMO_WATCH_API || 'http://101.132.78.110:7882';
+  // 地址不进仓库（2026-12-20 清理个人服务器地址）：必须用 NEMO_WATCH_API 指定自建 watch-svc
+  // （本机默认 http://127.0.0.1:7882，如 `NEMO_WATCH_API=http://192.168.1.10:7882` 或 Worker 地址）。
+  const WATCH_API = process.env.NEMO_WATCH_API || 'http://127.0.0.1:7882';
   const injectEp = (ctx) => ctx.addInitScript((api) => {
     localStorage.setItem('nemo-endpoints', JSON.stringify({ watchApi: api }));
   }, WATCH_API);

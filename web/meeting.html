@@ -235,7 +235,11 @@ const WSURL = Q.get('ws') || '';
 const NICK = Q.get('nick') || '房主';
 const IS_HOST = Q.get('host') === '1';
 const KEY = Q.get('key') || '';
-const SVC = location.protocol === 'https:' ? '' : 'http://101.132.78.110:7882';
+// 服务端地址由打开会议窗的一方经查询串传入（api=一起看服务地址）；https 网页版走同源。
+// 没传且非 https → 空串：心跳 /api/meeting 失败不影响会议功能，源码不写死任何主机。
+const SVC = Q.get('api') || (location.protocol === 'https:' ? '' : '');
+// 邀请链接基址：由主窗传入（设置里的「一起看网页地址」）；https 网页版缺省用同源。
+const WEB = Q.get('web') || (location.protocol === 'https:' ? location.origin : '');
 const bridge = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iptv) || null;
 
 const $ = id => document.getElementById(id);
@@ -282,10 +286,12 @@ setIcon($('bShareIco'), IC.share);
 if (!IS_HOST) $('bShare').style.display = 'none';
 
 function copyInvite(){
-  const url = 'https://watch.wusi321.top/?watch=' + CODE + (KEY ? '&key=' + KEY : '');
-  (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject())
-    .then(()=>toast('邀请链接已复制，发给朋友即可'))
-    .catch(()=>{ prompt('复制邀请链接：', url); });
+  // 没配置「一起看网页地址」时只复制房间码（不再回落到写死的个人域名）
+  const url = WEB ? (WEB.replace(/\/+$/, '') + '/?watch=' + CODE + (KEY ? '&key=' + KEY : '')) : '';
+  const text = url || CODE;
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject())
+    .then(()=>toast(url ? '邀请链接已复制，发给朋友即可' : '房间码已复制'))
+    .catch(()=>{ prompt(url ? '复制邀请链接：' : '复制房间码：', text); });
 }
 
 /* ===== 聊天 ===== */
@@ -567,8 +573,9 @@ async function connect(){
   room.on('localTrackUnpublished', (pub) => { if (pub && pub.track) removeTile(pub.track.sid); });
   room.on('disconnected', () => { chatLine('系统','连接已断开'); });
   let ws = WSURL;
+  // https 网页版走同站点 wss 反代 /lk（与 82-watch-room.js 同口径，域名取 location.host）
   if (location.protocol === 'https:' && ws.indexOf('ws://') === 0)
-    ws = ws.replace(/^ws:\/\/[^/]+/, 'wss://watch.wusi321.top/lk');
+    ws = ws.replace(/^ws:\/\/[^/]+/, 'wss://' + location.host + '/lk');
   await room.connect(ws, TOKEN);
   renderMembers();
   chatLine('系统', IS_HOST ? '房间已创建：把邀请链接发给朋友即可加入' : '已加入房间');
@@ -747,6 +754,8 @@ $('bLeave').onclick = leaveRoom;
 
 /* 会议窗口心跳：主程序轮询 /api/room 据此判断窗口是否还活着 */
 function heartbeat(open){
+  // 没有服务地址（App 未配置 watchApi 且非 https 同源）就不发：空基址会打到本机静态服务上刷 404
+  if (!SVC && location.protocol !== 'https:') return;
   try {
     fetch(SVC + '/api/meeting', { method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ code: CODE, open, name: NICK }), keepalive: !open });

@@ -2910,7 +2910,7 @@
    "id": "",
    "cls": "pane-desc",
    "hidden": false,
-   "text": "需要联网的两个功能：AI 节目管家（OpenAI 兼容接口）与一起看（房间服务地址）。密钥与地址只存在本机。"
+   "text": "需要联网的功能：AI 节目管家（OpenAI 兼容接口）、一起看（房间服务与邀请网页地址）与央视频中继。密钥与地址只存在本机。"
   },
   {
    "depth": 6,
@@ -2935,6 +2935,14 @@
    "cls": "scope-chip",
    "hidden": false,
    "text": "一起看"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "scope-chip",
+   "hidden": false,
+   "text": "央视频中继"
   },
   {
    "depth": 5,
@@ -3190,7 +3198,7 @@
    "id": "",
    "cls": "adv-sub",
    "hidden": false,
-   "text": "一起看服务地址"
+   "text": "一起看与中继地址"
   },
   {
    "depth": 7,
@@ -3214,7 +3222,7 @@
    "id": "",
    "cls": "section-label",
    "hidden": false,
-   "text": "一起看"
+   "text": "服务端点"
   },
   {
    "depth": 7,
@@ -3252,6 +3260,86 @@
    "depth": 8,
    "tag": "input",
    "id": "epWatchApi",
+   "cls": "src-input",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "一起看网页地址"
+  },
+  {
+   "depth": 9,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "邀请链接的网页基址（如 https://watch.example.com，拼成 /?watch=房间码）。留空＝ https 页面用同源地址，其余情况邀请只发房间码"
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "src-form",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "input",
+   "id": "epWatchWeb",
+   "cls": "src-input",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "央视频中继地址"
+  },
+  {
+   "depth": 9,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "网页版播央视频时的中继前缀（如 https://relay.example.com/akira/relay，映射为 …/ysp-频道.m3u8）。留空＝不改写央视频地址"
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "src-form",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "input",
+   "id": "epYspRelay",
    "cls": "src-input",
    "hidden": false,
    "text": ""

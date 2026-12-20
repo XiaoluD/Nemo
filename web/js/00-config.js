@@ -65,9 +65,11 @@ const ENDPOINTS = (function () {
       return { value: api.get(k), persisted };
     },
     /* 统一文案：直接告诉用户去哪儿配，别让他去翻源码或控制台。
-       label 由调用方给（本文件不认识具体业务），缺省就用键名兜底。 */
+       label 由调用方给（本文件不认识具体业务），缺省就用键名兜底。
+       去处写的是设置面板里真实存在的路径（2026-12-20 核对：SET-V2 之后没有
+       「服务端点」这个分类，入口在 智能 › 高级设置 的折叠区 #advWatch 里）。 */
     missingHint(label) {
-      return '未配置「' + (label || '服务地址') + '」——请到 设置 › 服务端点 填写';
+      return '未配置「' + (label || '服务地址') + '」——请到 设置 › 智能 › 高级设置 填写';
     },
   };
   return api;

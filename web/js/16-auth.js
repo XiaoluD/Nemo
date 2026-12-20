@@ -6,7 +6,7 @@
  * 加载顺序见 web/index.html（14 → 16 → 17 → 18 → 20），名字数字即顺序。
  *
  * 2026-12-08 二次改动：源码里不再有明文密码。
- * 原先存 'ODgwMA=='，base64 是编码不是加密，控制台一行 atob 就出原文。
+ * 原先存的是 base64 编码后的口令，base64 是编码不是加密，控制台一行 atob 就出原文。
  * 现在只存 SHA-256，比对时现算。仍在代码里留一句实话：
  * **这道门挡的是「随手点进来的人」，不是攻击者**——能拿到 web/ 的人本来就能改 JS。
  */
@@ -26,7 +26,7 @@ function saveAuthMark() {
   document.cookie = AUTH_KEY + '=ok; path=/; max-age=31536000; SameSite=Lax';
 }
 
-// 全角数字转半角（iOS 第三方键盘可能敲出 ８８００）
+// 全角数字转半角（iOS 第三方键盘可能敲出全角数字）
 function normalizeDigits(s) {
   return s.trim().replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
 }

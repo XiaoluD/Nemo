@@ -559,8 +559,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(Math.abs(headGeo.chanMidX - headGeo.chanColMidX) <= 1.5,
     '「频道 / 时间」在 216px 频道列内水平居中', `txt=${headGeo.chanMidX.toFixed(1)} col=${headGeo.chanColMidX.toFixed(1)}`);
   const tickDelta = Math.max(...headGeo.ticks.map((t) => Math.abs(t.midX - t.lineX)));
-  ok(headGeo.ticks.length >= 2 && tickDelta <= 2.5,
-    '时间刻度文字中心正对各自刻度竖线', `maxΔ=${tickDelta.toFixed(1)}px`);
+  // 「今天」时间窗从 now-10min 起：每天 23:10 之后窗口不足 60 分钟，只会有 1 条刻度（不是回归）。
+  // 所以只要求至少 1 条刻度 + 文本中心正对竖线，避免深夜跑冒烟把绿测成红。
+  ok(headGeo.ticks.length >= 1 && tickDelta <= 2.5,
+    '时间刻度文字中心正对各自刻度竖线', `n=${headGeo.ticks.length} maxΔ=${tickDelta.toFixed(1)}px`);
   ok(headGeo.back.exists && headGeo.back.firstChild && headGeo.back.beforeTitle && /返回播放/.test(headGeo.back.text),
     '左上角新增「返回播放」按钮（头部最左、在标题左边）', headGeo.back.text || 'missing');
 

@@ -917,7 +917,7 @@ function bindSettingsUI() {
   // 「播放源」区块：列表 + 添加表单（内置源只能启用/停用，自定义源可增删）
   bindSourceManager(syncers);
 
-  // 「服务端点」区块：一起看服务地址（界面里的唯一配置入口，保存即生效）
+  // 「服务端点」区块：一起看服务地址 / 一起看网页地址 / 央视频中继地址（界面里的唯一配置入口，保存即生效）
   bindEndpointSection(syncers);
 
   // 设置面板里的「更新播放源」：关面板后在侧边栏底部状态区看进度
@@ -976,7 +976,7 @@ function bindSettingsUI() {
 /* ---------- 「配置文件」区块（2026-12-12 十四改） ----------
  *
  * 用户要求「设置内容要可以保存为配置文件，更新应用后配置仍然保存」。
- * 常驻那一份由 32-prefs-domain 写到 ~/Library/Application Support/IPTVWeb/playlists/
+ * 常驻那一份由 32-prefs-domain 写到 ~/Library/Application Support/top.wusi321.nemo/playlists/
  * user-prefs.json（App 的用户数据区，更新只换包内前端，不碰它），这里只管三个动作：
  *   导出… → 把当前全量配置交给原生，走系统「存储为」面板存一份副本
  *   导入… → 原生读一份 json 回来，覆盖当前设置 + 收藏 + 最近观看
@@ -1000,7 +1000,7 @@ function bindConfigFileSection() {
       ? 'user-prefs.json（应用数据目录）'
       : '仅在桌面 App 内可用（网页版存浏览器本地）';
     pathEl.title = hasBridge
-      ? '~/Library/Application Support/IPTVWeb/playlists/user-prefs.json'
+      ? '~/Library/Application Support/top.wusi321.nemo/playlists/user-prefs.json'
       : '';
   }
   if (!hasBridge) {
@@ -1074,58 +1074,105 @@ function applyConfigFile(data) {
   if (typeof syncSettingsUI === 'function') syncSettingsUI();
 }
 
-/* ---------- 「服务端点」区块（2026-12-08 补） ----------
+/* ---------- 「服务端点」区块（2026-12-08 补；2026-12-20 扩成多键） ----------
  *
- * 一起看服务地址的界面入口。上一版只在源码 / localStorage 层留了口子，
- * 界面上无处可填 —— 用户点「一起看」只看到一句「未配置 watchApi 端点」，
- * 等于功能不可用。桌面 App 里用户就是运维，必须有界面入口，且保存后立刻生效。
+ * 界面上的端点入口，都在「设置 › 智能 › 高级设置」的 #advWatch 折叠里：
+ *   watchApi  一起看服务地址（2026-12-08）—— token 签发 / 房间服务地址
+ *   watchWeb  一起看网页地址（2026-12-20）—— 邀请链接的网页基址；缺省 https 同源，否则只发房间码
+ *   yspRelay  央视频中继地址（2026-12-20）—— 网页版 /ysp/<台>.m3u8 的中继前缀；缺省不改写
+ * 上一版只在源码 / localStorage 层留了口子，界面上无处可填 —— 用户点「一起看」只看到一句
+ * 「未配置 watchApi 端点」，等于功能不可用。桌面 App 里用户就是运维，必须有界面入口，
+ * 且保存后立刻生效。
  *
  * 「清除」= 删掉本地覆盖，而不是存一个空串：删掉才会回落到部署默认值。
  * 面板要如实区分三种状态（用户值 / 部署默认 / 全空），
  * 否则用户清完不知道到底是停用了还是回落了。
+ * 三个输入共用一个保存按钮：只写「输入值 ≠ 当前生效值」的键，没动的键不落盘 ——
+ * 否则冲着部署默认值点一次保存，会把注入层悄悄拷成用户值，来源就从 injected 变成 user。
  */
 function bindEndpointSection(syncers) {
-  const input = $('epWatchApi');
-  if (!input) return;
+  const first = $('epWatchApi');
+  if (!first) return;
   const msg = $('epMsg');
-  const KEY = 'watchApi';
-  const LABEL = '一起看服务地址';   // 显示名在本层给，00-config 不认识具体业务
+  // 显示名在本层给，00-config 不认识具体业务
+  const FIELDS = [
+    { id: 'epWatchApi', key: 'watchApi', label: '一起看服务地址', example: 'http://192.168.1.10:7882' },
+    { id: 'epWatchWeb', key: 'watchWeb', label: '一起看网页地址', example: 'https://watch.example.com' },
+    { id: 'epYspRelay', key: 'yspRelay', label: '央视频中继地址', example: 'https://relay.example.com/akira/relay' },
+  ];
 
   // 中性说明用 .hint（ink-3）而不是 .src-msg 的危险色：这不是错误，是状态
   const say = (text, isHint) => {
+    if (!msg) return;
     msg.textContent = text || '';
     msg.className = 'src-msg' + (isHint ? ' hint' : '');
   };
 
   const sync = () => {
-    input.value = ENDPOINTS.get(KEY);
-    say(ENDPOINTS.sourceOf(KEY) === 'injected' ? '当前用部署默认地址（填入新地址即覆盖）' : '', true);
+    const injected = [];
+    for (const f of FIELDS) {
+      const el = $(f.id);
+      if (el) el.value = ENDPOINTS.get(f.key);
+      if (ENDPOINTS.sourceOf(f.key) === 'injected') injected.push(f.label);
+    }
+    say(injected.length ? '带部署默认地址的项（' + injected.join('、') + '）当前用部署默认，填入新地址即覆盖' : '', true);
   };
   sync();
   syncers.push(sync);   // 面板每次打开都重刷：值可能来自用户，也可能来自部署注入
 
-  const apply = (raw) => {
-    const v = String(raw || '').trim();
-    if (v && !/^https?:\/\//i.test(v)) {
-      say('地址要以 http:// 或 https:// 开头，例如 http://192.168.1.10:7882');
-      input.focus();
-      return;
+  const apply = () => {
+    // 先全量校验：有一项不合法就停在那儿，不半保存
+    const next = {};
+    for (const f of FIELDS) {
+      const el = $(f.id);
+      const v = String(el ? el.value : '').trim();
+      if (v && !/^https?:\/\//i.test(v)) {
+        say('「' + f.label + '」要以 http:// 或 https:// 开头，例如 ' + f.example);
+        if (el) { el.focus(); if (el.select) el.select(); }
+        return;
+      }
+      next[f.key] = v;
     }
-    const r = ENDPOINTS.save(KEY, v);
+    // 只写有改动的键（见函数头注释：不把部署注入值悄悄拷成用户值）
+    const changed = [];
+    let persisted = true;
+    for (const f of FIELDS) {
+      if (next[f.key] === ENDPOINTS.get(f.key)) continue;
+      const r = ENDPOINTS.save(f.key, next[f.key]);
+      if (!r.persisted) persisted = false;
+      let what;
+      if (r.value) what = '已保存「' + f.label + '」' + (f.key === 'watchApi' ? '（下次加入一起看生效）' : '');
+      else what = '已清除「' + f.label + '」' + (ENDPOINTS.sourceOf(f.key) === 'injected' ? '，回落到部署默认' : '')
+        + (f.key === 'watchApi' ? '，一起看功能已停用' : '');
+      changed.push(what);
+    }
     sync();
+    if (!changed.length) { say('没有改动', true); return; }
     // 系统拒写（Safari 无痕等）时本次会话有效、重启即失效 —— 如实说，别报「已保存」
-    if (!r.persisted) { toast('已生效，但系统拒绝保存设置（隐私模式），重启后会丢失'); return; }
-    if (r.value) { toast('已保存' + LABEL + '，下次加入一起看生效'); return; }
-    toast(ENDPOINTS.sourceOf(KEY) === 'injected'
-      ? '已清除，回落到部署默认地址' : '已清除，一起看功能已停用');
+    if (!persisted) { toast('已生效，但系统拒绝保存设置（隐私模式），重启后会丢失'); return; }
+    say('', true);
+    toast(changed.join('；'));
   };
 
-  $('epSave').addEventListener('click', () => apply(input.value));
-  $('epClear').addEventListener('click', () => { input.value = ''; apply(''); });
-  input.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    apply(input.value);   // 回车保存（输地址时不会想去点按钮）
+  $('epSave').addEventListener('click', apply);
+  for (const f of FIELDS) {
+    const el = $(f.id);
+    if (!el) continue;
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      apply();   // 回车保存（输地址时不会想去点按钮）
+    });
+  }
+  // 危险区「清除一起看地址」：只清 watchApi（其余两项各自清空输入再保存即可），
+  // 单击直接生效 —— 文案已写清「之后需要重新填地址并保存」，不搞两次点击。
+  const clearBtn = $('epClear');
+  if (clearBtn) clearBtn.addEventListener('click', () => {
+    ENDPOINTS.save('watchApi', '');
+    sync();
+    say('', true);
+    toast(ENDPOINTS.sourceOf('watchApi') === 'injected'
+      ? '已清除，回落到部署默认地址' : '已清除，一起看功能已停用');
   });
 }
 

@@ -53,7 +53,9 @@ const ok = (cond, label, extra) => {
   const errs = [];
   page.on('pageerror', (e) => errs.push('PAGEERR ' + String(e).slice(0, 160)));
   page.on('response', (r) => {
-    if (r.status() >= 400 && !/favicon|__shell/.test(r.url())) errs.push(r.status() + ' ' + r.url());
+    // 2026-12-20：网页未配「央视频中继地址」时央视频线路原样保留相对地址 /ysp/<台>.m3u8，
+    // 静态服务没有这个路由——切台时的 404 是「没配中继」的预期结果，不是页面错误。
+    if (r.status() >= 400 && !/favicon|__shell/.test(r.url()) && !/\/ysp\/[a-z0-9]+\.m3u8(\?|$)/.test(r.url())) errs.push(r.status() + ' ' + r.url());
   });
 
   const waitBootGone = async () => {

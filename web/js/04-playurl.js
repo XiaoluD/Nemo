@@ -89,13 +89,17 @@ function resolvePlayUrl(url) {
   if (!window.__yspRelay) {
     /* 网页/PWA 没有本机中继：相对 /ysp/<台>.m3u8 会在站点域名下拿到 HTML 404，
      * 播放器报「这个源播不了」（2026-12-03 网页跟随房主实锤）。
-     * 改走用户自建的远程 akira 中继（ECS）——实测清单与分片都带
-     * Access-Control-Allow-Origin: *，hls.js 可直接播放。
-     * 会员台（ysp-vip-*，带横线）不匹配 [a-z0-9]+，维持原样。
-     * 2026-12-08 合并 v1.9.0 时从线上 00-core.js 移回这个分支。 */
+     * 远程中继改由配置提供（2026-12-20）：在「设置 › 智能 › 高级设置 › 央视频中继地址」
+     * 或部署注入的 window.NEMO_ENDPOINTS.yspRelay 填自建 akira 中继前缀
+     * （如 https://relay.example.com/akira/relay），映射为 <前缀>/ysp-<台>.m3u8；
+     * 实测远程中继的清单与分片都带 Access-Control-Allow-Origin: *，hls.js 可直接播。
+     * 没配就原样返回——源码里不内置任何第三方/个人中继地址。
+     * 会员台（ysp-vip-*，带横线）不匹配 [a-z0-9]+，维持原样。 */
     let wm = /^\/ysp\/([a-z0-9]+)\.m3u8$/.exec(path);
     if (!wm) wm = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/ysp\/([a-z0-9]+)\.m3u8$/.exec(path);
-    return wm ? 'https://iptv.wusi321.top/akira/relay/ysp-' + wm[1] + '.m3u8' : url;
+    if (!wm) return url;
+    const relay = ENDPOINTS.get('yspRelay');
+    return relay ? relay + '/ysp-' + wm[1] + '.m3u8' : url;
   }
   if (!yspIds) return url;
   let m = /^\/ysp\/([a-z0-9]+)\.m3u8$/.exec(path);

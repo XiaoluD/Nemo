@@ -22,14 +22,14 @@
  *   setMicrophoneEnabled、从没监听 trackSubscribed，这是「麦克风开了也没声音」的根因。
  * 服务端只签 token，同步全走 LiveKit DataChannel。
  * 端点不写死在源码（2026-12-08）：由 00-config.js 的 ENDPOINTS 提供，源码内零 IP、
- *   零域名；换 SFU / 换 token 服务只改配置。配置入口是「设置 › 服务端点」，
+ *   零域名；换 SFU / 换 token 服务只改配置。配置入口是「设置 › 智能 › 高级设置」，
  *   也可由部署注入 window.NEMO_ENDPOINTS。 */
 
 const WATCH = {
-  // 公网托管版（https://watch.wusi321.top）走同源 nginx 反代 /api → watch-svc，
-  // 避开 https 页面调 http 接口的 mixed content；App/本地环境仍直连 ECS http 接口
+  // 自建网页版同源 nginx 反代 /api → watch-svc，避开 https 页面调 http 接口的 mixed content；
+  // App/本地环境仍直连 watch-svc 的 http 接口（源码不写死任何主机名）。
   /* 端点配置化：每次现取 ENDPOINTS.get('watchApi')，源码零 IP/域名。
-     在「设置 › 服务端点」填地址或部署注入 window.NEMO_ENDPOINTS；未配置时提示去设置。 */
+     在「设置 › 智能 › 高级设置」填地址或部署注入 window.NEMO_ENDPOINTS；未配置时提示去设置。 */
   get api() { return ENDPOINTS.get('watchApi'); },
   joined: false, isHost: false, room: null,
   code: '', identity: '', micOn: false,
@@ -67,6 +67,23 @@ async function watchApi(path, body) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
+}
+
+/* 邀请链接用的公网网页版基址（2026-12-20：不再写死个人域名）。
+ *   ① 「设置 › 智能 › 高级设置 › 一起看网页地址」ENDPOINTS.watchWeb（或部署注入）优先；
+ *   ② 没配时，如果当前页面本身就是 https 托管的网页版，用当前站点（同源部署）；
+ *   ③ App 内（http://127.0.0.1）且没配 → 空串：邀请只发房间码，不拼一个打不开的链接。 */
+function watchWebBase() {
+  const cfg = ENDPOINTS.get('watchWeb');
+  if (cfg) return cfg;
+  return location.protocol === 'https:' ? location.origin : '';
+}
+
+/* 网页版直达链接：<基址>/?watch=房间码[&key=密钥]。没有基址返回空串。 */
+function watchInviteUrl(code, key) {
+  const base = watchWebBase();
+  if (!base || !code) return '';
+  return base + '/?watch=' + code + (key ? '&key=' + key : '');
 }
 
 function watchChatLine(from, text, mine) {

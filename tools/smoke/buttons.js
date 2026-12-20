@@ -96,6 +96,51 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     && ENDPOINTS.get('watchApi') === 'http://127.0.0.1:1/__smoke');
   console.log(`${uiCfgOk ? 'OK  ' : 'FAIL'} 设置面板填地址 → 保存即生效 → 一起看可打开`);
 
+  /* 2026-12-20 补：高级设置里新增两个端点（一起看网页地址 / 央视频中继地址），
+     验多键表单：三个输入共用一个保存按钮，只写有改动的键；清空再保存即删键；
+     一起看网页地址没配时（http 页面）邀请只发房间码，不拼一个打不开的链接。 */
+  const multiSet = await bare.evaluate(() => {
+    document.getElementById('epWatchWeb').value = 'https://watch.example.com/';
+    document.getElementById('epYspRelay').value = 'https://relay.example.com/akira/relay';
+    document.getElementById('epSave').click();
+    return {
+      web: ENDPOINTS.get('watchWeb'),
+      relay: ENDPOINTS.get('yspRelay'),
+      invite: window.watchInviteUrl('ABCDEF', 'K'),
+    };
+  });
+  const multiOk = multiSet.web === 'https://watch.example.com'
+    && multiSet.relay === 'https://relay.example.com/akira/relay'
+    && multiSet.invite === 'https://watch.example.com/?watch=ABCDEF&key=K';
+  console.log(`${multiOk ? 'OK  ' : 'FAIL'} 多键表单：网页地址 / 中继地址保存即生效，邀请链接按配置拼接`);
+
+  const badInput = await bare.evaluate(() => {
+    document.getElementById('epYspRelay').value = 'relay.example.com';
+    document.getElementById('epSave').click();
+    const m = document.getElementById('epMsg');
+    const r = { cfg: ENDPOINTS.get('yspRelay'), msg: m.textContent, cls: m.className };
+    document.getElementById('epYspRelay').value = '';
+    return r;
+  });
+  const badOk = badInput.cfg === 'https://relay.example.com/akira/relay'
+    && /央视频中继地址/.test(badInput.msg) && !/hint/.test(badInput.cls);
+  console.log(`${badOk ? 'OK  ' : 'FAIL'} 少 http(s):// 的地址被拦下（提示到具体哪一项，不半保存）`);
+
+  const multiClear = await bare.evaluate(() => {
+    document.getElementById('epWatchWeb').value = '';
+    document.getElementById('epYspRelay').value = '';
+    document.getElementById('epSave').click();
+    return {
+      web: ENDPOINTS.get('watchWeb'),
+      relay: ENDPOINTS.get('yspRelay'),
+      invite: window.watchInviteUrl('ABCDEF', ''),
+      stored: localStorage.getItem('nemo-endpoints') || '',
+    };
+  });
+  const multiClearOk = multiClear.web === '' && multiClear.relay === ''
+    && multiClear.invite === '' && !/watchWeb|yspRelay/.test(multiClear.stored);
+  console.log(`${multiClearOk ? 'OK  ' : 'FAIL'} 清空再保存 → 两个键都从存储删掉，未配网页地址时邀请只发房间码`);
+
   /* 清除要回到「不可用」：只改存储、界面照开＝清除是假的 */
   await bare.evaluate(() => {
     document.getElementById('watchScrim').hidden = true;
@@ -109,6 +154,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log(`${clearedOk ? 'OK  ' : 'FAIL'} 清除地址 → 一起看重新不可用`);
 
   await browser.close();
-  if (playbarOk && bookOk && watchOk && bareClosed && uiCfgOk && clearedOk) console.log('SMOKE OK');
+  // 2026-12-20：guidedOk 以前只打印、没算进总判据（漏判了一项）；补上
+  if (playbarOk && bookOk && watchOk && bareClosed && guidedOk && uiCfgOk && multiOk && badOk && multiClearOk && clearedOk) console.log('SMOKE OK');
   else { console.log('SMOKE FAIL'); process.exit(1); }
 })().catch((e) => { console.error('FAIL:', e.message); process.exit(1); });

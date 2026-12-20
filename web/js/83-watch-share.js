@@ -282,11 +282,18 @@ async function watchTestCam() {
 
 function watchCopyInvite() {
   if (!WATCH.code) return;
-  // 邀请链接带密钥：打开免输入直接进房；key 也是链接可撤销的抓手
+  // 邀请链接带密钥：打开免输入直接进房；key 也是链接可撤销的抓手。
+  // 基址来自「一起看网页地址」或同源 https 网页版（见 80-watch.js watchInviteUrl）；
+  // App 内没配网页地址时不拼链接，只发房间码 —— 不再写死任何个人域名。
   const key = WATCH._key || '';
-  const url = 'https://watch.wusi321.top/?watch=' + WATCH.code + (key ? '&key=' + key : '');
-  navigator.clipboard.writeText('【小丑鱼·一起看】房间码：' + WATCH.code
-    + '\n网页直达（点开即进）：' + url
-    + '\n（或用 App「一起看」输房间码加入）');
-  toast('邀请已复制');
+  const url = watchInviteUrl(WATCH.code, key);
+  const lines = ['【小丑鱼·一起看】房间码：' + WATCH.code];
+  if (url) {
+    lines.push('网页直达（点开即进）：' + url);
+    lines.push('（或用 App「一起看」输房间码加入）');
+  } else {
+    lines.push('（在 App「一起看」输入房间码加入）');
+  }
+  navigator.clipboard.writeText(lines.join('\n'));
+  toast(url ? '邀请已复制' : '邀请已复制（仅房间码：未配置一起看网页地址）');
 }

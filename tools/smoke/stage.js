@@ -330,11 +330,21 @@ const ok = (cond, label, extra) => {
     });
     const open = !pop.hidden;
     document.getElementById('streamInfoBtn').click();
-    return { open, rows, keys: Object.keys(rows) };
+    return {
+      open, rows, keys: Object.keys(rows),
+      // 2026-12-20：「地址」行是 resolvePlayUrl(ch.url) 的结果。网页未配「央视频中继地址」时
+      // 央视频线路原样返回相对路径 /ysp/<台>.m3u8，所以期望值要跟 resolvePlayUrl 对，而不是硬写 https://
+      expected: resolvePlayUrl(state.current.url),
+      isWeb: typeof window.__yspRelay === 'undefined',
+    };
   });
   if (!siLive.skip) {
+    const shownUrl = siLive.rows['地址'] || '';
+    const absUrl = /^https?:\/\//.test(shownUrl);
+    const relYsp = siLive.isWeb && /^\/ysp\/[a-z0-9]+\.m3u8$/.test(shownUrl);
     ok(siLive.open === true && siLive.keys.length >= 8, '起播后展开 ≥8 行流信息', siLive.keys.join(','));
-    ok(!!siLive.rows['地址'] && /^https?:\/\//.test(siLive.rows['地址']), '地址行是真实播放地址（resolvePlayUrl 之后）', siLive.rows['地址']);
+    ok(!!shownUrl && shownUrl === siLive.expected && (absUrl || relYsp),
+      '地址行是真实播放地址（resolvePlayUrl 之后；网页未配中继时相对路径原样显示）', shownUrl);
     ok(/HLS|FLV|MP4|RTMP/.test(siLive.rows['协议'] || ''), '协议行认出了封装', siLive.rows['协议']);
     ok(!!siLive.rows['内核'], '内核行有值', siLive.rows['内核']);
   }

@@ -13,38 +13,20 @@
 //!   * 并发模型用「每频道一把 Mutex」替代 NSCondition + 并发队列：静态服务本来就是
 //!     一个连接一个线程，同频道的清单/分片串行化在此场景下足够，且少一类死锁。
 //!
-//! 2026-12-13 补两处（用户报「切台比 Swift 版慢太多」）：
-//!   ① **连接复用**：原来每个请求都 `AgentBuilder::new()` 建一个新 agent，等于每次
-//!      都新开 TCP + TLS。HLS 换一个台至少两次请求（清单 + 首片），光握手就白扔
-//!      100~300ms。Swift 版用一条 URLSession（keep-alive，每主机 4 连接）。
-//!   ② **远程中继回退**：Swift 版有、移植时丢了的那条 `iptv.wusi321.top` 回退。
+//! 2026-12-13 补「连接复用」：原来每个请求都 `AgentBuilder::new()` 建一个新 agent，等于每次
+//! 都新开 TCP + TLS。HLS 换一个台至少两次请求（清单 + 首片），光握手就白扔
+//! 100~300ms。Swift 版用一条 URLSession（keep-alive，每主机 4 连接）。
 //!
-//! ## 2026-12-14：选路顺序改回 Swift 版（本地在前、远程兜底）
+//! ## 2026-12-20：移除「远程中继回退」，只保留本地换票路径
 //!
-//! 2026-12-13 曾把顺序反过来（远程在前），理由写的是「本地路径当前恒 403」。**那个前提
-//! 当天晚上就翻转了**，而顺序被写死了，于是每次冷清单都先白付一趟远程 —— 用户报的
-//! 「比原版慢」就是它。真机 tick.log（604 次本地刷新 + 346 次远程尝试）按小时摊开：
-//!
-//! | 时段 | 远程成功 | 远程拒绝 | 本地成功 |
-//! |---|---|---|---|
-//! | 12-13 21 时 | 70 | 22 | 0 |
-//! | 12-13 22 时 | 0 | 19 | 24 |
-//! | 12-13 23 时 | 0 | 56 | 75 |
-//! | 12-14 01 时 | 14 | 65 | 176 |
-//! | 12-14 02 时 | 0 | **97** | **286** |
-//!
-//! 21 点之前确实是「本地 403 / 远程活」；22 点之后一路反转成「远程死 / 本地活」，到 02 点
-//! 远程一次都没成功过。而远程这一趟是**同步阻塞**的：02 点那 97 次拒绝，每次都要等远程
-//! 把「200 + 一句中文错误」写完（实测 cctv1 3.86s，日志里还出现过 4817ms / 5368ms），
-//! 等完才轮到本地那 387ms（p50）。两者相加才是用户按下换台后真正等的时长。
-//!
-//! 修法就是回到 Swift 的顺序：**本地先试，本地拿不出 30 秒内的清单才问远程**。原版这套
-//! 顺序里还有个容易忽略的细节 —— 本地刷新失败但旧清单还在 30 秒保鲜期内时，**连远程都
-//! 不问**，直接拿旧清单顶着。这条也一并恢复。
-//!
-//! 同时退役了「全局 60 秒本地抑制窗口」（`LOCAL_PROBE`）：它是给「远程在前」配的脚手架，
-//! 在本地优先的顺序下反而有害 —— 一个频道 403 会让**所有频道**在 60 秒内不许走本地。
-//! 现在按频道各记各的 300 秒风控冷却（与 Swift 版一致）。
+//! 2026-12-13 曾补回过一条远程回退：本地拿不到清单就把播放器指向一台自建 ECS 中继
+//! （硬编码域名的 `/akira/relay/ysp-<台>.m3u8`），并在 12-14 把选路顺序定成「本地在前、
+//! 远程兜底」。12-20 清理个人服务器地址时整条链路移除，原因有二：
+//!   1. 域名是个人服务器，写死在公开源码/二进制里（合规与信任都不合适）；
+//!   2. 真机日志（12-14 凌晨）里远程已连续 0 成功、单次失败还要白等 3.8~5.4 秒，
+//!      本地路径才是实际干活的。
+//! 现在：本地刷新拿不到 30 秒内的清单就回 502「央视频中继暂不可用」，播放端自动重试
+//! （与网页分支「不配远程中继就不映射」同口径）。按频道 300 秒风控冷却不变。
 
 use crate::relay::{channels, ticket, Response};
 use std::collections::{HashMap, VecDeque};
@@ -59,13 +41,6 @@ const SID_MAP_LIMIT: usize = 200;
 const TICKET_BUDGET: usize = 18;
 /// 两次买票的最小间隔。
 const TICKET_GAP: Duration = Duration::from_millis(1500);
-/// 远程中继清单的本地缓存时长。与 Swift `minTicketGap` 同值：播放器轮询周期本来就短，
-/// 缓存太短等于把远程中继当放大器打。
-const REMOTE_GAP: Duration = Duration::from_millis(4500);
-/// 远程中继失败后的退避时长（Swift 同值 20 秒）。
-const REMOTE_BACKOFF: Duration = Duration::from_secs(20);
-/// 远程中继地址前缀（用户自建 ECS 中继，频道 id 与本机一致）。
-const REMOTE_BASE: &str = "https://iptv.wusi321.top/akira/relay/ysp-";
 
 struct Slot {
     manifest: String,
@@ -90,11 +65,6 @@ struct Slot {
     same_window: u32,
     next_refresh_gap: Duration,
     waf_cooldown_until: Option<Instant>,
-    /// 远程中继来的清单（已校验 `#EXTM3U`）与取到的时刻。
-    remote_manifest: String,
-    remote_at: Option<Instant>,
-    /// 远程中继最近一次失败的时刻，用于 20 秒退避。
-    remote_fail_at: Option<Instant>,
     // 只用于日志
     tickets: u32,
     ok: u32,
@@ -121,9 +91,6 @@ impl Default for Slot {
             same_window: 0,
             next_refresh_gap: Duration::from_millis(4500),
             waf_cooldown_until: None,
-            remote_manifest: String::new(),
-            remote_at: None,
-            remote_fail_at: None,
             tickets: 0,
             ok: 0,
             fail: 0,
@@ -167,15 +134,10 @@ pub fn manifest(id: &str) -> Response {
         return Response::m3u8(&st.manifest);
     }
 
-    // ---- 1. 本地路径在前（顺序与 Swift 版一致）----
+    // ---- 1. 本地路径是唯一路径（2026-12-20 起远程回退已移除，见文件头）----
     //
-    // 2026-12-13 曾把远程放到前面，理由是「本地恒 403」。那个前提当晚就过期了
-    // （见文件头的表：02 点远程 0 成功 / 本地 286 成功），而顺序写死之后，每次冷清单
-    // 都要先等一趟远程的「200 + 一句中文错误」（实测最长 5.4 秒）才有机会走本地。
-    //
-    // 这里同时保留了原版一个容易漏掉的细节（在下面「2.」）：本地刷新失败、但手里
-    // 还有 30 秒内的旧清单时，**连远程都不问**，直接拿旧清单顶着 —— 换台那一刻
-    // 「有画面」比「拿到最新窗口」重要得多。
+    // 保留了原版一个容易漏掉的细节（在下面「2.」）：本地刷新失败、但手里还有 30 秒内的
+    // 旧清单时，直接拿旧清单顶着 —— 换台那一刻「有画面」比「拿到最新窗口」重要得多。
     let cooling = st.waf_cooldown_until.map(|t| Instant::now() < t).unwrap_or(false);
     let throttled = age(st.last_attempt_at) < st.next_refresh_gap;
 
@@ -201,24 +163,12 @@ pub fn manifest(id: &str) -> Response {
     }
 
     // ---- 2. 本地拿不出合适清单：先用 30 秒内的旧清单顶上 ----
-    //
-    // 注意这一段的顺序来自 Swift 版：`fresh` 判断在远程回退**之前**。
-    // 顺序颠倒（先问远程）的代价是——每次本地刷新失败都多付一趟远程，而结果往往
-    // 只是「远程也不行」，然后退回同一份旧清单。
     let fresh = !st.manifest.is_empty() && age(st.manifest_at) < STALE_LIMIT;
     if fresh {
         return Response::m3u8(&st.manifest);
     }
 
-    // ---- 3. 本地彻底没有可用清单，才问远程中继 ----
-    if let Some(remote) = fetch_remote(id, &mut st) {
-        super::note(&format!(
-            "[ysp] 清单 {id} 本地无可用清单 → 走远程中继（总 {}ms）",
-            t0.elapsed().as_millis()
-        ));
-        return Response::m3u8(&remote);
-    }
-
+    // ---- 3. 本地彻底没有可用清单：回 502，播放端自动重试（不再有远程中继可回退）----
     Response::text(
         502,
         &format!(
@@ -230,91 +180,6 @@ pub fn manifest(id: &str) -> Response {
             }
         ),
     )
-}
-
-/// 经远程中继（用户自建 ECS，`iptv.wusi321.top`）取一份清单。
-///
-/// 三条约束，都是从 Swift 版搬过来的实测结论：
-///   1. **必须验成一份「媒体清单」**：远程中继在被上游风控时回 `200 + 一句中文错误`，
-///      原样透传就是一颗毒丸（见调用点的注释）。
-///   2. **短缓存 4.5 秒**：播放器换台/重连时会在几百毫秒内连打几次清单，
-///      不缓存等于每次换台都往远程中继多打几发。
-///   3. **失败退避 20 秒**：远程中继不可用时不能每来一个请求就重试一遍。
-fn fetch_remote(id: &str, st: &mut Slot) -> Option<String> {
-    if channels::by_id(id).is_none() {
-        return None;
-    }
-    if !st.remote_manifest.is_empty() && age(st.remote_at) < REMOTE_GAP {
-        return Some(st.remote_manifest.clone());
-    }
-    if age(st.remote_fail_at) < REMOTE_BACKOFF {
-        return None;
-    }
-    let url = format!("{REMOTE_BASE}{id}.m3u8");
-    // 超时给 6 秒：它是救急链路，卡住的时间要从「用户等黑屏」里扣，不能太长
-    let Some(r) = http_get(&url, 6) else {
-        st.remote_fail_at = Some(Instant::now());
-        super::note(&format!("[ysp] {id} 远程中继连接失败"));
-        return None;
-    };
-    if r.status != 200 {
-        st.remote_fail_at = Some(Instant::now());
-        super::note(&format!("[ysp] {id} 远程中继 HTTP {}", r.status));
-        return None;
-    }
-    let text = String::from_utf8_lossy(&r.body).into_owned();
-    if !is_media_playlist(&text) {
-        st.remote_fail_at = Some(Instant::now());
-        super::note(&format!(
-            "[ysp] {id} 远程中继回的不是媒体清单（{}）→ 已拒绝透传",
-            describe_playlist(&text)
-        ));
-        return None;
-    }
-    st.remote_manifest = text.clone();
-    st.remote_at = Some(Instant::now());
-    Some(text)
-}
-
-/// 能不能直接交给播放器？**只验 `#EXTM3U` 头是不够的**（2026-12-14 实测）。
-///
-/// 远程中继在「半个上游还活着」时会回一份看似正常的清单，但里面只有一条嵌套地址：
-///
-/// ```text
-/// #EXTM3U
-/// #EXT-X-STREAM-INF:...
-/// /@REDACTED/ysp-cast/cast/ysp-cctv8k.m3u8
-/// ```
-///
-/// 那个绝对路径**不带主机**，播放器会按清单地址补出 `https://iptv.wusi321.top/@REDACTED/…`
-/// —— 那是需要鉴权的内部路径，拿到就是 `HTTP error 401` + `Failed to open …` +
-/// `hls: parse_playlist error`，界面上表现为「开了又停 / 播放已结束」。日志里 80 次 401
-/// 全是这么来的。
-///
-/// 判据落到「有没有分片行」：我们要的是**媒体清单**，不是 master playlist。
-/// 一条 `.ts` 分片都没有，就不是我们能用它播的东西，宁可当作失败去退避。
-fn is_media_playlist(text: &str) -> bool {
-    if !text.trim_start().starts_with("#EXTM3U") {
-        return false;
-    }
-    if text.contains("#EXT-X-STREAM-INF") {
-        return false; // master playlist：指向别的清单，不是分片
-    }
-    text.lines().map(str::trim).any(|l| {
-        !l.is_empty() && !l.starts_with('#') && (l.contains(".ts") || l.contains(".m4s"))
-    })
-}
-
-/// 只给日志用：一句话说清「这份响应到底是什么」。
-fn describe_playlist(text: &str) -> &'static str {
-    let head = text.trim_start();
-    if !head.starts_with("#EXTM3U") {
-        "不是 HLS（上游错误文本或空响应）"
-    } else if head.contains("#EXT-X-STREAM-INF") {
-        "master playlist（指向其它清单）"
-    } else {
-        "清单里没有分片行"
-    }
 }
 
 /// `/seg/<频道>/<sid>.ts`
@@ -830,7 +695,7 @@ fn agent() -> &'static ureq::Agent {
         //   · 决定性对照：同一分钟、同一台机器，Swift 版 URLSession 探针走本地路径
         //     **同样 403**。所以这不是「我们的 HTTP 客户端不被接受」，而是上游此刻
         //     就在拒这条路径 —— 与票据字节、URL 编码、请求头、HTTP 版本、TLS 指纹都无关。
-        // 结论：本地路径能不能用由上游说了算，代码只负责「撞一次就退回远程中继」。
+        // 结论：本地路径能不能用由上游说了算，代码只负责「撞一次就回 502 交还播放端重试」。
     })
 }
 
@@ -1071,42 +936,6 @@ mod tests {
         assert!(!is_official_media_url("https://evil.com/x.m3u8"));
         // 后缀伪装要拒掉
         assert!(!is_official_media_url("https://cctv.cn.evil.com/x.m3u8"));
-    }
-
-    #[test]
-    fn media_playlist_gate_rejects_all_three_poisons() {
-        // ① 上游风控时远程中继回的「200 + 一句中文错误」（2026-12-14 实测原文）
-        let err = "CCTV1综合链接请求失败：主、备用 CDN 均不可用（hlsliveali-cdn.ysp.cctv.cn: \
-                   清单 HTTP 403；bkhlsliveali-cdn.ysp.cctv.cn: 清单 HTTP 403），30 秒内暂停向官方请求";
-        assert!(!is_media_playlist(err), "错误文本必须挡掉");
-
-        // ② master playlist：头是 #EXTM3U，但只指向另一个清单。
-        //    这条是「经常性失效」的真凶 —— 过了 #EXTM3U 校验，播放器按清单地址补出
-        //    https://iptv.wusi321.top/@REDACTED/…（需鉴权）→ HTTP 401。
-        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n\
-                      /@REDACTED/ysp-cast/cast/ysp-cctv8k.m3u8\n";
-        assert!(!is_media_playlist(master), "master playlist 必须挡掉");
-
-        // ③ 合法头 + 只有标签，没有任何分片行
-        assert!(!is_media_playlist("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n"));
-
-        // ④ 真正的媒体清单（远程中继正常时就是这个样子）
-        let real = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.000,\n\
-                    /akira/relay/seg/cctv1/1786870356.ts\n";
-        assert!(is_media_playlist(real), "媒体清单必须放行");
-
-        // ⑤ .m4s 也要认（fMP4 源的清单不该被误杀）
-        assert!(is_media_playlist("#EXTM3U\n#EXTINF:2,\nseg-1.m4s\n"));
-    }
-
-    #[test]
-    fn playlist_verdict_is_explained_for_logs() {
-        assert_eq!(describe_playlist("CCTV1综合链接请求失败"), "不是 HLS（上游错误文本或空响应）");
-        assert_eq!(
-            describe_playlist("#EXTM3U\n#EXT-X-STREAM-INF:x\n/a.m3u8\n"),
-            "master playlist（指向其它清单）"
-        );
-        assert_eq!(describe_playlist("#EXTM3U\n#EXT-X-VERSION:3\n"), "清单里没有分片行");
     }
 
     #[test]

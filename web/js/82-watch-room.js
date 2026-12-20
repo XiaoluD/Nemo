@@ -24,11 +24,15 @@ function watchHostNick() {
 async function watchDelegateToMeeting() {
   if (!nativeBridge || !WATCH.code || !WATCH._token) return false;
   await watchStopShare().catch(() => {});   // 让位前停掉本机采集，避免两路同名轨
+  // 会议窗是独立页面，端点/邀请基址走查询串带过去（源码与页面都不写死主机名）：
+  //   api = 一起看服务地址（/api/meeting 心跳用）；web = 邀请链接基址（可空）
   const url = location.origin + '/meeting.html?code=' + WATCH.code
     + '&token=' + encodeURIComponent(WATCH._token)
     + '&ws=' + encodeURIComponent(WATCH._ws)
     + '&nick=' + encodeURIComponent(watchHostNick())
-    + '&host=1&key=' + encodeURIComponent(WATCH._key);
+    + '&host=1&key=' + encodeURIComponent(WATCH._key)
+    + '&api=' + encodeURIComponent(WATCH.api || '')
+    + '&web=' + encodeURIComponent(watchWebBase() || '');
   try {
     await nativeBridge.postMessage({ action: 'watch-win', op: 'open', url });
   } catch (e) {
@@ -205,10 +209,11 @@ async function watchConnect(info) {
     if (pub.track && pub.track.kind !== 'audio') watchRemoveTile(pub.track.sid);
   });
   // 信令地址按环境分流：App/本地用服务器下发的 ws:// 直连（不绕 nginx），
-  // https 网页版强制走 wss 反代（mixed content 不允许 http/ws 混合）
+  // https 网页版强制走同站点 wss 反代 /lk（mixed content 不允许 http/ws 混合）。
+  // 域名取 location.host（2026-12-20）：自建部署页面与 /lk 反代同源，源码不写死主机名。
   let wsUrl = info.wsUrl;
   if (location.protocol === 'https:' && info.wsUrl.indexOf('ws://') === 0) {
-    wsUrl = info.wsUrl.replace(/^ws:\/\/[^/]+/, 'wss://watch.wusi321.top/lk');
+    wsUrl = info.wsUrl.replace(/^ws:\/\/[^/]+/, 'wss://' + location.host + '/lk');
   }
   await room.connect(wsUrl, info.token);
   // 连接一成功就置 joined：connect 与后续赋值之间是异步窗口，期间就会派发
@@ -260,11 +265,11 @@ async function watchConnect(info) {
 function openWatchDrawer() {
   /* 未配端点就别打开一个「按了必然失败」的面板：直接说缺什么、去哪儿配。
      比让用户点完「创建房间」再吃一个网络错误清楚得多。
-     文案由 ENDPOINTS.missingHint 统一给（含「设置 › 服务端点」的去处），这里不再拼。
+     文案由 ENDPOINTS.missingHint 统一给（含「设置 › 智能 › 高级设置」的去处），这里不再拼。
 
      ⚠️ 2026-12-10 改：原来这里只飘一条 4 秒 toast 就返回。按 ⇧⌘W 的用户看到的是
      「什么都没打开」——写成 bug 就是「快捷键到不了 App」，实际是按键到了、被这里挡了。
-     现在把设置面板直接开到「服务端点」并把光标放进输入框：按键必有可见反应，
+     现在把设置面板直接开到「智能 › 高级设置」并把光标放进输入框：按键必有可见反应，
      下一步就落在该填的那一格上（和 toast 并存，toast 说原因、面板给出路）。 */
   if (!WATCH.api) {
     toast(ENDPOINTS.missingHint('一起看服务地址'));

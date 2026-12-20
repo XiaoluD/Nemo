@@ -3,7 +3,8 @@
 // 断言：点 app 选项 → 走 captureStream（appCapture=true）→ 共享发布成功 → 停止后清理
 const { chromium } = require('./pw-launch.js');
 const BASE = process.argv[2] || 'http://127.0.0.1:39108';
-const SVC = 'http://101.132.78.110:7882';
+// 自建 watch-svc 地址不进仓库：用 NEMO_WATCH_API 覆盖（默认本机 7882）
+const SVC = process.env.NEMO_WATCH_API || 'http://127.0.0.1:7882';
 
 (async () => {
   const out = {};
