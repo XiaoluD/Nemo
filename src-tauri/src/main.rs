@@ -9,6 +9,13 @@
 //!
 //! 第 1 步不能懒加载：origin 一变 localStorage 就整片失效（Swift 版 2026-11-30 踩过）。
 
+// Windows release 构建必须是 GUI 子系统（IMAGE_SUBSYSTEM_WINDOWS_GUI）：
+// 没有这一行 exe 是控制台程序（CUI），用户双击后屏幕后面会多出一个 cmd 黑框。
+// 2026-12-16「删除 Windows 支持」那次把原来的 `windows_subsystem` 一并删了，
+// 移植回来时漏补（2026-12-20 用户反馈「打开小丑鱼后面弹一个 cmd 黑框」查出来）。
+// debug 构建保留控制台，开发时能看到输出。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ai;
 mod bridge;
 #[cfg(target_os = "macos")]
