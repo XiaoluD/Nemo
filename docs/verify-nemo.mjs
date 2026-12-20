@@ -206,7 +206,7 @@ check('C6', '服务端点不硬编码（配置层 + 一起看/启动脚本无裸
     });
   }
   must(hits.length === 0, `出现非注释端点：${hits.slice(0, 3).join(', ')}`);
-  return '端点只从 设置›连接 / 部署注入 读取';
+  return '端点只从 设置›智能›高级设置 / 部署注入 读取';
 });
 check('C7', '内置源清单（sources.json 只含只读内置源且文件存在）', () => {
   const src = JSON.parse(read('web/sources.json'));

@@ -357,13 +357,16 @@ GitHubRepo / NSApplicationDescription                        ← 更新与关于
 
   <div class="kv"><b>病根三：远程清单只验了 <code>#EXTM3U</code> 头，挡不住「合法但不可用」的毒丸。</b>
   实测远程中继回的是这种：</div>
-  <div class="ev">$ curl -s https://iptv.wusi321.top/akira/relay/ysp-cctv8k.m3u8
+  <div class="ev">$ curl -s https://&lt;中继前缀&gt;/ysp-cctv8k.m3u8
 #EXTM3U
 #EXT-X-STREAM-INF:…
 /@REDACTED/ysp-cast/cast/ysp-cctv8k.m3u8     ← 绝对路径、不带主机</div>
-  <div class="kv">播放器会按清单地址把它补成 <code>https://iptv.wusi321.top/@REDACTED/…</code>，
+  <div class="kv">播放器会按清单地址把它补成 <code>https://&lt;中继主机&gt;/@REDACTED/…</code>，
   那是需要鉴权的内部路径 → <code>HTTP error 401</code> → 开一下又停。
-  真机日志里 80 次 401 全出自这条链。</div>
+  真机日志里 80 次 401 全出自这条链。
+  <br><b>2026-12-20 补记：</b>整条远程中继回退已从 <code>ysp.rs</code> 删除，只走本地换票；拿不到清单直接回 502
+  由播放端自动重试。网页版需要远程中继时改由「设置 › 智能 › 高级设置 › 央视频中继地址」配置
+  （<code>resolvePlayUrl</code> 未配置时原样返回，源码不含任何个人中继地址）。</div>
 
   <div class="kv"><b>改法（三处，全部回到原版语义）：</b></div>
   <table>

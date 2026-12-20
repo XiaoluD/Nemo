@@ -40,7 +40,7 @@ diff -r web src-tauri/target/release/bundle/macos/小丑鱼.app/Contents/Resourc
 | 画面右上角流信息面板 | **§2.6n**（`stage.js` 第 6 节）+ §2.6f stage 快照 | 面板在 `#screen` 里，改完必须验「点面板不会穿透成暂停」；`.screen-chip` 平时 `display:none`，快照拍不到，只能靠几何断言 |
 | 信息条（台名 / 收藏星 / 节目名走马灯 / 控件） | **§2.6o**（`stage.js` 第 7 节）+ §2.6f now 快照 | 条高由 `.now-main` / `.now-prog` 的 `min-height:34` 兜住，别让它随右侧按钮数量变化（会连带改画面区高度） |
 | 侧栏搜索框（`#q`，2026-12-12 从顶栏搬来） | §2.6h 响应式几何（锚点 `.rail-search`）+ `focus-ring.js`（自带焦点态）+ `health.js` | **id 必须还是 `#q`**：`50-bindings.js` 的 `bindAll()` 第一行就取它，取不到 `boot()` 整个不执行（页面全白） |
-| 一起看 watch | §2.3 双端链路 9 断言 + §2.7 音视频链路 6 断言 | 依赖服务端端点存活（ECS 自建 `curl http://101.132.78.110:7882/healthz`，或 Worker `https://…workers.dev`） |
+| 一起看 watch | §2.3 双端链路 9 断言 + §2.7 音视频链路 6 断言 | 依赖服务端端点存活（自建 watch-svc `curl <你的服务地址>/healthz`，或 Worker `https://…workers.dev`；地址在 设置 › 智能 › 高级设置 里填或由部署注入） |
 | 央视频中继 / 播放失败处理 | §2.1 + §2.8 中继失败自愈 5 断言 | 原生侧重编译后手检一次真实频道 |
 | 抽屉（新增/改动） | §2.2 + 手检：打开时 mpv 画面层收起、关闭恢复 | 抽屉同构见 docs/ui-contract.md |
 | 快捷键 / 菜单 | `node tools/test/menu-wiring.js` + **§2.4b `tauri-shell.sh --hotkey-test`（⌘ 全表 + Esc 三态）** | 三步法缺一即静默失效（docs/architecture.md §3）；加键只改 `src-tauri/src/hotkeys.rs` 的 `CMD_KEYS` + `src-tauri/src/menu.rs` 两处，自检自动覆盖 |
@@ -134,11 +134,11 @@ node tools/smoke/watch-pair.js
 关自动跟随只提示 + 「跟上」手动同步。
 
 2026-12-08 起有两条服务端路径，跑之前先确认端点填的是哪条：
-- **ECS 自建**（`watch-svc:7882` + 自建 LiveKit SFU）：需要外网可达；原探针 `curl http://101.132.78.110:7882/healthz`
+- **自建 watch-svc**（`watch-svc:7882` + 自建 LiveKit SFU）：需要外网可达；探针 `curl <你的服务地址>/healthz`（如 `http://<host>:7882`；冒烟脚本读环境变量 `NEMO_WATCH_API`，仓库里不写死地址）
 - **LiveKit Cloud + Worker**（`server/livekit-token/`，推荐）：端点填 Worker 的 `https://…workers.dev`，无需 ECS。
   免费 Build 档超额是硬失败（不是扣费），验双端前先看 `npx wrangler tail` 有没有签票错误
 
-端点由「设置 › 服务端点」或部署注入提供，源码里没有硬编码地址；未配置时脚本会如实失败而不是连旧地址。
+端点由「设置 › 智能 › 高级设置」（`#advWatch` 折叠区 › 服务端点）或部署注入提供，源码里没有硬编码地址；未配置时脚本会如实失败而不是连旧地址。
 ECS 路径需外网可达；Worker 路径只需 Worker 本身可达。
 
 ### 2.4 菜单端到端自检（App 内，人工配合）
@@ -1130,21 +1130,21 @@ node tools/smoke/ysp-retry.js
   **教训：耦合数字变小先怀疑工具，别急着庆祝。**
 - **无头 Chrome 里 stageTop/REC 按钮 hidden**：REC_SUPPORT=false，recBtn 点击无反应是正常现象，别误判为回归
 - **双端测试房服务器残留**：watch-svc 有 cleanup 自动清理，测试房间码无需手工删
-- **网页版访问密码门**：演示/冒烟脚本先 `localStorage.setItem('nemo-auth-ok','ok')` 再 reload 绕过（密码 8800，App 内免密）
+- **网页版访问密码门**：演示/冒烟脚本先 `localStorage.setItem('nemo-auth-ok','ok')` 再 reload 绕过（网页版访问密码由部署方约定，App 内免密；文档不记明文密码）
 - **中继重复响应头（2026-12-02 已修）**：YspRelay 的 `.ts`/`.m3u8` 曾自带 Content-Length/Cache-Control，与 main.swift respond 统一拼装层重复——curl 能忍但 Node 等严格客户端直接 `Parse Error` 断开。已改为只在响应体构造层写 Content-Type，长度与缓存头一律由拼装层出
 - **无头截图黑画面**：Chrome CDP 截图不含视频合成层，且 4K 台多为 HEVC 无法解码（videoWidth=0）；要真实画面用 H.264 台（如湖南卫视 /ysp 中继线）+ canvas drawImage 抓帧
 - **连麦无声根因（2026-12-02 已修）**：LiveKit SDK 订阅远端音轨后**不会自动挂载** `<audio>` 元素（`attachedElements` 为空），订阅成功≠能出声。必须监听 `trackSubscribed` 显式 `track.attach()`。验证音频链路看 `attachedElements.length`，别数 DOM 里的 `<audio>`——attach 的元素不进 DOM 也能出声。WKWebView 侧另需 `mediaTypesRequiringUserActionForPlayback = []` 放开有声 autoplay
 - **视频轨同样不自动渲染（v1.8.0）**：远端摄像头/屏幕共享订阅成功后 SDK 只给 track，画面要自己 `track.attach(video)` 挂到小窗；本端画面靠 `localTrackPublished` 事件渲染。屏幕共享被系统「停止共享」按钮结束时走 `localTrackUnpublished`（`pub.source==='screen_share'`），开关状态要在这里复位，不能只听按钮点击
 - **屏幕共享在 WKWebView 的版本门槛**：macOS Sonoma 之前的 WebKit 没有 getDisplayMedia（WebKit 274896），App 需 Sonoma+ 且首次弹系统「屏幕录制」授权；headless Chrome 冒烟用 `--auto-select-desktop-capture-source` 自动选源，无源环境断言跳过不判负
 - **中继上游误走系统代理（2026-12-02 已修）**：URLSession 默认跟随系统代理；Clash 类订阅规则没覆盖 `cctv.cn`（只写了 `cctv.com`）时，取票/分片从境外节点出，被上游地域限制——症状是「源有效但间歇播不了，IINA 稍后能播」。YspRelay 已显式关代理（`connectionProxyDictionary` 三个 Enable=false）。自验：系统代理开着时 `curl http://127.0.0.1:<port>/ysp/cctv1.m3u8` 仍应秒回 200
-- **网页版信令分流（2026-12-03）**：watch-svc 下发的 `livekitWsUrl` 保持 `ws://101.132.78.110:7880`（App/本地直连不绕 nginx）；https 网页版（https://watch.wusi321.top）在客户端强制改写为 `wss://watch.wusi321.top/lk`。**不要把 config.json 直接改成 wss 域名**——域名 DNS 若失效，App 连麦会跟着全断。媒体流量永远走 ECS UDP 7881-7891（SFU），App 与网页版流量消耗相同，不存在 P2P 省流路径
-- **ECS 部署要点**：站点 `/etc/nginx/sites-enabled/watch.wusi321.top`（静态 `/var/www/nemo` + `/api`→7882 + `/lk`→7880 wss），通配证书 `*.wusi321.top`；DNS 在阿里云解析（无通配记录，新子域要单独加 A 记录）；watch-svc 配置备份在 `/opt/livekit/config.json.bak-20261203`
-- **上游 CDN 按 token 拒清单（2026-12-03，v1.8.1 已加回退）**：本机直连取票成功后，清单 URL 可能被 CDN WAF 按 token 403（`access control configuration`，错误页带本机真实 IP——证明请求是直连的），**同 IP 拉别的出口签的票却 200**；分片（.ts）不受影响。与代理、代码、UA 均无关，疑为上游对密集取票的临时风控，几小时自行恢复。排查时**别急着怀疑本地网络/代理**，先用对照实验（别的出口签的票同机拉取）分清「IP 被封」还是「token 被封」。验证回退：`curl -i http://127.0.0.1:<port>/ysp/cctv1.m3u8` 在本地失败时应返回远程中继的 `#EXTM3U` 清单（远程也不可用时 502 + 双方原因）；远程中继频道表与本机一致（ysp-<id>），分片为绝对上游地址播放器直连
-- **裸 302 回退是毒丸（2026-12-03 二修）**：v1.8.1 的 302 回退没考虑远程中继自身失败时回的是「200 + 错误文本」——mpv 当清单解析失败抛 EOF，界面显示「播放已结束」，比直接报错更误导，自动重连也落空。**任何把播放器指给第三方地址的回退，都要先由中继验证响应是合法 HLS（#EXTM3U 头）再放行**。ysp 线路的 `ended` 事件现已纳入自动重连（直播没有「播完」，EOF 即故障）
+- **网页版信令分流（2026-12-03；2026-12-20 改为同源派生）**：watch-svc 下发的 `livekitWsUrl` 在 App / 本地直连保持原地址（不绕 nginx）；https 网页版由客户端改写成**同源** `wss://<location.host>/lk`（不再写死个人域名）。部署时站点 nginx 需把 `/lk` 反代到 LiveKit 的 7880 wss、`/api` 反代到 watch-svc 的 7882。**不要把 config.json 直接改成 wss 公网域名**——域名 DNS 若失效，App 连麦会跟着全断。媒体流量走 SFU 的 UDP 端口段，App 与网页版流量消耗相同，不存在 P2P 省流路径
+- **自建部署要点（2026-12-20 脱敏后）**：站点 nginx 配置（静态 web 目录 + `/api`→7882 + `/lk`→7880 wss）与通配证书照旧；DNS 新子域要单独加 A 记录；watch-svc 配置与备份只放服务器本地（路径不入库）。**本仓库源码、冒烟脚本、文档都不含服务器 IP / 个人域名 / 证书私钥**；需要地址时走「设置 › 智能 › 高级设置」或部署注入 `window.NEMO_ENDPOINTS`（键：`watchApi` / `watchWeb` / `yspRelay`），冒烟脚本读环境变量 `NEMO_WATCH_API`
+- **上游 CDN 按 token 拒清单（2026-12-03；远程回退已于 2026-12-20 整体移除）**：本机直连取票成功后，清单 URL 可能被 CDN WAF 按 token 403（`access control configuration`，错误页带本机真实 IP——证明请求是直连的），**同 IP 拉别的出口签的票却 200**；分片（.ts）不受影响。与代理、代码、UA 均无关，疑为上游对密集取票的临时风控，几小时自行恢复。排查时**别急着怀疑本地网络/代理**，先用对照实验（别的出口签的票同机拉取）分清「IP 被封」还是「token 被封」。**现在**本地拿不到清单时 `/ysp/cctv1.m3u8` 直接 502（`Response::text(502, …)`，不再 302 到远程中继），由播放端自动重试；网页版同理——没配 `yspRelay` 时 `resolvePlayUrl` 原样返回，配了才映射成 `<前缀>/ysp-<台>.m3u8`
+- **裸 302 回退是毒丸（2026-12-03 二修；回退链接 2026-12-20 已删）**：v1.8.1 的 302 回退没考虑远程中继自身失败时回的是「200 + 错误文本」——mpv 当清单解析失败抛 EOF，界面显示「播放已结束」，比直接报错更误导，自动重连也落空。**任何把播放器指给第三方地址的回退，都要先由中继验证响应是合法 HLS（#EXTM3U 头）再放行**——这条教训也是 2026-12-20 干脆删掉远程回退（只走本地换票，失败回 502）的原因之一。ysp 线路的 `ended` 事件仍纳入自动重连（直播没有「播完」，EOF 即故障）
 - **resolvePlayUrl 分支改动别丢声明（2026-12-03 已修）**：网页分支改动把 `let m` 移进分支后，App 分支第一处 `m` 引用变成未声明变量——strict 模式 ReferenceError，App 内每次选台必炸、且 node --check 查不出（语法合法）。改动后必须跑 ysp-retry.js（它 stub App 环境走这条路径），别只跑 health
 - **票据复用后的换票前提（2026-12-03）**：refresh 默认复用 `st.urls` 里的旧票，**任何需要"真的换一张票"的场景（分片全灭换 CDN 家族、票被 403）都必须先清空 `st.urls`/`firstSid`/`sameWindow` 再调 refresh**，否则 refresh 只会拿旧票刷清单，换票静默不发生。验证复用是否生效看日志：`票#N` 应远小于 `复用#N`（健康时买票 1~2 张/分钟）；`票#` 还在持续上涨说明复用没生效（比如上游清单地址真的是一次性快照——sameWindow≥4 的废票兜底会自动退回旧行为，功能不坏但降频失效，要回来查）
 - **央视频 403 的官方对照**：akira/iptv 作者 issue #247 实锤「央视频 403 是探测太多太频繁」；其 kankanews 模块（commit d8bb3c83）同款 token 限频的官方修法=在途合并+按 token 排队+403 即弃票+换票限频。我们票据层改动先看这套范式，别另起炉灶
-- **风控冷却期的现象不是回归（2026-12-03）**：买票成功但清单仍 403 会触发 5 分钟冷却，期间 `/ysp/<id>.m3u8` 毫秒级回 502（不撞上游）——这是设计行为，别当成中继挂了。判断是否冷却看日志「疑似上游风控 → 冷却 5 分钟走回退」。刷新间隔已随机化（st.nextRefreshGap 3.5~7s），minTicketGap 只剩远程回退缓存在用，改它不再影响本地节奏
+- **风控冷却期的现象不是回归（2026-12-03；2026-12-20 更新）**：买票成功但清单仍 403 会触发 5 分钟冷却，期间 `/ysp/<id>.m3u8` 毫秒级回 502（不撞上游）——这是设计行为，别当成中继挂了。判断是否冷却看日志「疑似上游风控 → 冷却 5 分钟（本频道内不再撞本地）」。刷新间隔已随机化（st.nextRefreshGap 3.5~7s）；`TICKET_GAP`（1500ms）是本地换票的唯一节拍，远程回退相关的 `minTicketGap`/远程缓存已随远程回退在 2026-12-20 一并删除
 
 - **EPG / 频道列表原生配色 = `EPG-SKIN` 派生令牌，不按皮肤写覆盖（2026-12-17 二十一改）**：
   `theme.css` 新增 `:root { --epg-* / --chan-* / --grp-hd-bg }`（全部是 `color-mix()` 引上游
@@ -1179,6 +1179,21 @@ node tools/smoke/ysp-retry.js
 - **`web-next/src/style.css` 不进应用**：`index.html` 只加载 `./vendor/b-theme.css`（由
   `theme.css` 构建），改 `style.css` 里的 token 不会生效；同理改完 `theme.css` 必须
   `npm run build:all` 再重启应用，否则真机仍是旧 `b-theme.css`。
+
+- **端点配置化（2026-12-20）**：一起看/央视频的地址只从 `ENDPOINTS` 读（键 `watchApi` / `watchWeb` / `yspRelay`，
+  存在 `localStorage[STORE_KEYS.endpointStore]` = `nemo-endpoints`，或由部署注入 `window.NEMO_ENDPOINTS`）；
+  优先级「用户 > 注入 > 空 = 功能禁用」，**空值一律不回落写死地址**。`src-tauri/src/relay/ysp.rs` 的远程中继回退已整条删除
+  （拿不到清单回 502，由播放端重试）；网页版没配 `yspRelay` 时 `resolvePlayUrl` 原样返回相对路径 `/ysp/<台>.m3u8`
+  （所以 `stage.js` / `tv-mode.js` 里这条请求 404 是预期，不是回归）。
+  `tools/test/no-hardcoded-endpoints.test.js` 静态扫全仓文本文件，禁止再出现个人域名 / ECS IP / 口令。
+- **页面内取不到 `window.ENDPOINTS`**：`web/js/*.js` 是经典脚本，顶层 `const ENDPOINTS` / `state` / `bus` 只在全局词法环境里，
+  **不会挂到 window**。Playwright `page.evaluate` 里直接用裸标识符 `ENDPOINTS.get(...)`（写 `window.ENDPOINTS` 得 undefined）；
+  且 `page.evaluate(fn, a, b)` 只 accept 一个参数，多个入参要包成对象传。
+- **改设置面板表单 → 两份视觉基线都要重采**：`node tools/smoke/drawers-shape.js <base> --write` 与
+  `node tools/smoke/face-style.js --face drawers <base> --write`；face-style 按序号比对，新增节点会让后面整片错位，
+  重采后要用「按 id 对比旧基线」自查确认差值只来自新节点而不是样式回归。
+- **`guide-workspace.js` 的刻度条数夜间会少**：「今天」时间窗从 now-10min 起，23:10 之后窗口不足 60 分钟只剩 1 条
+  `.eg-tick`（粗粒度 60 分钟/格）。断言已改为「至少 1 条 + 文字中心正对竖线」，深夜跑红了先看这条再怀疑代码。
 
 ## 4. 维护规则
 
