@@ -1,94 +1,149 @@
-# 小丑鱼 · Nemo
+<p align="center">
+  <img src="docs/shots/icon-1024.png" width="104" alt="小丑鱼 Nemo 图标">
+</p>
 
-![version](https://img.shields.io/github/v/release/XiaoluD/Nemo) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20x64-lightgrey) ![license](https://img.shields.io/badge/license-GPL--2.0-green)
+<h1 align="center">小丑鱼 · Nemo</h1>
 
-内置 libmpv 播放内核的网络电视直播客户端。点开频道就出画面——无广告、无依赖、关窗即释放资源。2.0 起外壳为 Tauri 2（Rust + 系统 WebView），并新增启动页、画面右上角台标与画中画浮窗。
+<p align="center">
+  <b>内置 libmpv 的网络电视直播客户端 —— 点开频道，就出画面。</b><br>
+  无广告 · 无外链依赖 · 关窗即释放资源
+</p>
 
-> **平台说明**：macOS 版（Apple Silicon）由 `main` 分支构建，自 v2.1.4 起应用内更新只走阿里云 OSS；Windows x64 版在 `feat/windows` 分支维护，自 v2.1.4 起 Release 同时挂 `nemo-full-x64-setup.exe`（安装版）与 `nemo-full-x64.zip`（应用内更新包）及 `.sha256`。本仓库的脚本、测试与文档默认按 macOS 维护，涉及 Windows 的改动以 `feat/windows` 分支为准。
+<p align="center">
+  <a href="https://github.com/XiaoluD/Nemo/releases/latest"><img src="https://img.shields.io/github/v/release/XiaoluD/Nemo?style=flat-square&label=release" alt="release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon)%20%7C%20Windows%20x64-lightgrey?style=flat-square" alt="platform">
+  <a href="LICENSE-NONCOMMERCIAL.md"><img src="https://img.shields.io/badge/license-NNCL--1.0%20%C2%B7%20Non--Commercial-orange?style=flat-square" alt="license"></a>
+  <img src="https://img.shields.io/badge/shell-Tauri%202%20%C2%B7%20Rust-orange?style=flat-square" alt="Tauri 2">
+</p>
 
-<p align="center"><img src="docs/shots/main.png" width="880" alt="小丑鱼主界面：侧栏频道列表 + 正在播放的画面"></p>
+<p align="center">
+  <b>简体中文</b> ｜ <a href="#english">English</a>
+</p>
 
-## ✨ 特性
+<p align="center">
+  <img src="docs/shots/main.png" width="880" alt="小丑鱼主界面：左侧频道栏 + 正在播放的画面">
+</p>
 
-| | |
-|---|---|
-| 🎬 **全格式直连** | 内嵌 libmpv，HLS / FLV / RTMP / MPEG-TS 直连源站，VideoToolbox 硬解 |
-| 🤖 **AI 节目管家** | 接入任意 OpenAI 兼容接口（DeepSeek / GLM 等），结合全量节目单推荐；对话一句话创建录制（⏺）或预约（⏰），点按钮即生效 |
-| ⏺ **定时录制** | 按节目单对齐（±2 分钟掐头去尾），四种重复模式；字节级流拷贝零转码，可选 HEVC 硬压；已开播自动补录 |
-| ⏰ **预约播放** | 按清单预约节目，到点自动切台；四种重复模式，冲突最新优先，已完结自动清理 |
-| 🔍 **节目搜索** | 同时搜频道名与节目名，命中标注「正在播 / 即将播」 |
-| 🖥 **一起看** | 房间码邀请好友同看：跟随切台（房主换台全员自动跟上）、视频通话与连麦、屏幕共享（桌面 / 窗口 / 应用），可弹出独立会议窗；多线路频道成员可自选线路 |
-| 📊 **流信息面板** | 画面右上角一枚图标，点开看这一路流的封装协议、播放内核、分辨率 / 编码 / 位深 / 帧率 / 码率、已播与缓冲时长、是否经中继，以及可复制的完整播放地址 |
-| 🎨 **四档主题 × 五套配色 × 明暗 × 图标** | 主题（原生 / 深色 / 影院 / TV，切整个应用的骨架）× 配色（默认 / 石墨 / 宣纸 / 青瓷 / 靛蓝，切色相）× 明暗（浅色 / 深色 / 跟随系统）三条轴**正交**组合；深浅两套各自校准对比度。Dock 图标浅色 / 深色两行各 8 张图稿任选，随当前明暗切换 |
-| 🧭 **双轨导航** | 日常布局在左侧常驻一条 64px 图标轨（频道库 ｜ 收藏 · 最近 ｜ 指南 · 一起看 · 提醒，设置钉在底边），与频道栏并排；频道栏可钉住（不钉住时点空白自动收起） |
-| ⬆️ **更新进度可见** | 检查更新、下载、解压、替换全程有反馈：窗口顶部一条进度条 +「下载中 42% · 44.0 MB / 104.0 MB · 3.2 MB/s」，失败说明原因并复原按钮；安装包先校验哈希与签名再替换，换包失败自动回滚到原版本 |
-| 🚀 **播放体验** | 画面内控制条（暂停 / 音量 / 重试 / 画质 / 画中画 / 全屏，自动淡出）、双击全屏、同名线路聚合一键换线、央视台号自然排序、收藏置顶、画质增强；央视频线路瞬时故障自动换票重连，失败时透出中继真实原因 |
+小丑鱼（Nemo）是一个开箱即用的桌面直播客户端：内嵌 libmpv 播放内核，HLS / FLV / RTMP / MPEG-TS 直连源站，不套浏览器、不挂广告。2.0 起外壳迁移到 Tauri 2（Rust + 系统 WebView），冷启动通常 1–2 秒，安装包约 40 MB。个人使用免费，**禁止商用**。
 
-## 🎨 外观
+**目录** · [特性](#特性) · [截图](#截图) · [安装](#安装) · [快捷键](#快捷键) · [技术栈](#技术栈) · [文档](#文档与开发) · [许可](#许可) · [English](#english)
 
-外观有三条互相独立的轴（在 设置 › 外观）：
+## 特性
 
-- **主题**：`原生` / `深色` / `影院` / `TV` —— 换的是整个应用的骨架。原生＝双轨导航；深色＝石墨深色 + 图标轨 + 频道库浮层抽屉；影院＝画面铺满整窗、固定暗色；TV＝十尺大预览台（左侧频道卡列 + 右侧大预览窗，遥控五键 ↑↓←→ / 回车 / Esc 就能用，按 M 弹主题面板切回其他主题，首页 Esc 先确认再退出；收起顶栏与侧栏）。后三档需要窗口宽度 ≥ 961px（窄窗自动退回原生）。（旧版的「沉浸」「卡片」两档已移除，旧配置自动落回原生。）
-- **配色**：`默认` / `石墨` / `宣纸` / `青瓷` / `靛蓝`。
-- **明暗**：`浅色` / `深色` / `跟随系统`；选「跟随系统」时系统切深色会自动换成所选配色对应的深色版，皮肤不用重选（深色 / 影院 / TV 固定暗色，这一行自动隐藏）。
-- **Dock 图标**（高级设置里）：4 套设计 × 浅 / 深共 8 张图稿，浅色、深色两行各选各的。
+| | 能力 | 说明 |
+|---|---|---|
+| 📺 | **全格式直连** | 内嵌 libmpv，HLS / FLV / RTMP / MPEG-TS 直连源站，VideoToolbox 硬解 |
+| 🤖 | **AI 节目管家** | 接入任意 OpenAI 兼容接口（DeepSeek / GLM 等），结合全量节目单推荐；一句话创建预约、录制或切台，点按钮即生效 |
+| ⏺ | **定时录制** | 按节目单对齐（±2 分钟掐头去尾），字节级流拷贝零转码，可选 HEVC 硬压，已开播自动补录 |
+| ⏰ | **预约播放** | 清单式预约，仅一次 / 每天 / 工作日 / 周末四种重复，到点自动切台，冲突最新优先 |
+| 📅 | **节目单（EPG）** | 三源自动合并（fanmingming / 老张 / 112114），单频道时间轴 + 多频道节目指南工作区 |
+| 🖥 | **一起看** | 6 位房间码邀请好友，最多 8 人：跟随切台、语音视频、屏幕共享、独立会议窗 |
+| 🎨 | **外观系统** | 4 档主题 × 5 套配色 × 3 档明暗正交组合；TV 模式是十尺大预览台，遥控五键可用 |
+| ⬆️ | **应用内更新** | 下载、校验、解压、替换全程可见；先校验 SHA-256 再替换，失败自动回滚 |
 
-选择写进配置文件，重开应用还在。
+## 截图
 
 | 默认 · 浅色 | 默认 · 深色 |
 |---|---|
 | <img src="docs/shots/main.png" width="430" alt="默认皮肤 · 浅色"> | <img src="docs/shots/main-dark.png" width="430" alt="默认皮肤 · 深色"> |
-| **石墨 · 浅色** | **宣纸 · 浅色** |
-| <img src="docs/shots/skin-graphite.png" width="430" alt="石墨皮肤 · 冷灰、层次更硬"> | <img src="docs/shots/skin-paper.png" width="430" alt="宣纸皮肤 · 米黄纸感、赭红品牌色"> |
+| **节目指南 · 多频道时间轴** | **AI 节目管家** |
+| <img src="docs/shots/epg-guide.png" width="430" alt="节目指南"> | <img src="docs/shots/ai.png" width="430" alt="AI 节目管家"> |
+| **我的任务 · 预约与录制** | **设置 · 外观** |
+| <img src="docs/shots/notify.png" width="430" alt="我的任务"> | <img src="docs/shots/settings-appearance.png" width="430" alt="设置 · 外观"> |
 
-## 📺 节目单（EPG）
+## 安装
 
-**三源自动合并**：fanmingming + 老张 EPG + 112114 同时加载、按频道互补去重——开箱即覆盖央视全系、各省卫视、凤凰、CHC 等主流频道，单源失效自动兜底。
+### macOS（Apple Silicon · macOS 11+）
 
-<p align="center"><img src="docs/shots/epg-timeline.png" width="860" alt="节目单 · 全天横向时间轴"></p>
+1. 到 [Releases](https://github.com/XiaoluD/Nemo/releases/latest) 下载 `nemo-full-arm64.zip`（可对照同名 `.sha256` 校验）。
+2. 解压，把「小丑鱼」拖进「应用程序」。
+3. **首次打开会被系统拦一次**（安装包为 adhoc 签名，并非损坏）：在「应用程序」里**右键点图标 → 打开 → 再点「打开」**，或执行 `xattr -dr com.apple.quarantine "/Applications/小丑鱼.app"`。
 
-- **节目单**：单频道全天横向时间轴，过去回看 / 正在播切台 / 未来一键预约，悬停块上出快捷图标
-- **节目指南**（⇧⌘G）：工作区形态（顶栏与频道栏原地不动，视频继续播），左侧 AI 管家常驻栏（可折叠成 30px 展开竖条、可拖宽 240–680px）+ 中间多频道时间轴（红色「正在播放」线贯穿全表）+ 底部独立「预约节目表」；节目块「时间前置」（宽块左起 11px 起播时间 + 标题，当前节目底边一条 2px 播放进度），点选节目在左下角弹出详情条（正在播 → 切台 + 录制；未开播 → 预约 + 录制；已播完 → 回看），再点同一档收起；头部左上角「返回播放」一键回播放界面
+### Windows（x64）
 
-<p align="center"><img src="docs/shots/epg-guide.png" width="860" alt="节目指南 · 多频道时间轴"></p>
+Windows 版在 `feat/windows` 分支维护，自 v2.1.4 起随 Release 提供 `nemo-full-x64-setup.exe`（安装版）与 `nemo-full-x64.zip`（应用内更新包），均附 `.sha256`。
 
-## 🤖 AI 管家
+### 应用内更新
 
-接入任意 OpenAI 兼容接口（DeepSeek / GLM 等），结合全量节目单做推荐。对话里一句话就能干活：「今晚有什么好看的」「帮我把 XX 台的 XX 预约一下」——AI 返回的预约（⏰）/ 录制（⏺）/ 切台卡片**点一下按钮即生效**，不用去别处手填。入口在**节目指南左侧的 AI 管家栏**（⇧⌘A 也可以；侧栏搜索框右边不再有 AI 键）。
+设置 › 数据与更新 › 检查更新。macOS 与 Windows 的应用内更新均走阿里云 OSS；安装包校验通过才替换，失败自动回滚到原版本。升级只替换程序本身，不碰 `user-prefs.json` 里的设置与收藏。
 
-<p align="center"><img src="docs/shots/ai.png" width="720" alt="AI 节目管家"></p>
+## 快捷键
 
-## ⏰ 预约播放
+| 按键 | 作用 | 按键 | 作用 |
+|---|---|---|---|
+| `空格` | 暂停 | `E` | 节目单 |
+| `↑` `↓` | 切台 | `⇧⌘G` | 节目指南 |
+| `←` `→` | 音量 | `⇧⌘A` | AI 管家 |
+| `M` | 静音 | `⇧⌘B` | 预约 |
+| `F` | 全屏（或双击画面） | `⇧⌘T` | 录制 |
+| `R` | 重试 | `⇧⌘W` | 一起看 |
+| `Esc` | 关抽屉 / 退全屏 | `⇧⌘P` | 画中画 |
+| `⌘,` | 设置 | `⇧⌘D` | 收藏 |
 
-预约以清单形式呈现（不再有甘特时间线），到点自动切台；支持仅一次 / 每天 / 工作日 / 周末四种重复，同一时段可叠多条，冲突最新优先，已完结 4 小时自动清理。预约清单与「＋ 新建预约」都在侧栏铃铛的**「我的任务」**视图里；设置 › 录制与预约 只放默认值（开播前提醒 不提醒 / 3 / 5 分钟等）。
+## 技术栈
 
-<p align="center"><img src="docs/shots/book.png" width="860" alt="我的任务 · 预约清单与新建预约"></p>
+- **外壳**：Tauri 2（Rust）+ 系统 WebView，透明网页层下方垫原生 mpv 视图
+- **内核**：libmpv（GL GPU 优先，软件渲染回退）
+- **界面**：经典 JavaScript（`web/`，零运行时依赖）+ Vue 主题源（`web-next/`，构建产物 vendor 进仓库）
+- **更新**：阿里云 OSS 版本清单 + SHA-256 校验
 
-## ⏺ 定时录制
+## 文档与开发
 
-按节目单对齐（±2 分钟掐头去尾），四种重复模式随选；**字节级流拷贝零转码**，录多久写多久，可选 HEVC 硬压；到点已开播会自动补录剩余时长。录制任务清单、进度与「停止」在侧栏铃铛的**「我的任务」**视图里（含「＋ 新建录制」：立即录制 / 定时录制）；设置 › 录制与预约 只放默认值（保存格式、默认时长、保存位置、录制后压缩）。
+| 文档 | 内容 |
+|---|---|
+| [docs/nemo-user-manual.md](docs/nemo-user-manual.md) | 完整用户手册（安装、功能、设置、FAQ） |
+| [docs/architecture.md](docs/architecture.md) | 架构与关键约束 |
+| [docs/ui-contract.md](docs/ui-contract.md) | UI 契约 |
+| [CHANGELOG.md](CHANGELOG.md) | 更新日志 |
+| [AGENTS.md](AGENTS.md) | 协作者 / AI 入口：必读清单与验证命令 |
 
-<p align="center"><img src="docs/shots/rec.png" width="860" alt="我的任务 · 新建录制（立即录制 / 定时录制）"></p>
+```bash
+bash tools/test/run.sh                         # 单测 + 契约闸门（约 1 秒，Node ≥ 22）
+bash scripts/package-macos.sh <version>        # macOS 发版
+```
 
-## 🔔 我的任务（铃铛）
+## 许可
 
-点侧栏的铃铛，打开停靠在主界面内容区的 **「我的任务」**视图（与设置 / 节目指南 / 一起看同构的整页视图，不是贴着图标弹出的 400×600 浮层；左上角「返回播放」）：上半是预约清单（待播预约：标题 / 频道 / 时段 / 状态 / 是否被覆盖 + 折叠的「＋ 新建预约」），下半是录制清单（进行中任务的进度 / 时长 / 停止 + 「＋ 新建录制」里的立即录制与定时录制），历史录制搜索也在这里。铃铛右上角的红色数字就是待处理条数。
+本项目以 **[小丑鱼 Nemo 非商业许可 1.0（NNCL-1.0）](LICENSE-NONCOMMERCIAL.md)** 发布：
 
-<p align="center"><img src="docs/shots/notify.png" width="860" alt="我的任务 · 预约与录制清单"></p>
+- ✅ **允许**：个人学习、自用、家庭使用、教学科研、公益非营利使用；修改后非商业分享（须署名并沿用同一许可）
+- ❌ **禁止**：任何商业用途 —— 售卖、捆绑、预装、SaaS 托管、广告变现、企业内部生产经营使用等
+- 💼 **商业授权**：须事先取得作者书面授权，请到 [@XiaoluD](https://github.com/XiaoluD) 提交标题含「商业授权」的 Issue
 
-## 🎛 设置
+---
 
-七个分类（SET-V2）：**外观 / 播放与频道 / 录制与预约 / 智能 / 快捷键 / 数据与更新 / 关于**。面板头有搜索框，输入关键词直接筛出设置项；低频项收进「高级设置」折叠，破坏性操作集中到红色「危险区」（「清除一起看地址」单击生效；「恢复全部默认」与底栏的「全部恢复默认」需两次点击确认；「导入并覆盖」由系统文件选择器确认，选完即覆盖）；每行可单独恢复默认，有改动时底栏出现「已改动 N 项 · 全部恢复默认」（无改动时底栏隐藏）。设置与收藏写在同一份 `user-prefs.json` 里，可以导出备份、换机导入；升级只替换程序本身，不碰这份配置。
+<a id="english"></a>
 
-<p align="center"><img src="docs/shots/settings-appearance.png" width="860" alt="设置 · 外观（主题 / 五档配色 / 明暗 / 应用图标）"></p>
+## English
 
-## ⬆️ 应用内更新
+**Nemo** is a desktop live-TV client with an embedded **libmpv** core — pick a channel and the picture shows up. No ads, no browser wrapper, resources released the moment you close the window. Since 2.0 the shell is Tauri 2 (Rust + system WebView); cold start takes 1–2 s and the package is about 40 MB. Free for personal use, **commercial use prohibited**.
 
-入口在「设置 › 数据与更新」的检查更新，结果显示在「关于」页的版本详情里。下载时窗口顶部出现进度条（`#updStrip`），按钮变成「下载中 42%」，下一行是体积与速度（`44.0 MB / 104.0 MB · 3.2 MB/s`）；下完依次切到「正在解压…」「即将重启…」。失败说清原因并把按钮复原（重试 / 关闭）；安装包边下边写盘，不再整包读进内存。
+### Highlights
 
-<p align="center"><img src="docs/shots/upd-progress.png" width="860" alt="设置 · 数据与更新（检查更新）"></p>
+| | Feature | Notes |
+|---|---|---|
+| 📺 | **Direct playback** | libmpv core, HLS / FLV / RTMP / MPEG-TS straight from the source, VideoToolbox decoding |
+| 🤖 | **AI assistant** | Any OpenAI-compatible endpoint; recommend, book, record or switch channels from one sentence |
+| ⏺ | **Scheduled recording** | Aligned to the guide (±2 min), stream-copy with zero transcoding, optional HEVC compression |
+| ⏰ | **Scheduled viewing** | List-based bookings, four repeat modes, switches channels on time, latest wins on conflict |
+| 📅 | **EPG** | Three guide sources merged automatically; single-channel timeline + multi-channel guide workspace |
+| 🖥 | **Watch together** | 6-digit room code, up to 8 people, synchronized switching, voice/video and screen sharing |
+| 🎨 | **Themes** | 4 themes × 5 palettes × 3 brightness modes; TV layout with 5-key remote control |
+| ⬆️ | **In-app updates** | Visible download / verify / install progress, SHA-256 check, automatic rollback |
 
-## ⌨️ 快捷键
+### Install
 
-`空格` 暂停 · `↑↓` 切台 · `←→` 音量 · `M` 静音 · `F` 全屏（或双击画面）· `R` 重试 · `E` 节目单 · `Esc` 关抽屉/退全屏 · `⇧⌘B` 预约 · `⇧⌘T` 录制 · `⇧⌘G` 节目指南 · `⇧⌘A` AI 管家 · `⇧⌘D` 收藏 · `⇧⌘P` 画中画 · `⇧⌘W` 一起看 · `⌘,` 设置
+| Platform | Requirements | Asset |
+|---|---|---|
+| macOS | Apple Silicon · macOS 11+ | `nemo-full-arm64.zip` (unzip and run) |
+| Windows | x64 · v2.1.4+ (`feat/windows` branch) | `nemo-full-x64-setup.exe` (installer) / `nemo-full-x64.zip` (update package) |
 
+**First launch on macOS**: the build is ad-hoc signed and Gatekeeper blocks it once (not corruption). Right-click the app → Open → Open, or run `xattr -dr com.apple.quarantine "/Applications/小丑鱼.app"`. Every asset ships with a `.sha256`. In-app updates go through Aliyun OSS and roll back automatically on failure.
+
+### Shortcuts
+
+`Space` pause · `↑↓` channel · `←→` volume · `M` mute · `F` fullscreen · `R` retry · `E` guide · `Esc` close · `⇧⌘G` program guide · `⇧⌘A` AI · `⇧⌘B` booking · `⇧⌘T` record · `⇧⌘D` favourites · `⇧⌘P` PiP · `⇧⌘W` watch together · `⌘,` settings
+
+### License
+
+Released under the **[Nemo Non-Commercial License 1.0 (NNCL-1.0)](LICENSE-NONCOMMERCIAL.md)**: free for personal, educational, research and non-profit use; **commercial use is prohibited** without the author's prior written permission. Contact [@XiaoluD](https://github.com/XiaoluD) for a commercial license.
