@@ -1037,3 +1037,29 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 真机端到端（`cargo test --bin nemo manual_update_cmd -- --ignored --nocapture`，真实 `update_cmd` 脚本 + 真实安装包）：脚本退出 0、`%LOCALAPPDATA%\Nemo\update\v2.1.4` 被清理、**`nemo.exe` 被自动拉起（新 PID 检出后 taskkill）**。定位过程：先发现 `find` 被 Git Bash 抢走导致等待循环失效 → 改绝对路径；再发现 `chcp 65001` 下中文行吃掉下一行行首使 `start` 静默失效（§5 #53）→ 改环境变量 + 纯 ASCII + 同行串联后通过。
 - 出包：`tauri build --bundles nsis` → `小丑鱼_2.1.4_x64-setup.exe` 45.66 MiB（47,873,332 B，含 `NEMO_UPD_SETUP` 常量），`/S` 覆盖安装后 `%LOCALAPPDATA%\小丑鱼\nemo.exe` 含新逻辑；`%LOCALAPPDATA%\Nemo\update\` 调试残留已清空。
 - **待补**：走真实 OSS 下载（需发版上传 manifest + setup 后，用旧版本客户端点一次更新）；所有用户范围下的静默更新（依赖 9.18 的用户手动 UAC 轮）。「跳过此版本」后想装回该版本目前靠「恢复默认设置」/导入配置清 `skippedVersion`，是否加「仍要升级」入口待定。
+
+
+### 9.20 2.1.99 测试版走通真实 OSS 应用内更新全链路 + 测试版清理（2026-12-20 15:00–16:10，`feat/windows`）
+
+**目的**：用户要求「自己做个测试版测一下，测完删掉」——用真实的旧版客户端（2.1.4）走一遍「检查 → OSS 下载安装包 → 校验 → 静默安装 → 自动重启」，同时真机验证 #55（GUI 子系统、无 cmd 黑框）。
+
+**测试版怎么发的**：版本号临时改 `2.1.99`（本地已占用的 tag 有 `v2.1.5`/`v2.1.6`，故取 2.1.99；改版本号后必须重跑 `cd web-next && npm run build:all`，否则 `b-vendor-fresh` 报产物不同步）→ 提交 `4b0992b`/`3174038`，打 tag `v2.1.99` 推送 → `windows` 工作流 run `50594521638` success（同时被 tag 触发的 mac `release` run `50594521622` 已 POST cancel）→ GitHub Release `v2.1.99` + OSS `releases/v2.1.99/{nemo-full-x64.zip, .sha256, nemo-full-x64-setup.exe, .sha256}` + `latest-win.json`（tag v2.1.99、version 2.1.99、zip 59,163,829 B / sha `d7c4209d…`，setup 47,998,366 B / sha `30cb32f8…`）。
+
+**真机测试方法（关键坑）**：工具 shell 直接 `Popen` / `os.startfile` / `explorer.exe`（含纯 ASCII 的 `for /d` 启动 cmd）拉起的 `nemo.exe` 都是白窗、日志停在 `[http] 静态服务 …`（#37：沙箱里 WebView2 没有 renderer）；连 `CREATE_BREAKAWAY_FROM_JOB` 也一样。可行办法：`Popen([exe], creationflags=DETACHED_PROCESS, env={**env, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--no-sandbox --disable-gpu --disable-features=msWebOOUI"})` → 页面正常跑起来（`[pip] 画中画窗口已预建`、`[tray]`、`[menu]`、`[JS] [tick]` 全出现）。仅测试手段，不进产品。
+
+**真机跑出来的两个真 bug（都已修，见 #56）**：
+1. 首次检查到 v2.1.99 → 下载 setup.exe（47,998,366 B 落盘时间/大小对）→ 报「安装失败 无法计算校验值（certutil 执行失败）」（约 2 s 内）；几分钟后重试同一流程 certutil 正常 → 判断为刚下载的包被安全软件扫描锁住的瞬时失败。修：`sha256_of` 拆 `sha256_of_once` + 重试 3 次（间隔 400 ms），报错带退出码与 stderr；解析改为只认「整行除空格外全是 16 进制」的行（防路径/语言差异）。
+2. 下载与校验都过 → 写出 `update-v2.1.99.cmd`、应用退出，但静默安装根本没开始：`cmd.exe`（DETACHED、无控制台）里的 `tasklist | findstr` 管道**挂死**（`findstr.exe` 常驻等 EOF）。修：等待改为「`share_mode(0)` 锁文件 + `del`/`if exist` 试探」，只用 cmd 内建命令；`static UPD_WAIT_LOCK` 持有句柄到进程退出；`update_cmd(all_users)` 签名去掉 `pid`、新增 `NEMO_UPD_LOCK` 环境变量；`%LOCALAPPDATA%\Nemo\update\update-v*.cmd` 在下次安装前顺手清掉；新增回归单测 `wait_loop_works_in_detached_consoleless_cmd`。
+
+**修完后的真机端到端（2026-12-20 15:52，旧客户端为本仓库临时编的 2.1.4 release，装入 `%LOCALAPPDATA%\小丑鱼`）**：
+- `t=2s` 2.1.4 启动（`[pip] 画中画窗口已预建`）；`t=6s [upd] 检查完成 有新版本 tag=v2.1.99 current=2.1.4`；`t=12s [upd] 开始安装 tag=v2.1.99 源=…/releases/v2.1.99/nemo-full-x64.zip`；
+- `t=22s` 新进程启动（安装包静默装完并由更新脚本自动拉起）；`t=32s [upd] 检查完成 已是最新 current=2.1.99`。
+- 核对：`%LOCALAPPDATA%\小丑鱼\nemo.exe` = 12,442,112 B、PE32+ magic 0x20b、**Subsystem=2（GUI）**；HKCU `Uninstall\小丑鱼` `DisplayVersion=2.1.99`；`%LOCALAPPDATA%\Nemo\update\v2.1.99`（setup.exe + wait.lock）被脚本删净；可见 `ConsoleWindowClass` 窗口数 0（**无 cmd 黑框**，#55 真机验证通过）。
+- 单测：`cargo test --bin nemo updater` → 21 passed / 0 failed / 1 ignored（+`wait_loop_works_in_detached_consoleless_cmd`）。
+
+**测试版清理（用户要求「测完删掉」）**：
+- 代码/版本：`tauri.conf.json` / `Cargo.toml` 回 `2.1.4`，删 `CHANGELOG.md` 的 `## v2.1.99` 段与 `.changes/win-2.1.99-test.md`，`npm run build:all` 重编 web-next，补正式修复条目（`CHANGELOG.md` v2.1.4 修复 + `.changes/win-update-wait-lock.md`），提交 `10f5b7d` 推送；`bash tools/test/run.sh` 全绿、`node docs/verify-nemo.mjs` PASS 28 / FAIL 0。
+- GitHub：删 Release `v2.1.99`（id 489790426）与远端/本地 tag `v2.1.99`（API 204）。
+- OSS / 发布回正：`workflow_dispatch` `windows.yml` `publish_tag=v2.1.4`（run `50598663892` success，head `d859ccb`）→ 重新打包并发布**含全部 Windows 修复的 2.1.4**：GitHub Release `v2.1.4` 的 x64 setup/zip 刷新、OSS `releases/v2.1.4/*` 覆盖、`latest-win.json` 回 `v2.1.4`（zip 59,164,478 B sha `58201035…`；setup 48,007,011 B sha `c6768a24…`；`pub_date 2026-12-20T07:58:24Z`）。**遗留**：`releases/v2.1.99/` 下 4 个对象删不掉——仓库 Secrets 的 RAM 密钥没有 `DeleteObject` 权限（`oss-admin` 工作流两次 run `50598698009`/`50598702856` 均 AccessDenied，也列不出对象），现已在 OSS 上成为无任何清单引用的孤儿文件（约 107 MB）；要彻底清掉需在阿里云控制台删除该前缀，或给 RAM 加 DeleteObject 后用 `oss-admin`（`delete_prefix=releases/v2.1.99/`）。
+- 本机：静默装回本地 `tauri build --bundles nsis` 产出的 `小丑鱼_2.1.4_x64-setup.exe`（47,876,469 B，含全部修复）→ HKCU `DisplayVersion=2.1.4`、`nemo.exe` 12,440,064 B / Subsystem=2；`%LOCALAPPDATA%\Nemo\update` 已清空。
+- CI 旁注：`tauri-check` 工作流在 `10f5b7d`/`3174038` 上为 failure（历史即红，与本次无关）；推分支会按 `concurrency` 取消同 ref 的旧 `windows` 运行，所以清理提交必须等发布 run 跑完再推。
