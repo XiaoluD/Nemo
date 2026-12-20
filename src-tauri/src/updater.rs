@@ -473,8 +473,25 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 }
 
 /// Windows：系统自带 `certutil -hashfile <file> SHA256`，不引 sha2 crate。
+/// 重试 3 次：刚下完的安装包可能正被安全软件实时扫描锁住（真机首次尝试 certutil
+/// 退出码非 0，几百毫秒后重试就正常），一次失败不该让整轮更新作废。
 #[cfg(windows)]
 fn sha256_of(path: &Path) -> Result<String, String> {
+    let mut last = String::new();
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        match sha256_of_once(path) {
+            Ok(h) => return Ok(h),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+#[cfg(windows)]
+fn sha256_of_once(path: &Path) -> Result<String, String> {
     let out = std::process::Command::new("certutil")
         .args(["-hashfile"])
         .arg(path)
@@ -482,12 +499,24 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         .output()
         .map_err(|e| format!("无法运行 certutil 计算校验值：{e}"))?;
     if !out.status.success() {
-        return Err("无法计算校验值（certutil 执行失败）".into());
+        return Err(format!(
+            "无法计算校验值（certutil 执行失败 code={:?} stderr={}）",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
-        let hex: String = line.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-        // certutil 把 64 位十六进制按空格分组输出（两行 32+32），这一行去掉空格正好 64 位
+        // 只认「整行除空格外全是 16 进制」的那一行：certutil 把 64 位哈希按空格分组
+        // （两行 32+32 或一行 64），首行 `SHA256 hash of <路径>:` 里的 a-f/0-9 不算数。
+        let trimmed = line.trim();
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c.is_whitespace())
+        {
+            continue;
+        }
+        let hex: String = trimmed.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         if hex.len() == 64 {
             return Ok(hex.to_lowercase());
         }
@@ -826,15 +855,40 @@ fn install_windows_setup(
         return Err(e);
     }
 
+    // 等本进程退出的「锁文件」：以 share_mode(0)（不共享）打开 —— 本进程还活着时脚本的
+    // `del` 必定共享冲突失败，进程一退出内核释放句柄，`del` 立刻成功。句柄要活到进程
+    // 退出，所以挂进静态里不 drop（见 update_cmd 里为什么不用 tasklist 管道轮询）。
+    let lock_path = tmp.join("wait.lock");
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&lock_path)
+            .map_err(|e| format!("创建等待锁文件失败：{e}"))?
+    };
+    let _ = UPD_WAIT_LOCK.set(lock);
+
     on_progress("install", 0, -1);
     // 安装范围：看注册表里哪个卸载项正好指向本安装目录（HKLM=所有用户 / HKCU=仅我）；
     // 都指不到时按目录可写性兜底（Program Files 不可写 → 所有用户）。
     let all_users = install_dir_is_all(&install_dir);
-    let script = update_cmd(std::process::id(), all_users);
+    let script = update_cmd(all_users);
     let script_path = update_root.join(format!("update-v{ver}.cmd"));
+    // 上次更新留下的脚本（脚本正在跑时删不掉自己，装完会留在 update 根目录）在这里顺手清掉
+    if let Ok(rd) = std::fs::read_dir(&update_root) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("update-v") && n.ends_with(".cmd") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     std::fs::write(&script_path, script).map_err(|e| format!("写更新脚本失败：{e}"))?;
     // 路径全部走环境变量（脚本纯 ASCII，见 update_cmd 的说明）。
-    let envs = update_cmd_env(&setup_exe, &install_dir, &exe_path, &tmp);
+    let envs = update_cmd_env(&setup_exe, &install_dir, &exe_path, &tmp, &lock_path);
     // DETACHED_PROCESS 0x8 | CREATE_NEW_PROCESS_GROUP 0x200：不继承本进程控制台，
     // 本进程退出也不会把它带走（脚本里有 :wait 等本进程真正退出）。
     // 标准句柄一律接 NUL：脚本里会拉起图形界面进程，不能让它攥着本进程的管道。
@@ -989,20 +1043,28 @@ const UPD_ENV_SETUP: &str = "NEMO_UPD_SETUP";
 const UPD_ENV_DIR: &str = "NEMO_UPD_DIR";
 const UPD_ENV_EXE: &str = "NEMO_UPD_EXE";
 const UPD_ENV_TMP: &str = "NEMO_UPD_TMP";
+/// 等本进程退出的「锁文件」路径（见 install_windows_setup 里创建它的说明）。
+const UPD_ENV_LOCK: &str = "NEMO_UPD_LOCK";
 
-/// 脚本要读的四个路径（单测钉住取值）。
+/// 持有等待锁的句柄：进程退出前不能 drop（一旦 drop 共享锁就没了，脚本会抢跑）。
+#[cfg(windows)]
+static UPD_WAIT_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// 脚本要读的五个路径（单测钉住取值）。
 #[cfg(windows)]
 fn update_cmd_env(
     setup: &Path,
     dir: &Path,
     exe: &Path,
     tmp: &Path,
+    lock: &Path,
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     vec![
         (UPD_ENV_SETUP, setup.as_os_str().to_os_string()),
         (UPD_ENV_DIR, dir.as_os_str().to_os_string()),
         (UPD_ENV_EXE, exe.as_os_str().to_os_string()),
         (UPD_ENV_TMP, tmp.as_os_str().to_os_string()),
+        (UPD_ENV_LOCK, lock.as_os_str().to_os_string()),
     ]
 }
 
@@ -1011,6 +1073,17 @@ fn update_cmd_env(
 ///   无论安装成功还是失败（比如 UAC 被拒、安装器报错）都把 `nemo.exe` 拉起来，
 ///   不让用户面对「窗口关了、软件没了」。
 ///
+/// **怎么等本进程退出**：用 `del` 试探一个「不共享」的锁文件（`%NEMO_UPD_LOCK%`，
+/// 本进程以 share_mode(0) 打开并一直持有）。本进程活着时 `del` 必定共享冲突失败，
+/// `if exist` 为真继续等；进程一退出内核释放句柄，`del` 立刻成功，`if exist` 为假继续往下。
+///
+/// 为什么**不用**以前的 `tasklist /FI "PID eq …" | findstr` 轮询：在**没有控制台**的
+/// cmd 里（应用是 GUI 子系统，脚本又以 DETACHED_PROCESS 拉起，真机上就是这个形态）
+/// 这条管道会永久卡死——tasklist 先退出、findstr 死等管道 EOF，脚本停在 :wait 再也不动，
+/// 静默安装和自动重启都不会发生（2026-12-20 真机走 OSS 更新时实测）。带控制台的终端里
+/// 反而正常，所以之前的单测与手测都漏过了。现在的等待只用 cmd 内建命令，不拉任何子进程、
+/// 不开管道、不依赖 PATH。
+///
 /// 重启用 `start "" "%NEMO_UPD_EXE%"` 由这个**普通权限**的 cmd 拉起：安装在 all 范围时
 /// 安装器是提权跑完的，这里天然降权，不会把应用以管理员身份拉起来。
 ///
@@ -1018,29 +1091,16 @@ fn update_cmd_env(
 /// 指针错位吃掉；批处理里 cmd 会等 GUI 程序（setup.exe）退出才继续执行 `start`，
 /// 所以 `rd` 删临时目录时安装器已经跑完了。
 #[cfg(windows)]
-fn update_cmd(pid: u32, all_users: bool) -> String {
+fn update_cmd(all_users: bool) -> String {
     let all = if all_users { " /ALLUSERS" } else { "" };
-    // Everything here runs under cmd.exe, and Windows resolves bare names like
-    // `find` from PATH.  Git Bash (dev machines) puts its own GNU `find` first,
-    // which then fails on `find "1234"` and the wait loop falls through while
-    // the app is still running - so always call the System32 tools by full path.
-    let tasklist = r"%SystemRoot%\System32\tasklist.exe";
-    let findstr = r"%SystemRoot%\System32\findstr.exe";
-    let ping = r"%SystemRoot%\System32\ping.exe";
     format!(
         "@echo off\r\n\
          :wait\r\n\
-         \"{tasklist}\" /FI \"PID eq {pid}\" /NH 2>nul | \"{findstr}\" /C:\"{pid}\" >nul\r\n\
-         if not errorlevel 1 (\r\n\
-         \x20 \"{ping}\" -n 1 -w 400 127.0.0.1 >nul\r\n\
-         \x20 goto wait\r\n\
-         )\r\n\
+         del /f /q \"%{env_lock}%\" >nul 2>nul\r\n\
+         if exist \"%{env_lock}%\" goto wait\r\n\
          \"%{env_setup}%\" /S /UPDATE{all} /D=%{env_dir}% & start \"\" \"%{env_exe}%\" & rd /s /q \"%{env_tmp}%\" >nul 2>nul\r\n",
-        pid = pid,
         all = all,
-        tasklist = tasklist,
-        findstr = findstr,
-        ping = ping,
+        env_lock = UPD_ENV_LOCK,
         env_setup = UPD_ENV_SETUP,
         env_dir = UPD_ENV_DIR,
         env_exe = UPD_ENV_EXE,
@@ -1701,18 +1761,26 @@ mod tests {
         assert!(!scope_is_all_for(None, None, Path::new(r"C:\Somewhere"), true));
     }
 
-    /// 方案 B 的更新脚本：等进程退出 → 静默跑安装器（/D= 放最后且**不带引号**）→
+    /// 方案 B 的更新脚本：等进程退出（锁文件试探）→ 静默跑安装器（/D= 放最后且**不带引号**）→
     /// 拉起 nemo.exe → 清理临时目录；all 范围带 /ALLUSERS。
     /// 脚本必须**纯 ASCII**（路径走环境变量）：含中文的行 + chcp 65001 会让 cmd 吃掉
     /// 下一行行首（实测把 `start ""` 吃成 `""`，自动重启静默失效）。
+    /// 等待也**不能再碰 tasklist|findstr 管道**：无控制台的 cmd 里它会永久卡死。
     #[cfg(windows)]
     #[test]
     fn update_cmd_runs_setup_silently_and_restarts() {
-        let user = update_cmd(1234, false);
+        let user = update_cmd(false);
         assert!(user.starts_with("@echo off\r\n"), "批处理要 CRLF：{user}");
         assert!(user.is_ascii(), "脚本必须纯 ASCII：{user}");
         assert!(!user.contains("chcp"), "纯 ASCII 脚本不需要 chcp：{user}");
-        assert!(user.contains("PID eq 1234"), "必须等本进程退出：{user}");
+        assert!(
+            user.contains("del /f /q \"%NEMO_UPD_LOCK%\" >nul 2>nul\r\nif exist \"%NEMO_UPD_LOCK%\" goto wait\r\n"),
+            "等待段必须是锁文件试探（del + if exist）：{user}"
+        );
+        assert!(!user.contains("tasklist"), "不能再靠 tasklist 轮询：{user}");
+        assert!(!user.contains("findstr"), "不能再靠 findstr 轮询：{user}");
+        assert!(!user.contains('|'), "脚本里不能有管道（无控制台 cmd 里会挂死）：{user}");
+        assert!(user.contains(":wait\r\n"), "要有等待标签：{user}");
         assert!(
             user.contains(r#""%NEMO_UPD_SETUP%" /S /UPDATE /D=%NEMO_UPD_DIR%"#),
             "单用户：静默更新、/D= 必须是最后一个参数且不带引号：{user}"
@@ -1730,7 +1798,7 @@ mod tests {
             "收尾三步必须同行用 & 串联：{tail}"
         );
 
-        let all = update_cmd(77, true);
+        let all = update_cmd(true);
         assert!(
             all.contains(r#""%NEMO_UPD_SETUP%" /S /UPDATE /ALLUSERS /D=%NEMO_UPD_DIR%"#),
             "所有用户：带 /ALLUSERS（安装器自己弹 UAC），/D= 仍放最后且不带引号：{all}"
@@ -1740,12 +1808,13 @@ mod tests {
             "安装器提权跑完后由普通权限的脚本重启（降权）：{all}"
         );
 
-        // 环境变量 = 传入的四个路径（含中文的安装目录原样保留）
+        // 环境变量 = 传入的五个路径（含中文的安装目录原样保留）
         let envs = update_cmd_env(
-            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5\setup.exe"),
-            Path::new(r"C:\Users\u\AppData\Local\小丑鱼"),
-            Path::new(r"C:\Users\u\AppData\Local\小丑鱼\nemo.exe"),
-            Path::new(r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5"),
+            Path::new(r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5/setup.exe"),
+            Path::new(r"C:/Users/u/AppData/Local/小丑鱼"),
+            Path::new(r"C:/Users/u/AppData/Local/小丑鱼/nemo.exe"),
+            Path::new(r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5"),
+            Path::new(r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5/wait.lock"),
         );
         let get = |k: &str| {
             envs.iter()
@@ -1753,10 +1822,69 @@ mod tests {
                 .map(|(_, v)| v.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
-        assert_eq!(get("NEMO_UPD_SETUP"), r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5\setup.exe");
-        assert_eq!(get("NEMO_UPD_DIR"), r"C:\Users\u\AppData\Local\小丑鱼");
-        assert_eq!(get("NEMO_UPD_EXE"), r"C:\Users\u\AppData\Local\小丑鱼\nemo.exe");
-        assert_eq!(get("NEMO_UPD_TMP"), r"C:\Users\u\AppData\Local\Nemo\update\v2.1.5");
+        assert_eq!(get("NEMO_UPD_SETUP"), r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5/setup.exe");
+        assert_eq!(get("NEMO_UPD_DIR"), r"C:/Users/u/AppData/Local/小丑鱼");
+        assert_eq!(get("NEMO_UPD_EXE"), r"C:/Users/u/AppData/Local/小丑鱼/nemo.exe");
+        assert_eq!(get("NEMO_UPD_TMP"), r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5");
+        assert_eq!(get("NEMO_UPD_LOCK"), r"C:/Users/u/AppData/Local/Nemo/update/v2.1.5/wait.lock");
+    }
+
+    /// 回归（2026-12-20 真机抓到）：**无控制台**（DETACHED_PROCESS，真机脚本就是这样被拉起的）
+    /// 的 cmd 里，「不共享锁文件 + del 试探」的等待循环必须能一直等到锁释放后继续往下走。
+    /// 旧的 tasklist|findstr 管道版本在这个条件下会永久卡死（本测试会超时失败）。
+    #[cfg(windows)]
+    #[test]
+    fn wait_loop_works_in_detached_consoleless_cmd() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join("nemo-wait-lock-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join("wait.lock");
+        let marker = dir.join("done.flag");
+        let script = dir.join("wait.cmd");
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&lock_path)
+            .unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\n:wait\r\ndel /f /q \"{}\" >nul 2>nul\r\nif exist \"{}\" goto wait\r\necho ok >\"{}\"\r\n",
+                lock_path.display(),
+                lock_path.display(),
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut child = std::process::Command::new("cmd.exe")
+            .raw_arg(format!("/C \"{}\"", script.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .spawn()
+            .unwrap();
+        // 锁还握着：脚本必须停在等待里，不能往下走
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let early = marker.exists();
+        drop(lock); // 「本进程退出」
+        let mut done = false;
+        for _ in 0..75 {
+            if marker.exists() {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!early, "锁还握着时脚本就往下走了（共享锁没生效）");
+        assert!(done, "无控制台的 cmd 里等待循环没能在锁释放后继续（是不是又用回了管道？）");
     }
 
     #[cfg(windows)]
@@ -1786,15 +1914,18 @@ mod tests {
         assert!(setup_src.is_file(), "先把安装包放到 {}", setup_src.display());
         let dir = local.join("小丑鱼");
         let exe = dir.join("nemo.exe");
-        let script = update_cmd(999999, false);
+        let script = update_cmd(false);
         let script_path = tmp.parent().unwrap().join("update-e2e.cmd");
         std::fs::write(&script_path, &script).unwrap();
+        // 一个没人持有的锁文件：模拟「本进程已经退出」，等待循环立刻通过
+        let lock_path = tmp.parent().unwrap().join("update-e2e.lock");
+        std::fs::write(&lock_path, b"").unwrap();
         let before = nemo_pids();
         // stdio 全接 NUL：脚本 start 出来的 nemo.exe 会继承句柄，接管道会让测试挂住
         let st = std::process::Command::new("cmd.exe")
             .arg("/C")
             .arg(&script_path)
-            .envs(update_cmd_env(&setup_src, &dir, &exe, &tmp))
+            .envs(update_cmd_env(&setup_src, &dir, &exe, &tmp, &lock_path))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
