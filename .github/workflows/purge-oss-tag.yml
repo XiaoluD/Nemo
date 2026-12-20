@@ -1,0 +1,31 @@
+name: purge-oss-tag
+
+# 一次性清理工具：删除阿里云 OSS 上某个标签的 releases/{tag}/ 目录（误发/测试版作废用）。
+# 不动 latest-win.json；要把清单换回正式版，请用 windows.yml 的 workflow_dispatch：publish_tag。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要删的 OSS 发布标签（如 v2.1.99）'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 删除 OSS releases/{tag}/ 下的对象
+        shell: bash
+        env:
+          ALIYUN_OSS_AK: ${{ secrets.ALIYUN_OSS_AK }}
+          ALIYUN_OSS_SK: ${{ secrets.ALIYUN_OSS_SK }}
+          PURGE_TAG: ${{ inputs.tag }}
+        run: |
+          python -m pip install --quiet 'oss2==2.19.1'
+          python tools/release/purge-oss-win.py "$PURGE_TAG"
