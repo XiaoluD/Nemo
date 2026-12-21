@@ -1,7 +1,7 @@
 ---
 area: release
 type: docs
-since: v2.1.6
+since: v2.1.5
 ---
 
 许可与声明全局对齐非商业许可（NNCL-1.0），并把许可原文与第三方声明真正放进安装包
