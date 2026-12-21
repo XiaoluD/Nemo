@@ -250,16 +250,71 @@ test('gaiValidateCmd：模型把日期算错一天但 HH:MM 对 → 按钟面分
   assert.strictEqual(r.cmd.startTs, at(22, 5));
 });
 
-test('gaiValidateCmd：rec 需 url 与合法 startAt，过期 → PAST；play 只认频道', () => {
+/* rec 的录制地址只认频道当前线路：ctx.channels 带 url 才可录；模型回传的 url 一律不采信 */
+const VREC_CH = [
+  { name: 'CCTV6 电影', cat: '央视', url: 'http://real/cctv6.m3u8' },
+  { name: '湖南卫视', cat: '卫视', url: '' },
+];
+const VREC_CTX = (patch) => VCTX(Object.assign({ channels: VREC_CH }, patch || {}));
+
+test('gaiValidateCmd：rec 地址取频道当前线路（不采信模型 url），无地址 → NO_URL；startAt 非法/过期照旧', () => {
   const v = g('gaiValidateCmd');
-  assert.strictEqual(v({ channel: 'CCTV6 电影', startAt: NOW + 3600000 }, 'rec', VCTX()).code, 'BAD_FIELD');
-  assert.strictEqual(v({ channel: 'CCTV6 电影', url: 'http://x/a.m3u8' }, 'rec', VCTX()).code, 'BAD_FIELD');
-  assert.strictEqual(v({ channel: 'CCTV6 电影', url: 'http://x/a.m3u8', startAt: NOW - 7200000 }, 'rec', VCTX()).code, 'PAST');
-  const ok = v({ channel: 'CCTV6 电影', url: 'http://x/a.m3u8', startAt: NOW + 60000, durMin: 2, title: 'T' }, 'rec', VCTX());
+  // 模型没带 url（候选行旧格式下的常态）→ 仍能建，地址由频道清单给出
+  const auto = v({ channel: 'CCTV6 电影', startAt: NOW + 60000, durMin: 95, title: '长津湖' }, 'rec', VREC_CTX());
+  assert.strictEqual(auto.ok, true);
+  assert.strictEqual(auto.cmd.url, 'http://real/cctv6.m3u8');
+  // 模型自己编的 url 不采信，落库地址仍是频道当前线路
+  const bogus = v({ channel: 'CCTV6 电影', url: 'http://evil/x.m3u8', startAt: NOW + 60000 }, 'rec', VREC_CTX());
+  assert.strictEqual(bogus.ok, true);
+  assert.strictEqual(bogus.cmd.url, 'http://real/cctv6.m3u8');
+  // 频道当前线路为空 → NO_URL（提示改预约，不写库）
+  const noUrl = v({ channel: '湖南卫视', url: 'http://evil/x.m3u8', startAt: NOW + 60000 }, 'rec', VREC_CTX());
+  assert.strictEqual(noUrl.ok, false);
+  assert.strictEqual(noUrl.code, 'NO_URL');
+  assert.match(noUrl.reason, /不支持录制/);
+  assert.match(noUrl.reason, /预约/);
+  // startAt 缺失/非法 → BAD_FIELD；过期 → PAST；durMin 夹到 [5,360]
+  assert.strictEqual(v({ channel: 'CCTV6 电影' }, 'rec', VREC_CTX()).code, 'BAD_FIELD');
+  assert.strictEqual(v({ channel: 'CCTV6 电影', startAt: NOW - 7200000 }, 'rec', VREC_CTX()).code, 'PAST');
+  const ok = v({ channel: 'CCTV6 电影', startAt: NOW + 60000, durMin: 2, title: 'T' }, 'rec', VREC_CTX());
   assert.strictEqual(ok.ok, true);
-  assert.strictEqual(ok.cmd.durMin, 5);      // 夹到 [5,360]
+  assert.strictEqual(ok.cmd.durMin, 5);
   const pl = v({ channel: '湖南卫视' }, 'play', VCTX());
   assert.deepStrictEqual(plain(pl), { ok: true, cmd: { channel: '湖南卫视' } });
+});
+
+test('aiCandLines：候选行最后一列带频道当前线路 url（空线路也留列位）', () => {
+  const build = g('aiCandLines');
+  const meta = [
+    { name: 'CCTV6 电影', url: 'http://real/cctv6.m3u8' },
+    { name: '湖南卫视', url: '' },
+  ];
+  const lines = build([
+    { i: 0, chName: 'CCTV6 电影', start: at(22, 5), stop: at(23, 40), title: '流浪地球' },
+    { i: 1, chName: '湖南卫视', start: at(20, 15), stop: at(21, 30), title: '歌手' },
+  ], meta).split('\n');
+  assert.strictEqual(lines[0], '1|CCTV6 电影|22:05-23:40|流浪地球|http://real/cctv6.m3u8');
+  assert.strictEqual(lines[1], '2|湖南卫视|20:15-21:30|歌手|');
+});
+
+test('方案 B 录制闭环：候选行有 url 列 → 模型照抄或漏填都过校验，落库地址取频道清单', () => {
+  const build = g('aiCandLines');
+  const meta = [{ name: 'CCTV6 电影', cat: '央视', url: 'http://real/cctv6.m3u8' }];
+  const lines = build([{ i: 0, chName: 'CCTV6 电影', start: at(22, 5), stop: at(23, 40), title: '流浪地球' }], meta);
+  const s3 = g('gaiS3Prompt')({ count: 1 }, lines, NOW);
+  assert.match(s3, /序号\|频道\|起止\|片名\|url/);
+  assert.ok(s3.includes('http://real/cctv6.m3u8'));
+  assert.match(s3, /最后一列/);
+  const parse = g('aiParseBlocks');
+  const recText = (o) => '好的\n<<REC>>' + JSON.stringify(o) + '<<END>>';
+  const ctxB = Object.assign({ validate: true }, VCTX({ channels: meta }));
+  const base = { channel: 'CCTV6 电影', title: '流浪地球', startAt: NOW + 3600000, durMin: 95, time: '22:03' };
+  const noUrl = plain(parse(recText(base), ctxB));
+  assert.strictEqual(noUrl.recs.length, 1);
+  assert.strictEqual(noUrl.recs[0].url, 'http://real/cctv6.m3u8');
+  const withUrl = plain(parse(recText(Object.assign({ url: 'http://real/cctv6.m3u8' }, base)), ctxB));
+  assert.strictEqual(withUrl.recs.length, 1);
+  assert.strictEqual(withUrl.recs[0].url, 'http://real/cctv6.m3u8');
 });
 
 test('gaiNormDays：白名单外一律 once', () => {

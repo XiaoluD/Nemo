@@ -188,12 +188,15 @@ const ok = (cond, label, extra) => {
       sendDisabled: document.getElementById('gapSend').disabled,
       calls: calls.length,
       s1: sysOf(0), s3: sysOf(1),
+      candLine: (sysOf(1).split('\n').find((l) => l.indexOf('|' + window.__bookCh + '|') >= 0) || ''),
       selVisible: !document.getElementById('gapSel').hidden,
     };
   });
   ok(rendered.calls === 2, '方案 B 一次发送 = 两次模型调用（S1 意图 + S3 精排）', 'calls=' + rendered.calls);
   ok(/只输出一个 JSON 对象/.test(rendered.s1) && /可用频道/.test(rendered.s1), 'S1 提示词带频道清单与「只输出 JSON」约束');
-  ok(/硬约束/.test(rendered.s3) && rendered.s3.includes('|' + setup.bookCh + '|'), 'S3 提示词含候选行（序号|频道|起止|片名）与硬约束');
+  ok(/硬约束/.test(rendered.s3) && rendered.s3.includes('|' + setup.bookCh + '|'), 'S3 提示词含候选行（序号|频道|起止|片名|url）与硬约束');
+  ok(/^\d+\|.+\|\d{2}:\d{2}-\d{2}:\d{2}\|.+\|.+$/.test(rendered.candLine),
+    'S3 候选行最后一列带频道当前线路 url（录制地址据此取）', rendered.candLine.slice(0, 90));
   ok(rendered.play === 1, '<<PLAY>> 渲染出「切到 X」按钮', 'play=' + rendered.play);
   ok(rendered.book === 1, '校验通过的 <<BOOK>> 渲染出预约按钮', 'book=' + rendered.book);
   ok(rendered.rec === 1, '<<REC>> 渲染出录制按钮', 'rec=' + rendered.rec);

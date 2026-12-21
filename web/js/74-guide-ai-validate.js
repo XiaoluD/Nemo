@@ -5,7 +5,8 @@
  *   kind: 'book' | 'rec' | 'play'
  *   ctx : { rows, channels, now, existing }
  *     rows     RecallRow[]（73 的 epgRows 同构，含 list）
- *     channels [{name, cat}]（聚合频道清单；缺省时由 rows 推导）
+ *     channels [{name, cat, url}]（聚合频道清单；url = 该频道当前线路录制地址，rec 以此为准；
+ *              缺省时由 rows 推导，但推导出的条目没有 url → rec 会判 NO_URL）
  *     existing 当前预约清单（loadBook()）
  * 校验 6 条（04 契约）：
  *   1 频道存在（normName 命中）        否则 NO_CHANNEL
@@ -14,6 +15,8 @@
  *   4 durMin 取 EPG 真实时长（缺失取模型值夹 [5,360]）—— 静默归一
  *   5 days 白名单归一（非法 → once）    —— 静默归一
  *   6 去重（同频道 + 开播毫秒 + 动作）  否则 DUPLICATE
+ * 录制另加一条：录制地址只取频道当前线路（ctx.channels[].url），不采信模型回传的 url；
+ * 频道没有可用地址 → NO_URL（提示改预约，不写库）。
  * 错误码与文案表见 04 契约 §错误码文案表。只有「时长」与「days」静默归一；
  * 频道 / 时间 / 已开播 / 重复一律丢弃并说明原因（不写库）。 */
 
@@ -94,8 +97,10 @@ function gaiValidateCmd(raw, kind, ctx) {
   }
 
   if (kind === 'rec') {
-    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
-    if (!url) return gaiFail('BAD_FIELD', '这条指令格式不完整，没有创建');
+    // 录制地址只认频道当前线路（ctx.channels[].url），不采信模型回传的 url：
+    // 候选行的 url 只是给模型看「能不能录」，地址本身由程序按频道取，模型编的地址进不了任务。
+    const url = typeof real.url === 'string' ? real.url.trim() : '';
+    if (!url) return gaiFail('NO_URL', '「' + real.name + '」当前线路不支持录制，没有创建；可以改成预约到点切台');
     const startAt = Number(raw.startAt);
     if (!Number.isFinite(startAt) || startAt <= 0) return gaiFail('BAD_FIELD', '这条指令格式不完整，没有创建');
     let durMin = Number(raw.durMin);
