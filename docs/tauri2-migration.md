@@ -317,7 +317,7 @@ bash scripts/package-macos.sh 2.0.0
 |---|---|---|
 | `Contents/Frameworks/libmpv.2.dylib` | 无（回落 `~/.nemo/mpv` 前缀） | 有，+ 49 个依赖，全部 `@executable_path/../Frameworks/…` |
 | `Contents/Resources/web/` | 无（回落编译期仓库路径） | 有（静态服务 `static_server.rs` 按目录起 HTTP，必须带） |
-| `Contents/Resources/LICENSE-GPL-2.0.txt` / `THIRD-PARTY.txt` | 无 | 有（libmpv 是 GPL 构建） |
+| `Contents/Resources/LICENSE-NONCOMMERCIAL.md` + `THIRD-PARTY.txt` + `licenses/GPL-2.0.txt` | 无 | 有（自有代码 NNCL-1.0 原文；libmpv 等第三方组件依各自许可，随附 GPL-2.0 原文） |
 | 签名 | 仅链接期 adhoc（`codesign --verify --deep --strict` 不过） | 逐库 + 整个 .app 签过，verify 通过 |
 
 `ffi::candidates()` 会自己找：`Contents/Frameworks/libmpv.dylib` → `libmpv.2.dylib`；

@@ -109,6 +109,7 @@ bash scripts/package-macos.sh <version>        # macOS 发版
 - ✅ **允许**：个人学习、自用、家庭使用、教学科研、公益非营利使用；修改后非商业分享（须署名并沿用同一许可）
 - ❌ **禁止**：任何商业用途 —— 售卖、捆绑、预装、SaaS 托管、广告变现、企业内部生产经营使用等
 - 💼 **商业授权**：须事先取得作者书面授权，请到 [@XiaoluD](https://github.com/XiaoluD) 提交标题含「商业授权」的 Issue
+- 📦 **随包第三方组件**（libmpv、FFmpeg 等）依其各自许可分发，发版包内附 `THIRD-PARTY.txt` 与 `licenses/GPL-2.0.txt`（见 [`licenses/`](licenses/README.md)）
 
 ---
 

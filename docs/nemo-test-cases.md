@@ -61,10 +61,10 @@
 
 | 编号 | P | 前置与步骤 | 期望结果 | 自动化 |
 |---|---|---|---|---|
-| TC-ENV-01 | P0 | 查看仓库根 `src-tauri/tauri.conf.json`、`README.md` | `productName=小丑鱼`、`identifier=top.wusi321.nemo`、版本号 semver 且与 `git tag` 的 `v<ver>` 一致；LICENSE 为 GPL-2.0 | 自检 A1–A3 |
+| TC-ENV-01 | P0 | 查看仓库根 `src-tauri/tauri.conf.json`、`README.md` | `productName=小丑鱼`、`identifier=top.wusi321.nemo`、版本号 semver 且与 `git tag` 的 `v<ver>` 一致；仓库许可为 NNCL-1.0（`LICENSE-NONCOMMERCIAL.md`，非商业）| 自检 A1–A3 |
 | TC-ENV-02 | P0 | 下载 `nemo-full-arm64.zip`，算 SHA-256 并对照同名 `.sha256` | 哈希与 `.sha256` 文件一致；文件非空；v2.1.3 起 Release 不再附旧名兼容副本 | 自检 A4（口径）+ 人工（L3 下载） |
 | TC-ENV-03 | P0 | macOS 新机首次双击「小丑鱼.app」→ 按提示被拦 → 右键 → 打开 → 再点打开 | 系统提示「无法验证开发者」属 adhoc 签名预期；右键流程后成功启动；`xattr -dr com.apple.quarantine` 方案同样有效 | 人工（L3） |
-| TC-ENV-04 | P1 | 解压后 `Contents/` 检查 | 存在 `Resources/web/`、`Frameworks/libmpv*.dylib`（含依赖链）、`Resources/LICENSE-GPL-2.0.txt`；`codesign --verify --deep --strict` 通过 | 人工（L3，发版包） |
+| TC-ENV-04 | P1 | 解压后 `Contents/` 检查 | 存在 `Resources/web/`、`Frameworks/libmpv*.dylib`（含依赖链）、`Resources/LICENSE-NONCOMMERCIAL.md`、`Resources/THIRD-PARTY.txt`、`Resources/licenses/GPL-2.0.txt`；`THIRD-PARTY.txt` 写明自有代码按 NNCL-1.0、第三方组件依其各自许可；`codesign --verify --deep --strict` 通过 | 人工（L3，发版包） |
 | TC-ENV-05 | P1 | 结束进程后冷启动（⌘Q 再开），录屏 / 观察窗口 | 1–2.4s 内显示启动页（标记 + 2px 循环光条 + 一行小字）；首帧上屏后约 180ms 淡出并从 DOM 移除；超过 2.6s 必有兜底，不永久锁死 | 人工（L3） |
 | TC-ENV-06 | P2 | 应用已运行状态下 cmd+tab 切回 / 再点 Dock，不退出 | 启动页不重播；画面直接可用 | 人工（L3） |
 | TC-ENV-07 | P1 | 首次启动后检查 `~/Library/Application Support/top.wusi321.nemo/` 与 `playlists/` | 目录自动创建；含 `user-prefs.json`（或首次写入后生成）、`tick.log` 等；不出现要求用户手动建目录 | 人工（L3） |

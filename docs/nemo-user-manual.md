@@ -3,7 +3,7 @@
 > **适用版本**：v2.1.4（2026-12-18）
 > **覆盖范围**：macOS 桌面版（Tauri 2 外壳 + 内嵌 libmpv）、网页层全部功能；Windows x64 版由 `feat/windows` 分支构建（见 §2.3）
 > **口径**：以仓库当前代码与文档为准（`README.md` / `src-tauri/tauri.conf.json` / `web-next/src/components/drawers/SettingsDrawer.vue` / `src-tauri/src/hotkeys.rs` / `src-tauri/src/paths.rs`），核对日期 2026-12-20
-> **项目地址**：github.com/XiaoluD/Nemo · GPL-2.0
+> **项目地址**：github.com/XiaoluD/Nemo · [NNCL-1.0 非商业许可](../LICENSE-NONCOMMERCIAL.md)
 
 ---
 
@@ -451,7 +451,7 @@
 - 一起看依赖你自行部署的服务端点（Worker 或 ECS）；一起看网页地址与央视频中继地址同理，都是本机配置 / 部署注入项，仓库不含默认地址。
 - 节目单与台标来自公开 EPG / 图床，受其可用性影响。
 - 改名兼容：旧版 `/Applications/摸鱼台.app`、旧名安装包与旧数据目录不会被自动删除（保留回退路径）；旧仓库链接由 GitHub 重定向到 `XiaoluD/Nemo`。
-- 合规：清单为公开网络收集，仅供个人自用，不得商用或对外分发。项目以 GPL-2.0 开源。
+- 合规：清单为公开网络收集，仅供个人自用，不得商用或对外分发。项目以《小丑鱼 Nemo 非商业许可 1.0（NNCL-1.0）》发布（禁止商业使用；随包第三方组件如 libmpv / FFmpeg 依其各自许可，原文见包内 `THIRD-PARTY.txt` 与 `licenses/GPL-2.0.txt`）；v2.1.4 及更早版本按 GPL-2.0 发布的授权不受影响。
 
 ---
 

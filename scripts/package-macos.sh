@@ -23,7 +23,9 @@
 #      只有装过 mpv / 跑过 setup-mpv-local.py 的本机能播。
 #   B. **把 web/ 拷进 Contents/Resources/web**：静态服务（static_server.rs）是按文件系统目录起的，
 #      不是读二进制里内嵌的那份；不拷的话包在别的机器上打开是白屏（web_root 只剩编译期路径可找）。
-#   C. **Resources 里放 GPL 许可证**：libmpv + ffmpeg 是 GPL 构建，随包分发必须带原文与第三方声明。
+#   C. **Resources 里放许可与声明**：自有代码的 NNCL-1.0 原文 + 第三方声明 THIRD-PARTY.txt
+#      + 随包 GPL 组件（libmpv + ffmpeg 是 GPL 构建）的原文 licenses/GPL-2.0.txt。
+#      缺文件直接让打包失败（以前 cp ... || true 静默跳过，发出去的包没有许可原文）。
 #   D. **逐库签名 + 整个 .app 签名**：添加 Frameworks/Resources 之后旧签名已失效；
 #      `codesign --verify --deep --strict` 过不了，客户端第二道闸门（签名完整性）也会拒。
 set -euo pipefail
@@ -153,8 +155,12 @@ if [ "$WANT_JS" != "$GOT_JS" ]; then
   echo "前端 js 清单不一致：源 [$WANT_JS] vs 包内 [$GOT_JS]" >&2
   exit 4
 fi
-# GPL 合规（文件头 C）：与 Swift 内嵌版同一份许可原文 + 声明
-cp "$ROOT/LICENSE-GPL-2.0.txt" "$RES/LICENSE-GPL-2.0.txt" 2>/dev/null || true
+# 许可与第三方声明（文件头 C）：自有代码 NNCL-1.0 原文 + 第三方声明 + 随包 GPL 组件原文
+# 不再 `|| true`：缺任何一个文件都必须让打包失败（否则包发出去却没有许可原文）
+cp "$ROOT/LICENSE-NONCOMMERCIAL.md" "$RES/LICENSE-NONCOMMERCIAL.md"
+rm -rf "$RES/licenses"
+mkdir -p "$RES/licenses"
+cp "$ROOT/licenses/GPL-2.0.txt" "$RES/licenses/GPL-2.0.txt"
 cat > "$RES/THIRD-PARTY.txt" <<'NOTICE'
 本程序通过运行时动态加载（dlopen）使用以下第三方组件（位于 Contents/Frameworks）：
 
@@ -165,8 +171,9 @@ cat > "$RES/THIRD-PARTY.txt" <<'NOTICE'
   LuaJIT     https://luajit.org                  MIT
   其他依赖见 Contents/Frameworks 下各 .dylib 与项目仓库
 
-因此本程序整体按 GNU General Public License v2.0 或更新版本分发，
-许可证原文见同目录 LICENSE-GPL-2.0.txt，源码见项目仓库。
+小丑鱼 Nemo 自身代码（上述第三方组件以外的部分）按「小丑鱼 Nemo 非商业许可 1.0（NNCL-1.0）」分发，
+原文见同目录 LICENSE-NONCOMMERCIAL.md。
+第三方组件依其各自许可分发；GNU GPL v2 原文见同目录 licenses/GPL-2.0.txt，源码见项目仓库。
 NOTICE
 
 echo "== 4/6 签名"
@@ -239,6 +246,16 @@ print(f"   Info.plist：版本 {pl['CFBundleShortVersionString']} · {pl['CFBund
 PY
 [ -f "$FW/libmpv.2.dylib" ] || { echo "包内缺 libmpv.2.dylib" >&2; exit 1; }
 [ -f "$RES/web/index.html" ] || { echo "包内缺 Resources/web/index.html" >&2; exit 1; }
+# 许可与声明出厂自检（文件头 C）：三份都要在包里，且有实际内容
+for f in "$RES/LICENSE-NONCOMMERCIAL.md" "$RES/THIRD-PARTY.txt" "$RES/licenses/GPL-2.0.txt"; do
+  [ -s "$f" ] || { echo "包内缺许可/声明文件或为空：$f" >&2; exit 1; }
+done
+if ! grep -q "NNCL-1.0" "$RES/LICENSE-NONCOMMERCIAL.md"; then
+  echo "包内 LICENSE-NONCOMMERCIAL.md 不是 NNCL-1.0 原文" >&2; exit 1
+fi
+if ! grep -q "GNU GENERAL PUBLIC LICENSE" "$RES/licenses/GPL-2.0.txt"; then
+  echo "包内 licenses/GPL-2.0.txt 不是 GPL 原文" >&2; exit 1
+fi
 echo "   主程序 $(du -h "$BIN" | cut -f1) · Frameworks $(du -sh "$FW" | cut -f1) · Resources $(du -sh "$RES" | cut -f1) · 整包 $(du -sh "$APP" | cut -f1)"
 
 echo "== 6/6 打包（主资产 $ASSET.zip，与自更新契约绑定）"
