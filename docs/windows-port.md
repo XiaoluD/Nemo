@@ -1131,3 +1131,46 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 重发 2.1.4：`workflow_dispatch` `windows.yml` `publish_tag=v2.1.4`（run `50622371884` success，约 9.8 分钟）→ GitHub Release `v2.1.4` 的 x64 资产与 OSS `releases/v2.1.4/*` 覆盖、`latest-win.json` 回 `v2.1.4`（zip 59,172,844 B sha `e8830ccd…`；setup **48,012,066 B sha `c0675088…`**；`pub_date 2026-12-20T12:08:34Z`）。
 - 本机：用 OSS 新包静默 `/S` 从 2.1.99 降回 2.1.4（rc 0 / 6.6 s）→ HKCU `DisplayVersion=2.1.4 / Mode=user`、`nemo.exe` 12,461,056 B sha `57154a66…`；启动后 `boot[now] v=2.1.4`、`[upd] 检查完成 已是最新 current=2.1.4`（`U09_back_on_214_c_data.png`）；`user-prefs.json` 的 `autoInstall=true / skippedVersion=""` 已恢复、`%LOCALAPPDATA%\Nemo\update` 清空；桌面 `小丑鱼_2.1.4_x64-setup.exe` 换成新发布的 `c0675088…`。
 - **遗留**：OSS `releases/v2.1.99/` 下 4 个对象（zip 59,172,539 B + setup 48,012,081 B + 2 个 .sha256，约 102 MiB）同样因 RAM 密钥无 `DeleteObject` 删不掉，成为无清单引用的孤儿；需在阿里云控制台删该前缀，或给 RAM 加 `DeleteObject` 后跑 `oss-admin`。`C:\Program Files\NemoTV` 的旧 all-users 2.1.4 安装仍在（需管理员卸载）。
+
+### 9.23 同步 main（Mac 端）2.1.4 之后的更新到 feat/windows 并重新发布 2.1.4（2026-12-23 22:45–23:15，`feat/windows`）
+
+**背景**：Mac 端在 2026-12-20～12-22 往 `main` 推了一批更新（`main@19314880..a7b29ef`，共 64 个文件，净效果：版本仍是 2.1.4）：端点全配置化 + 脱敏（`9702e5e0`）、docs 回填/脱敏（`db6f65cc`）、README 中英双语重写 + 许可改为 NNCL-1.0（`b9e018c2`/`db198909`，删顶层 `LICENSE-GPL-2.0.txt` → `LICENSE-NONCOMMERCIAL.md` + `licenses/GPL-2.0.txt` + `licenses/README.md`）、录制候选行补频道线路 url（`82f1a172`）；v2.1.5/v2.1.6 两次发版已撤回（`73cb4153`），oss-admin/探针提交为 no-op。本轮把这份 main 同步进 `feat/windows` 并重发 Windows 2.1.4。
+
+**同步方式**（`git ls-remote` 的 git 通道当时代理 502，全程走 GitHub REST + raw）：
+- `sync23.py fetch`：`GET /git/trees/<base|theirs>?recursive=1` → `raw.githubusercontent.com/XiaoLuD/Nemo/<commit>/<path>` 并发 6 线程下载 64 个改动文件并用 git blob sha1 校验（缓存 `sync23/base/`、`sync23/theirs/`）；`merge`：对本工作区逐文件 `git merge-file` 三方合并（base=`19314880`，theirs=`a7b29ef`）。
+- 合并方式按「一次性普通提交（单父）」走 `gh_push.py`（REST 建 tree/commit，`PATCH ref`）：本地提交 `0045630` → 远端 `c095c63`；`git diff --name-only` 把 `LICENSE-GPL-2.0.txt` 删+`licenses/GPL-2.0.txt` 增识别成重命名、漏掉删除 → 远端仍留旧文件，补一笔 REST 提交 `bf73b4f`（tree 里该 path `sha:null`），远端树 = 本地树 `913a5b51…`。`gh_push.py` 也补了二进制（`docs/shots/icon-1024.png` 用 blob sha 引用）与可执行位（`ls-tree` 取 mode）。
+
+**冲突/取舍**（冲突 5 个文件当初由 merge-file 留标记，本轮全部按 main 侧；另有 4 个代码文件手工取舍）：
+
+| 文件 | 取舍 | 理由 |
+|---|---|---|
+| `CHANGELOG.md` | 取 main（含回填的 `## v2.1.4` 段 + 恢复的 v2.1.3/v2.1.2 段，旧域名已脱敏） | 版本口径以 main 为准；feat/windows 的 v2.1.4 条目 main 已收录 |
+| `README.md` | 取 main（双语重写 + NNCL-1.0）；补回 `tools/smoke/run-all.sh` 一行（否则 `verify-nemo` E5 红） | Windows 构建说明以 `docs/windows-port.md` 为准 |
+| `docs/nemo-test-cases.md`、`docs/nemo-user-manual.md`、`docs/tauri2-parity-audit.html` | 取 main 侧（NNCL-1.0、Windows 由 `feat/windows` 构建、中继主机/口令脱敏） | 原文里「Windows 已停止支持」等已过期 |
+| `src-tauri/src/menu.rs` | 保留 feat/windows 的 Windows 菜单结构，仅把 macOS 分支 credits 文案改「非商业许可 NNCL-1.0」 | 两边各改一处，不冲突 |
+| `web/js/40-playback.js` | 取 main（注释里的真实 IP 换 `relay.example.com` 示意地址） | 与本地无行为差异 |
+| `src-tauri/src/relay/mod.rs`、`relay/ysp.rs` | 保留 feat/windows（已删远程中继，只走本机换票；改 main 只是删同一段 + 注释） | 语义一致，保留 Windows 侧状态机与测试 |
+| `web/vendor/b-drawers.js`、`b-manifest.json` | 复位后 `cd web-next && npm run build:all` 重建 | 输入 `SettingsDrawer.vue` 变了两边都要重编 |
+
+**Windows 侧对齐 NNCL-1.0**（`sync23_win_license.py`，5 个文件；feat/windows 独有的打包链不在 main 里）：`src-tauri/tauri.windows.conf.json` resources 改 `../LICENSE-NONCOMMERCIAL.md` + `../licenses/GPL-2.0.txt`；`scripts/setup-mpv-win.ps1` 拷 `licenses\GPL-2.0.txt`；`scripts/package-windows.ps1` 的注释/断言/zip 清单（`$need`、`$needFiles`、`$zipItems`、`$zneed` 两条许可断言、打印文案）同步；`src-tauri/src/win_icon.rs` 关于框 TaskDialog 文案「… · 非商业许可 NNCL-1.0」；`src-tauri/src/updater.rs` 注释。ps1 统一回 CRLF（`*.ps1 text eol=crlf`）。
+
+**脱敏与新增闸门**：main 新增 `tools/test/no-hardcoded-endpoints.test.js`（全仓扫「个人中继域名 / 个人服务器 IP / 旧演示口令片段」三条规则，正则写在测试文件里、本页不复述；跳过 `.git node_modules target dist vendor .workbuddy`）。feat/windows 侧历史文件命中后一并脱敏：`docs/windows-port.md` §9.15（3 处 → `<外部源主机>` / `<中继主机>` / `<口令>`）、`docs/ysp-upstream-policy.md`（4 处）、`src-tauri/src/relay/mod.rs`、`src-tauri/src/relay/ysp.rs`（注释 + 单测夹具字符串换 `<口令>`）、`web/js/04-playurl.js` 注释、`.changes/playback-ysp-local-only.md`；`tools/test/playurl-relay.test.js` 改 example.com 占位并按 main 的配置化行为重写网页端两例（未配置原样返回 / 配置 `NEMO_ENDPOINTS.yspRelay` → `<前缀>/ysp-<台>.m3u8`）。
+
+**闸门**：`bash tools/test/run.sh` → **178 pass / 0 fail**；`node docs/verify-nemo.mjs` → **PASS 28 / FAIL 0**。CI：`windows.yml` workflow_dispatch `publish_tag=v2.1.4`（run `51360124428`，`bf73b4f`，14:47:07Z→15:07:29Z 约 20 分钟，步骤 1–17 全绿：单测 / verify-nemo / setup-mpv / cargo check --all-targets / cargo test / package-windows / 产物断言 / Release / OSS 上传）。
+
+**新 2.1.4 产物**（`latest-win.json` `pub_date 2026-12-23T14:53:47Z`；GitHub Release `v2.1.4` x64 资产 14:53Z 更新）：
+
+| 资产 | 大小 (B) | sha256 |
+|---|---|---|
+| `nemo-full-x64-setup.exe` | 48,025,293 | `32ad3c428d43537f7962b5633f0f5a0c2b63e6025754b9ad6d01bb8b8249bc31` |
+| `nemo-full-x64.zip` | 59,182,351 | `c9276d849b3674a4025e809547b6f0353986c4f6e1d5ff6c394dbe93e25c5844` |
+
+（上一版 12-20：setup 48,012,066 `c0675088…`、zip 59,172,844 `e8830ccd…`，已被覆盖。）
+
+**本机更新与验收**（OSS 新包下载 2.2 s，sha/大小一致；`/S` 静默覆盖 rc 0 / 9.8 s）：
+- `%LOCALAPPDATA%\小丑鱼\nemo.exe` 12,461,056 B sha `0e9c44caf701477d852d9bb164a0e2580fbc0155d8c42e0c12791ec253a4eacd`（构建时间 22:51:58）；HKCU `DisplayVersion=2.1.4`；安装目录根出现 `LICENSE-NONCOMMERCIAL.md` + `licenses\GPL-2.0.txt`。
+- 启动：`boot[now] … v=2.1.4`、`[upd] 检查完成 已是最新 current=2.1.4`；`V10_after_sync_main.png`。
+- 播放：启动自动续播的 CCTV2（央视频本地中继）本次两路 CDN 均 HTTP 403 → 中继 502「央视频线路暂时打不开」，属上游风控（央视频线路本就不用于真机验证）；切「卫视 · 31」→ 浙江卫视4K：`loadfile http://ali-xwl.cztv.com/live/channel4k2160p.m3u8` → `首帧 3840x2160（wid 自渲染）loadfile 后 6522ms · hwdec=d3d11va`，画面正常（`V11_group_click.png` 分组浮层、`V12_group_weishi.png` 卫视列表、`V13_zhejiang4k.png`、`V18_back_playback.png`）。
+- 设置界面：`Ctrl+,` 进设置 → 智能 → 展开「高级设置 · 一起看与中继地址」，main 新增的「一起看服务地址 / 一起看网页地址（`watch.example.com` 占位提示）/ 央视频中继地址（`relay.example.com/akira/relay` 占位提示）」三个输入框与说明文案在 Windows 正常渲染（`V14_settings.png`、`V15_settings_ai.png`、`V16_settings_adv.png`、`V17_settings_adv2.png`）。
+- 桌面/测试副本刷新：`桌面\小丑鱼_2.1.4_x64-setup.exe`、`OneDrive\桌面\小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `32ad3c42…` 48,025,293 B。
+- **小遗留**：覆盖安装不会清掉上一版留在安装根目录的旧 `LICENSE-GPL-2.0.txt`（NSIS 只写新文件、不删旧清单外文件；应用内 zip 更新同）；本机已手删。若要彻底消除，可在 `src-tauri/nsis/installer.nsi` 的安装段加一行删除旧文件（下次动安装器时补）。`C://Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员卸载）。
