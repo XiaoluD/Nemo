@@ -71,7 +71,8 @@ const HIS_CAT = '最近观看';
  * 原来只存 localStorage：WKWebView 的 data store 不在 App 包内，重装 / 换
  * bundle id / 清缓存都会丢，用户反馈「更新应用就没了」。
  * 现在改为**磁盘文件为权威副本**：
- *   ~/Library/Application Support/IPTVWeb/playlists/user-prefs.json
+ *   ~/Library/Application Support/top.wusi321.nemo/playlists/user-prefs.json
+ *   （Swift 壳时期在 …/IPTVWeb/playlists/，首次启动由 paths.rs 的 adopt_legacy_playlists 只拷不删接管）
  * 这个目录是 App 明确声明的「用户数据」区（contentRoot 走包内前端，只有
  * playlists/ 作为 overlay 可写），版本更新替换的是包内前端，不会碰它。
  * localStorage 降级为缓存：读盘失败（网页版没有原生桥）时仍可正常工作。

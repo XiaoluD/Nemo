@@ -333,14 +333,14 @@
 
         <!-- ══ 智能（原「连接」） ═══════════════════════════════════════════ -->
         <!-- SET-V2：AI 节目管家直出（#setAiSection 仍由 70-epg-ai.js 按可用性显示）；
-             一起看地址收高级；「清除」是停用类操作，独立红色危险区（#epClear 从表单脚移到那里，
+             一起看 / 中继地址收进高级折叠；「清除」是停用类操作，独立红色危险区（#epClear 从表单脚移到那里，
              绑定仍按 id，bindEndpointSection 不受影响）。 -->
         <div class="spane" data-spane="smart" hidden>
           <div class="pane-head">
             <div class="pane-title">智能</div>
-            <div class="pane-desc">需要联网的两个功能：AI 节目管家（OpenAI 兼容接口）与一起看（房间服务地址）。密钥与地址只存在本机。</div>
+            <div class="pane-desc">需要联网的功能：AI 节目管家（OpenAI 兼容接口）、一起看（房间服务与邀请网页地址）与央视频中继。密钥与地址只存在本机。</div>
             <div class="pane-chips" aria-label="这一页影响哪里">
-              <span class="scope-chip">影响：AI 节目管家</span><span class="scope-chip">一起看</span>
+              <span class="scope-chip">影响：AI 节目管家</span><span class="scope-chip">一起看</span><span class="scope-chip">央视频中继</span>
             </div>
           </div>
           <div class="settings-section" id="setAiSection" hidden>
@@ -377,13 +377,15 @@
             <summary>
               <span class="adv-car" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
               <span class="adv-t">高级设置</span>
-              <span class="adv-sub">一起看服务地址</span>
+              <span class="adv-sub">一起看与中继地址</span>
               <span class="adv-hint">通常不用动</span>
             </summary>
             <div class="settings-section" id="setEndpointSection">
-              <div class="section-label">一起看</div>
+              <div class="section-label">服务端点</div>
               <!-- 2026-12-08：这些地址因机而异，不能写进源码（也进不了 git）。
-                   设置面板是唯一入口 —— 改完立即生效，不需要重启 App。 -->
+                   设置面板是唯一入口 —— 改完立即生效，不需要重启 App。
+                   2026-12-20：源码里最后两处个人地址（一起看网页地址 / 央视频中继）
+                   也改成配置项，和一起看服务地址共用这一个表单与保存按钮。 -->
               <div class="row">
                 <div class="row-label">一起看服务地址
                   <em>token 签发 / 房间服务地址；可填自建 watch-svc（http://host:7882）或 LiveKit Cloud 的 Worker（https://…workers.dev）。留空＝该功能停用</em>
@@ -392,6 +394,24 @@
               <div class="src-form" id="epForm">
                 <input id="epWatchApi" aria-label="一起看服务地址" class="src-input" type="url"
                        autocomplete="off" spellcheck="false" placeholder="http://… 或 https://…">
+              </div>
+              <div class="row">
+                <div class="row-label">一起看网页地址
+                  <em>邀请链接的网页基址（如 https://watch.example.com，拼成 /?watch=房间码）。留空＝ https 页面用同源地址，其余情况邀请只发房间码</em>
+                </div>
+              </div>
+              <div class="src-form">
+                <input id="epWatchWeb" aria-label="一起看网页地址" class="src-input" type="url"
+                       autocomplete="off" spellcheck="false" placeholder="https://…">
+              </div>
+              <div class="row">
+                <div class="row-label">央视频中继地址
+                  <em>网页版播央视频时的中继前缀（如 https://relay.example.com/akira/relay，映射为 …/ysp-频道.m3u8）。留空＝不改写央视频地址</em>
+                </div>
+              </div>
+              <div class="src-form">
+                <input id="epYspRelay" aria-label="央视频中继地址" class="src-input" type="url"
+                       autocomplete="off" spellcheck="false" placeholder="https://…/akira/relay">
                 <div class="src-form-foot">
                   <span class="src-msg" id="epMsg" role="status" aria-live="polite"></span>
                   <button class="btn ok" id="epSave">保存</button>

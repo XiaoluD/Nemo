@@ -296,11 +296,9 @@ if [ "$C" = 200 ]; then
   [ "$CT" = application/vnd.apple.mpegurl ] && ok "清单 MIME 正确" || bad "清单 MIME 不对：$CT"
 
   SEG=$(body "http://127.0.0.1:$PORT$M3U8" | grep -o "/seg/cctv1/[0-9]*\.ts" | head -1)
-  # 清单有两种合法形态，别把第二种判成失败（2026-12-13）：
-  #   a) 本地产权路径：分片地址被改写成 /seg/<频道>/<sid>.ts —— 这时才是「改写生效」
-  #   b) 远程回退路径：本地取票被上游 403 时反向代理 iptv.wusi321.top 的清单，
-  #      里面的分片地址是远程中继自己的绝对地址，本来就没有 /seg/ 前缀。
-  #      Swift 版一直允许这个形态，移植时漏了这条链路才导致「切台慢」。
+  # 清单只应有一种形态（2026-12-20 远程中继回退已移除）：分片地址被改写成
+  # /seg/<频道>/<sid>.ts（本地产权路径）。拿不到这种分片行就说明「改写没生效」或
+  # 本地刷新失败返回了 200 的异常体，判失败（本地拿不到清单时中继应回 502，不是 200 清单）。
   if [ -n "$SEG" ]; then
     SZ=$(curl -s -o /tmp/kt-seg.ts -w '%{size_download}' --max-time 25 "http://127.0.0.1:$PORT$SEG")
     ST=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 "http://127.0.0.1:$PORT$(body "http://127.0.0.1:$PORT$M3U8" | grep -o '/seg/cctv1/[0-9]*\.ts' | head -1)")
@@ -310,18 +308,7 @@ if [ "$C" = 200 ]; then
       bad "分片 $SEG → HTTP $ST，${SZ:-0}B"
     fi
   else
-    RMSEG=$(body "http://127.0.0.1:$PORT$M3U8" | grep -oE 'https?://[^"[:space:]]+\.ts' | head -1)
-    if [ -n "$RMSEG" ]; then
-      SZ=$(curl -s -o /tmp/kt-seg.ts -w '%{size_download}' --max-time 25 "$RMSEG")
-      ST=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 "$RMSEG")
-      if [ "$ST" = 200 ] && [ "${SZ:-0}" -gt 100000 ]; then
-        ok "远程回退路径（本地 403 窗口）：清单来自 ECS 中继，分片 $((SZ/1024/1024)) MB"
-      else
-        bad "远程回退清单里的分片取不到：HTTP $ST，${SZ:-0}B"
-      fi
-    else
-      bad "清单里既没有 /seg/ 改写地址，也没有远程绝对分片地址（清单形态不认识）"
-    fi
+    bad "清单里没有 /seg/ 改写地址（清单形态不认识，或拿到了 200 的非清单响应）"
   fi
 else
   bad "清单 HTTP ${C}（票池/CDN 全灭？看 tick.log）"

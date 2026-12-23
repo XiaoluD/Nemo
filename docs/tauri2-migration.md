@@ -5,7 +5,7 @@
 >
 > 状态：四块硬骨头（央视频中继 `/ysp`、画中画、一起看会议窗、GPU 渲染路径）
 > **均已落地**（2026-12-14 会议窗补完，此前中继/画中画/渲染路径已到位）。
-> 逐项状态见文末矩阵（**2026-12-16 校订**到 v2.0.0 现状）。原待办的 Windows 端 Tauri 壳 mpv 视图已于 2026-12-16 **取消**（决定不再支持 Windows，Windows 专属代码与 CI 一并删除，见 §8）。
+> 逐项状态见文末矩阵（**2026-12-16 校订**到 v2.0.0 现状）。原待办的 Windows 端 Tauri 壳 mpv 视图已于 2026-12-16 **取消**（决定不再支持 Windows，Windows 专属代码与 CI 一并删除，见 §8）。**2026-12-20 补记**：Windows x64 版的 Tauri 2 壳随后在 `feat/windows` 分支恢复开发（v2.1.4 起 Release 随附 `nemo-full-x64-setup.exe` / `nemo-full-x64.zip`），`main` 分支仍只维护 macOS。
 
 ---
 
@@ -317,7 +317,7 @@ bash scripts/package-macos.sh 2.0.0
 |---|---|---|
 | `Contents/Frameworks/libmpv.2.dylib` | 无（回落 `~/.nemo/mpv` 前缀） | 有，+ 49 个依赖，全部 `@executable_path/../Frameworks/…` |
 | `Contents/Resources/web/` | 无（回落编译期仓库路径） | 有（静态服务 `static_server.rs` 按目录起 HTTP，必须带） |
-| `Contents/Resources/LICENSE-GPL-2.0.txt` / `THIRD-PARTY.txt` | 无 | 有（libmpv 是 GPL 构建） |
+| `Contents/Resources/LICENSE-NONCOMMERCIAL.md` + `THIRD-PARTY.txt` + `licenses/GPL-2.0.txt` | 无 | 有（自有代码 NNCL-1.0 原文；libmpv 等第三方组件依各自许可，随附 GPL-2.0 原文） |
 | 签名 | 仅链接期 adhoc（`codesign --verify --deep --strict` 不过） | 逐库 + 整个 .app 签过，verify 通过 |
 
 `ffi::candidates()` 会自己找：`Contents/Frameworks/libmpv.dylib` → `libmpv.2.dylib`；

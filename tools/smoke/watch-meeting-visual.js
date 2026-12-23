@@ -29,7 +29,8 @@ const FAKE_CAM = () => {
   };
 };
 const BASE = process.argv[2] || 'http://127.0.0.1:39108';
-const SVC = 'http://101.132.78.110:7882';
+// 自建 watch-svc 地址不进仓库：用 NEMO_WATCH_API 覆盖（默认本机 7882）
+const SVC = process.env.NEMO_WATCH_API || 'http://127.0.0.1:7882';
 const fs = require('fs');
 // 截图目录可覆盖：默认落在系统临时目录，别写死某次任务的路径
 const SHOTS = process.env.NEMO_SHOTS || require('path').join(require('os').tmpdir(), 'nemo-smoke/meet');

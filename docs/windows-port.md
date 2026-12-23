@@ -963,13 +963,13 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 
 ### 9.15 外部源里的央视频线路被本机中继截走 → 「播放失败」（2026-12-19 23:40，`feat/windows`，v2.1.4 重建）
 
-**现象**：用户添加外部源「WUSI321」（`http://101.132.78.110:10010/@WSX3edc4rfv/interface.m3u`，632 台）后点其中的 CCTV1综合，弹「播放失败：央视频线路暂时打不开。中继说：央视频中继暂不可用：本地路径 熔断冷却中」。用户口径「我现在用的外部源」。
+**现象**：用户添加外部源「WUSI321」（`http://<外部源主机>:10010/@<口令>/interface.m3u`，632 台）后点其中的 CCTV1综合，弹「播放失败：央视频线路暂时打不开。中继说：央视频中继暂不可用：本地路径 熔断冷却中」。用户口径「我现在用的外部源」。
 
-**日志链**（`%APPDATA%\top.wusi321.nemo\tick.log`）：23:32:14 加源（61 条地址是 `https://iptv.wusi321.top/@WSX3edc4rfv/relay/ysp-<台号>.m3u8`）→ 23:32:21 湖南卫视4K 直链正常起播 4K → 23:32:29 点 CCTV1 时本机中继清单/分片被 `live-dtocnc-cdn.ysp.cctv.cn` 403 → 23:32:30 闸门断开 240 秒（连续第 4 次失败）→ 23:33:35 点外部源 CCTV1，mpv 实际 loadfile `http://127.0.0.2:39107/ysp/cctv1.m3u8`（从未请求过 `iptv.wusi321.top/.../ysp-cctv1.m3u8`）→ 502 熔断 → 23:33:55 自愈放弃 → 播放失败提示。
+**日志链**（`%APPDATA%\top.wusi321.nemo\tick.log`）：23:32:14 加源（61 条地址是 `https://<中继主机>/@<口令>/relay/ysp-<台号>.m3u8`）→ 23:32:21 湖南卫视4K 直链正常起播 4K → 23:32:29 点 CCTV1 时本机中继清单/分片被 `live-dtocnc-cdn.ysp.cctv.cn` 403 → 23:32:30 闸门断开 240 秒（连续第 4 次失败）→ 23:33:35 点外部源 CCTV1，mpv 实际 loadfile `http://127.0.0.2:39107/ysp/cctv1.m3u8`（从未请求过 `<中继主机>/.../ysp-cctv1.m3u8`）→ 502 熔断 → 23:33:55 自愈放弃 → 播放失败提示。
 
 **根因**：`web/js/04-playurl.js` 的 `resolvePlayUrl()` 第二个分支对「路径以 `ysp-<台号>.m3u8` 结尾」的地址**不挑主机**一律改写成 `location.origin + '/ysp/<台号>.m3u8'`（注释写「历史自定义源里可能有旧写法」）。外部源自带的远程 relay 地址恰好是这个形状 → 被截到本机中继；本机中继被央视频 403 熔断期间，外部源的央视台全部失败。
 
-**修复（选 A：第三方主机的 ysp 形状地址原样放行）**：`resolvePlayUrl` 的 `ysp-<id>.m3u8$` 分支加同源判断 `new URL(url, location.href).origin === location.origin`，非同源直接返回原地址；内置源的相对 `/ysp/<台>.m3u8`（第一分支）与同源绝对地址仍走本机中继；网页端（无 `__yspRelay`）分支不变。新增单测 `tools/test/playurl-relay.test.js`（4 例：内置相对、外部远程 relay 原样、同源绝对/会员台/未收录台、网页端映射），`tools/test/run.sh` 173 pass / 0 fail，`verify-nemo` PASS 28/FAIL 0。同源判断用 `URL`（harness 沙箱已注入）。文档与 `.changes/playback-ysp-external-direct.md`（since v2.1.4，playback/fix）同步。影响面：旧自定义源里 `iptv.wusi321.top/akira/relay/ysp-*.m3u8` 从本机中继改为远程 akira 直连（与网页端一致）。
+**修复（选 A：第三方主机的 ysp 形状地址原样放行）**：`resolvePlayUrl` 的 `ysp-<id>.m3u8$` 分支加同源判断 `new URL(url, location.href).origin === location.origin`，非同源直接返回原地址；内置源的相对 `/ysp/<台>.m3u8`（第一分支）与同源绝对地址仍走本机中继；网页端（无 `__yspRelay`）分支不变。新增单测 `tools/test/playurl-relay.test.js`（4 例：内置相对、外部远程 relay 原样、同源绝对/会员台/未收录台、网页端映射），`tools/test/run.sh` 173 pass / 0 fail，`verify-nemo` PASS 28/FAIL 0。同源判断用 `URL`（harness 沙箱已注入）。文档与 `.changes/playback-ysp-external-direct.md`（since v2.1.4，playback/fix）同步。影响面：旧自定义源里远程中继形态 `<中继主机>/akira/relay/ysp-*.m3u8` 从本机中继改为远程 akira 直连（与网页端一致）。
 ### 9.16 安装向导：右上角 × 关不掉 + 选到 `C:\Program Files\NemoTV` 后「开始安装」死按钮（2026-12-20 00:15，`feat/windows`，v2.1.4 重建）
 
 **现象**（用户截图 + 文字）：C2「安装到哪个文件夹？」路径框 `C:\Program Files\NemoTV`，红字「这个文件夹当前无法写入（当前用户没有权限）。请点『更改…』…不要选 C:\Program Files。」，「开始安装」灰色点不动；右上角 × 点了关不掉安装进程。

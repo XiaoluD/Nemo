@@ -86,7 +86,7 @@ nemo 进程（Rust / Tauri 2，代码在 src-tauri/）
 - **产物**：`dist/nemo-full-arm64.zip` + 同名 `.sha256`；同一 Release 另放逐字节相同的 `nemo-full-arm64.zip` + `.sha256` 兼容旧客户端（改名后资产名固定 ASCII，updater 按 variant 拼 `nemo-{full|lite}-arm64.zip`）
 - **打包必做四件事**（漏一件就是白屏或起不来）：libmpv 与依赖链收进 `Contents/Frameworks`（dlopen 运行时加载）；`web/` 拷进 `Contents/Resources/web`（静态服务按文件系统起）；Resources 放 GPL 许可；逐库 + 整包 `codesign` 并 `codesign --verify --deep --strict` 自检
 - **本地调试 / 真机冒烟**：`bash tools/smoke/tauri-shell.sh`（构建 debug 二进制 `src-tauri/target/debug/nemo` 并包成 `/tmp/NemoDev.app` 上屏；可加 `--hotkey-test` / `--fs-probe` / `--rec-probe` / `--play-probe` / `--keep` / `--no-build`）
-- **Windows**：**不再支持**（2026-12-16 决定）。原 C# WebView2 壳（`windows-app/`，431 行）与 `windows-build.yml` 已删除；Rust/脚本/CI 里的 Windows 专属代码同日清除：`recording.rs` 的 `explorer` 与 `updater.rs` 的 `certutil` 分支、`main.rs` 的 `windows_subsystem`、`tauri.yml` 的 `windows-latest` runner、`icon.ico` / `Square*Logo.png` / `StoreLogo.png`、`pw-launch.js` 的 win32 Chrome 路径。CI 与发版只面向 macOS；最后 Windows 版本 v1.9.7
+- **Windows**：**`main` 分支不再构建 Windows**（2026-12-16 决定）。原 C# WebView2 壳（`windows-app/`，431 行）与 `windows-build.yml` 已从 `main` 删除；Rust/脚本/CI 里的 Windows 专属代码同日清除：`recording.rs` 的 `explorer` 与 `updater.rs` 的 `certutil` 分支、`main.rs` 的 `windows_subsystem`、`tauri.yml` 的 `windows-latest` runner、`icon.ico` / `Square*Logo.png` / `StoreLogo.png`、`pw-launch.js` 的 win32 Chrome 路径。CI 与发版（`scripts/package-macos.sh`）只面向 macOS。**但 Windows x64 版仍在 `feat/windows` 分支维护**（Tauri 2 Rust 外壳移植 + 安装向导），自 v2.1.4 起 Release 随附 `nemo-full-x64-setup.exe` / `nemo-full-x64.zip` 及 `.sha256`，Windows 应用内更新只走阿里云 OSS 的 `latest-win.json`；v2.1.4 之前的最后一个 Windows 版本是 v1.9.7（旧 C# 壳）
 - **条件启用的签名/公证**：`SIGN_IDENTITY` 未设时仍 adhoc（`codesign --force --sign -`）；设了则逐库 `--options runtime --timestamp` 重签 → 用 `src-tauri/entitlements.plist`（五条 key：allow-jit / allow-unsigned-executable-memory / disable-library-validation / device.audio-input / device.camera）签 app → `notarytool submit --wait` → `stapler staple` → `spctl -a -vvv --type execute`。CI secrets：`MAC_CERT_P12_BASE64`、`MAC_CERT_PASSWORD`、`MAC_SIGN_IDENTITY`、`NOTARY_APPLE_ID`、`NOTARY_TEAM_ID`、`NOTARY_PASSWORD`；缺任意一个静默回落到 adhoc
 
 ### 自更新链路（`src-tauri/src/updater.rs`）
@@ -115,7 +115,7 @@ nemo 进程（Rust / Tauri 2，代码在 src-tauri/）
 | 状态写 | `web/js/00-core.js` 的 `stateW` | `state.x = v` 只允许状态所有者写；跨层一律走 `stateW.x(v)` |
 | EPG 选择器 | `web/js/55-epg-picker.js` | 「选频道 + 列今日节目供点选」，录制抽屉与预约抽屉共用；不属于任何一方，两边往下拿 |
 | 录制 | `web/js/60-rec.js` | 录制任务引擎 + EPG 定时规则 + 完成提醒 + 录制抽屉 |
-| 预约 | `web/js/62-book.js` | 预约时间线引擎 + 甘特图 + 预约抽屉；与录制唯一共享的是 55 |
+| 预约 | `web/js/62-book.js` | 预约规则/调度引擎 + 预约清单；与录制唯一共享的是 55（甘特图已移除：模板无 `#bookGantt` 节点，`renderBookGantt()` 空转，2026-12-20 核对） |
 
 **底层不是一个文件，而是一组**（2026-12-08 二次拆分）。原先 `00-core.js` 667 行、
 58 个顶层声明、被 18 个文件依赖，装了三类东西：全局 `state`/`stateW`、纯函数
@@ -278,7 +278,7 @@ catch 补上 jslog（原先只 toast 给用户看，排查时没有任何线索�
 
 | 生效顺序 | 来源 | 说明 |
 |---|---|---|
-| 1（最高） | `localStorage['nemo-endpoints']` | **设置 › 服务端点** 里填的；用户显式操作 |
+| 1（最高） | `localStorage['nemo-endpoints']` | **设置 › 智能 › 高级设置**（`#advWatch` 折叠区）里填的；用户显式操作。键：`watchApi`（一起看服务地址）/ `watchWeb`（一起看网页地址）/ `yspRelay`（央视频中继地址） |
 | 2 | `window.NEMO_ENDPOINTS` | 部署默认值，由 `web/config.js`（不入库）或宿主注入 |
 | 3（最低） | 空 | 语义 = **功能禁用并提示**，绝不回落到写死的地址 |
 
@@ -301,7 +301,24 @@ catch 补上 jslog（原先只 toast 给用户看，排查时没有任何线索�
 加载那刻就把值钉死了，用户在面板改完地址 `WATCH` 还握着旧值，保存等于没保存。
 
 `WATCH.api` 为空时点「一起看」只弹提示、不开抽屉——空抽屉按下去必然失败，
-比直接说明「缺哪个端点」糟。`tools/smoke/buttons.js` 共五条断言覆盖两种情形 + 配置全链路。
+比直接说明「缺哪个端点」糟。`tools/smoke/buttons.js` 的 10 条断言覆盖两种情形（未配 / 已配）、
+「填 → 保存 → 立即能用 → 清除 → 重新不可用」全链路，以及 2026-12-20 新增的多键表单
+（三个输入共用一个保存按钮，只写有改动的键；少 `http(s)://` 的输入被拦下且不半保存）。
+
+**2026-12-20 扩成三个键（源码最后两处个人地址也移出）**：此前 `04-playurl.js` 网页分支写死个人中继
+（`/ysp/<台>.m3u8` → `<个人域名>/akira/relay/ysp-<台>.m3u8`），`82/83/84-watch-*.js` 与 `meeting.html`
+写死邀请网页域名、信令 `wss://<个人域名>/lk` 与服务地址。现在：
+
+- `watchApi`：一起看服务地址（必填，缺省＝一起看停用），同 2026-12-08；
+- `watchWeb`：邀请链接的网页基址。`watchWebBase()`（`80-watch.js`）= 配置值 → 当前页面是 https 时取
+  `location.origin` → 否则空串（邀请只复制房间码）；`watchInviteUrl(code, key)` 拼 `<基址>/?watch=…`；
+  `meeting.html` 从查询串 `api` / `web` 接收另两键的值（由 `watchDelegateToMeeting()` 拼进去）；
+- `yspRelay`：央视频中继前缀，`resolvePlayUrl` 网页分支只在配置了它时才把 `/ysp/<台>.m3u8`
+  （相对或 127.0.0.1 / localhost 绝对形态）映射为 `<前缀>/ysp-<台>.m3u8`，没配原样返回；
+
+网页版信令改写一律同源派生：`wss://<location.host>/lk`（不再写死外部域名）。
+原生侧 `src-tauri/src/relay/ysp.rs` 的「远程中继回退」同日整条删除（只走本地换票，拿不到清单回 502
+由播放端重试，见该文件头注释）；`tools/smoke/web-relay-map.js` 专门验网页分支的「不配不改写 / 配了才映射」。
 
 > ⚠️ **坑（2026-12-08 当次踩到）**：`00-config.js` 里不许出现任何具体端点的**裸标识符**
 > （哪怕是对象键 `{ watchApi: … }` 或 `get watchApi()`）。耦合扫描按标识符判引用，

@@ -352,6 +352,18 @@ function aiEpgRows() {
   return rows;
 }
 
+/* S3 候选行：序号|频道|起止|片名|url（url = 频道当前线路，空 = 不支持录制）。
+ * 最后一列 url 是给模型判断「能不能录」的；落库地址由 74 校验时按频道清单重新取，
+ * 不采信模型回传的 url。曾只有前四段：模型要么不填 url 被判「格式不完整」，要么自己编。 */
+function aiCandLines(cands, meta) {
+  const urlOf = new Map();
+  for (const m of meta || []) {
+    if (m && m.name) urlOf.set(normName(m.name), typeof m.url === 'string' ? m.url : '');
+  }
+  return (cands || []).map((c) => (c.i + 1) + '|' + c.chName + '|' + hm(c.start) + '-' + hm(c.stop) + '|' +
+    c.title + '|' + (urlOf.get(normName(c.chName)) || '')).join('\n');
+}
+
 /* 方案 B 管线：S1 解析意图 → S2 本机全量 EPG 召回（≤12）→ S3 候选内精排 + 校验。
    返回 null = S1 不可用/解析失败 → 调用方回落方案 A；
    返回 { direct } = 候选为 0，直接把说明当回复（不调 S3，不写库）；
@@ -359,7 +371,8 @@ function aiEpgRows() {
 async function aiPlanB(cfg, text, history, now) {
   if (typeof gaiIntentPrompt !== 'function' || typeof gaiParseIntent !== 'function' ||
       typeof gaiRecall !== 'function' || typeof gaiS3Prompt !== 'function') return null;
-  const meta = state.aggregated.map((a) => ({ name: a.name, cat: a.cat || '其他', key: normName(a.name) }));
+  const meta = state.aggregated.map((a) =>
+    ({ name: a.name, cat: a.cat || '其他', key: normName(a.name), url: chanPlayUrl(a) }));
   let s1raw = '';
   try {
     s1raw = await aiCallChat(cfg, gaiIntentPrompt(meta, text, now), [], 20000);
@@ -369,7 +382,7 @@ async function aiPlanB(cfg, text, history, now) {
   const rows = aiEpgRows();
   const cands = gaiRecall(intent, rows, now, { limit: 12 }) || [];
   if (!cands.length) return { direct: '没有找到符合条件的节目，换个说法或放宽时间试试' };
-  const lines = cands.map((c) => (c.i + 1) + '|' + c.chName + '|' + hm(c.start) + '-' + hm(c.stop) + '|' + c.title).join('\n');
+  const lines = aiCandLines(cands, meta);
   const s3sys = AI_SYS_BASE + '\n\n' + gaiS3Prompt(intent, lines, now);
   const raw = await aiCallChat(cfg, s3sys, history);
   const p = aiParseBlocks(raw, { rows, now: Date.now(), existing: loadBook(), channels: meta, validate: true });

@@ -136,7 +136,7 @@ if ($dll.FullName -ne $target) {
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 
 if (-not (Test-Path (Join-Path $Dest 'LICENSE-GPL-2.0.txt'))) {
-  Copy-Item -Force (Join-Path $Root 'LICENSE-GPL-2.0.txt') (Join-Path $Dest 'LICENSE-GPL-2.0.txt')
+  Copy-Item -Force (Join-Path $Root 'licenses\GPL-2.0.txt') (Join-Path $Dest 'LICENSE-GPL-2.0.txt')
 }
 
 $info = Get-Item $target

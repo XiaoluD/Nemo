@@ -73,10 +73,12 @@ check('A2', '版本号与 git tag 对齐（v<version> 存在）', () => {
   must(tags.includes(`v${conf.version}`), `已打 tag 里没有 v${conf.version}`);
   return `v${conf.version} 已打 tag`;
 });
-check('A3', '许可证文件存在且为 GPL-2.0', () => {
-  const lic = read('LICENSE-GPL-2.0.txt');
-  must(/GNU GENERAL PUBLIC LICENSE/.test(lic) && /Version 2/.test(lic), 'LICENSE 不是 GPL-2.0');
-  return 'GPL-2.0';
+check('A3', '许可证文件存在且为 NNCL-1.0（非商业），随包第三方 GPL 原文在 licenses/', () => {
+  const lic = read('LICENSE-NONCOMMERCIAL.md');
+  must(/NNCL-1\.0/.test(lic) && /非商业许可/.test(lic), 'LICENSE-NONCOMMERCIAL.md 不是 NNCL-1.0');
+  const gpl = read('licenses/GPL-2.0.txt');
+  must(/GNU GENERAL PUBLIC LICENSE/.test(gpl) && /Version 2/.test(gpl), 'licenses/GPL-2.0.txt 不是 GPL-2.0 原文');
+  return 'NNCL-1.0（自有代码）+ GPL-2.0（随包第三方）';
 });
 check('A4', '发版工作流资产口径（nemo + 旧名兼容 + sha256 自检）', () => {
   const yml = read('.github/workflows/release.yml');
@@ -205,7 +207,7 @@ check('C6', '服务端点不硬编码（配置层 + 一起看/启动脚本无裸
     });
   }
   must(hits.length === 0, `出现非注释端点：${hits.slice(0, 3).join(', ')}`);
-  return '端点只从 设置›连接 / 部署注入 读取';
+  return '端点只从 设置›智能›高级设置 / 部署注入 读取';
 });
 check('C7', '内置源清单（sources.json 只含只读内置源且文件存在）', () => {
   const src = JSON.parse(read('web/sources.json'));

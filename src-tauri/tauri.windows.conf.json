@@ -6,7 +6,8 @@
     "resources": {
       "../third_party/mpv-win64/mpv-2.dll": "mpv-2.dll",
       "../web/": "web/",
-      "../LICENSE-GPL-2.0.txt": "LICENSE-GPL-2.0.txt"
+      "../LICENSE-NONCOMMERCIAL.md": "LICENSE-NONCOMMERCIAL.md",
+      "../licenses/GPL-2.0.txt": "licenses/GPL-2.0.txt"
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },

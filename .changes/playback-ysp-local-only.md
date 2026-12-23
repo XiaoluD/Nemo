@@ -4,7 +4,7 @@ type: fix
 since: v2.1.1
 ---
 
-央视频中继只走本地路径：删除远程中继（`iptv.wusi321.top/akira/relay/ysp-`）的全部代码，并修掉「备用 CDN 永远轮不到」的候选截断 bug。
+央视频中继只走本地路径：删除远程中继（`<中继主机>/akira/relay/ysp-`）的全部代码，并修掉「备用 CDN 永远轮不到」的候选截断 bug。
 
 - 用户裁定（2026-12-18 晚）：只允许本机取票换票这一条路，不允许再碰远程中继。
   - `relay/ysp.rs`：删除 `REMOTE_BASE` / `REMOTE_GAP` / `REMOTE_BACKOFF`、`fetch_remote()`、`warm_remote()`、

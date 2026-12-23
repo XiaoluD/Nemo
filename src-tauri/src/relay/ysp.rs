@@ -20,7 +20,7 @@
 //!
 //! ## 2026-12-18：只用本地路径，**不再访问远程中继**（用户裁定）
 //!
-//! 本进程不再向 `iptv.wusi321.top` 发任何请求：启动预热（`warm_remote`）、清单回退
+//! 本进程不再向远程中继主机发任何请求：启动预热（`warm_remote`）、清单回退
 //! （`fetch_remote`）、熔断期改走远程 —— 全部删除，代码里也不再有那个地址。
 //! 本地路径拿不到可信清单就如实回 502，原因只写本地这一条。
 //! 票池 / 票据复用 / 单频道 403 冷却 / 进程级闸门 / 分片预算这些「别把上游打疼」的
@@ -590,7 +590,7 @@ pub fn manifest(id: &str) -> Response {
 /// ```text
 /// #EXTM3U
 /// #EXT-X-STREAM-INF:...
-/// /@WSX3edc4rfv/ysp-cast/cast/ysp-cctv8k.m3u8
+/// /@<口令>/ysp-cast/cast/ysp-cctv8k.m3u8
 /// ```
 ///
 /// 那个绝对路径**不带主机**，播放器会按清单地址补出站内鉴权路径 —— 拿到就是
@@ -1638,7 +1638,7 @@ mod tests {
         //    这条是「经常性失效」的真凶 —— 过了 #EXTM3U 校验，播放器按清单地址补出
         //    站内鉴权路径 → HTTP 401。
         let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n\
-                      /@WSX3edc4rfv/ysp-cast/cast/ysp-cctv8k.m3u8\n";
+                      /@<口令>/ysp-cast/cast/ysp-cctv8k.m3u8\n";
         assert!(!is_media_playlist(master), "master playlist 必须挡掉");
 
         // ③ 合法头 + 只有标签，没有任何分片行

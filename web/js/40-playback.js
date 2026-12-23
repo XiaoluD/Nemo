@@ -20,7 +20,7 @@ function failedPlayUrls() {
  *
  * 两件事一起改的，起因是用户截图指出切台时屏幕上挂着两行：
  *   正在连接…
- *   https://101.132.78.110:10010/@WSX3edc4rfv/relay/ysp-cctv6.m3u8
+ *   https://relay.example.com/akira/relay/ysp-cctv6.m3u8（示意地址）
  *
  * ① 地址一律不显示。那串是**改写前**的原始线路地址（玩家根本连的不是它），
  *    对用户没有信息量，长得还像一条报错。要诊断地址看日志里的 [mpv] loadfile。

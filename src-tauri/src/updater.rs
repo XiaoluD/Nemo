@@ -1114,7 +1114,7 @@ fn update_cmd(all_users: bool) -> String {
 /// 为什么换包必须离开本进程：正在运行的 exe / mpv-2.dll 被系统锁着不能覆盖，
 /// 只能由一个外部 `cmd.exe` 在进程退出后动手（与 macOS 的 swap.sh 同一个思路）。
 /// 包内布局与 `scripts/package-windows.ps1` 打出的 `dist\nemo-full-x64.zip` 一致：
-/// 根目录下 `nemo.exe`、`mpv-2.dll`、`LICENSE-GPL-2.0.txt`、`web/`（以及运行库 DLL）。
+/// 根目录下 `nemo.exe`、`mpv-2.dll`、`LICENSE-NONCOMMERCIAL.md`、`licenses/GPL-2.0.txt`、`web/`（以及运行库 DLL）。
 #[cfg(windows)]
 fn install_windows_legacy(
     tag: &str,

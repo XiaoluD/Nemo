@@ -209,7 +209,7 @@ pub fn show_about(app: &AppHandle) {
     let title = wide("关于小丑鱼");
     let heading = wide("小丑鱼");
     let content = wide(&format!(
-        "版本 {}\n© 2026 小丑鱼 · Nemo\n内置 libmpv 的 IPTV 直播客户端 · GPL-2.0",
+        "版本 {}\n© 2026 小丑鱼 · Nemo\n内置 libmpv 的 IPTV 直播客户端 · 非商业许可 NNCL-1.0",
         env!("CARGO_PKG_VERSION")
     ));
     // 主窗口可见时挂成它的模态子窗（居中跟着主窗走）；主窗隐藏（从托盘点开）时不给 owner，

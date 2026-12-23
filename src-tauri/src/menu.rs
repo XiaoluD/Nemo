@@ -419,7 +419,7 @@ fn build_menu(app: &AppHandle, f: &Flags, with_tray_show: bool) -> tauri::Result
                 .name(Some("小丑鱼"))
                 .version(Some(env!("CARGO_PKG_VERSION")))
                 .copyright(Some("© 2026 小丑鱼 · Nemo"))
-                .credits(Some("内置 libmpv 的 IPTV 直播客户端 · GPL-2.0"))
+                .credits(Some("内置 libmpv 的 IPTV 直播客户端 · 非商业许可 NNCL-1.0"))
                 .icon(Some(about_icon))
                 .build();
             let about_item = PredefinedMenuItem::about(app, Some("关于小丑鱼"), Some(about_meta))?;

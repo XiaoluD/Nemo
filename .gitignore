@@ -6,7 +6,7 @@ icon-proposals/
 .backups/
 
 # spike/ysp-relay 的三个第三方文件来自 akiralereal/iptv（GPL-3.0-only），
-# 与本仓库 GPL-2.0 不兼容，不进版本控制。获取方式见 spike/ysp-relay/README.md
+# 与本仓库的许可（NNCL-1.0，非商业）不兼容，不进版本控制。获取方式见 spike/ysp-relay/README.md
 spike/ysp-relay/ckey.js
 spike/ysp-relay/api.js
 spike/ysp-relay/channels.js
