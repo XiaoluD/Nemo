@@ -1219,3 +1219,27 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 点「投屏」线路（`V23_cast_play.png`）：`[mpv] loadfile http://127.0.0.2:39107/cast/cctv1.m3u8` → `file-loaded +15387ms` → `首帧 1920x1080（wid 自渲染），loadfile 后 15788ms · hwdec=d3d11va`，画面正常（录像经 worker 回环端口，不弹黑框）。
 - 桌面/测试副本刷新：`桌面\小丑鱼_2.1.4_x64-setup.exe`、`OneDrive\桌面\小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `400adf7b…` 51,636,206 B。
 - **说明**：投屏线路（央视频分区默认线路）依赖本机 Python 3（`py -3` / `python` / `python3`，或 `NEMO_CAST_PYTHON`）；没装 Python 的机器该线路会 503 并回退到同台 `/ysp/` 中继（清单里排第二）。本机已装可用。`C:\Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员卸载）。
+
+### 9.25 第三次同步 main：+荆州垄上、删东方卫视测试信号线（2026-12-24 09:35–09:50，`feat/windows`）
+
+**背景**：`main` 在 2 小时内又推了 2 个提交（`7d04ae80..54b6adbc`，14 个文件）：`38e83f7e` 地方台新增「荆州垄上」（cjyun 官方签名 720p，排荆州新闻综合后，auth_key 有效期至 2026-12-31）；`54b6adbc` 删掉东方卫视 `bestv 155` 静止测试信号线路（保留 `bestv 148` 4K 默认 + `/ysp/dfws.m3u8` 备用），内置源 **97 频道 / 132 条线路**（线路数仍 132）。同步测试断言、verify-nemo、文档、sources.json、ink.js 台标白名单与三处台标 PNG（tools/logo-src、web/logo/ink、web/logo/tv 各新增 `荆州垄上.png`）。
+
+**同步方式**：`sync25.py`（base=`7d04ae80`，theirs=`54b6adbc`；fetch 14 文件 / 23 blob / 0 fail）→ `merge`：12 个「本地与 base 相同」直接取 main；`web/vendor/b-manifest.json`、`b-sidebar.js` 冲突（本地组件有 Windows 独有属性）→ 复位后 `cd web-next && npm run build:all` 重建。无手工冲突。
+
+**闸门**：`bash tools/test/run.sh` → **188 pass / 0 fail**；`node docs/verify-nemo.mjs` → **PASS 28 / FAIL 0**。本地提交 `51034a88`（3 个新增 PNG 走 `POST /git/blobs` base64）→ 远端 `c91afcf5`，逐 blob 891→893 全量一致。CI：run `51484010120`（workflow_dispatch `publish_tag=v2.1.4`，head `c91afcf5`，01:37:09Z→01:45:42Z 约 8.6 分钟，步骤 1–17 全绿）。
+
+**新 2.1.4 产物**（`latest-win.json` `pub_date 2026-12-24T01:42:02Z`；GitHub Release x64 资产 01:41Z 更新）：
+
+| 资产 | 大小 (B) | sha256 |
+|---|---|---|
+| `nemo-full-x64-setup.exe` | 51,819,843 | `56aae839e65cdf065298d136a4fbd8c36aab1cf39df47dc6316dc0275d70e063` |
+| `nemo-full-x64.zip` | 63,355,173 | `f469ed2bc60dd009ce6eb64652d4b4b58d56706105041fd02b3e145d573827ed` |
+
+（上一版 00:51Z：setup 51,636,206 `400adf7b…`、zip 63,171,585 `89cf4009…`。）
+
+**本机更新与验收**（OSS 下载 sha/大小一致；`/S` 静默覆盖 rc 0 / 8.6 s）：
+- `%LOCALAPPDATA%/小丑鱼/nemo.exe` 14,385,152 B sha `e8ea440ed5a9e4cacd4cf42960e2f8c6e3669882ef0e57f6fed63b216561054f`（构建 09:40:48）；HKCU/HKLM `DisplayVersion=2.1.4`；许可两件在位。
+- 启动日志：`[http] 静态服务 127.0.0.2:39107 root=…AppData/Local/小丑鱼/web`、`boot[now] … v=2.1.4`、`[upd] 检查完成 已是最新 current=2.1.4`、`[cast] 投屏 worker 就绪 · 端口 7415 · 设备初始化 15921ms`（投屏预热照常）。
+- 清单实测（`127.0.0.2:39107/playlists/nemo.m3u`）：`#EXTINF` 132 条；`荆州垄上` 在列（`/10085/s10085-jingzhou-tv03.m3u8`）；`东方卫视` 只有 `bestv 148` + `/ysp/dfws.m3u8` 两行（`bestv.cn/155` 仅出现在文件头「已删除」注释里，无对应线路 URL）；`/sources.json` 备注已是「97 个频道 / 132 条线路」。
+- 界面截图 `V30_after_sync_main3.png`：频道列表分组「央视频 · 24」正常，地方台可见「荆州新闻综合」等。
+- 桌面/测试副本刷新：`桌面/小丑鱼_2.1.4_x64-setup.exe`、`OneDrive/桌面/小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `56aae839…` 51,819,843 B。
