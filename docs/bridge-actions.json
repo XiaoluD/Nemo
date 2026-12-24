@@ -10,6 +10,10 @@
     { "name": "uistate", "group": "窗口", "callers": ["js"], "note": "主题/密度等设置推给原生菜单画勾" },
     { "name": "headerrects", "group": "窗口", "callers": ["js"], "note": "顶栏控件矩形上报（hitTest 穿透判断用）" },
     { "name": "jslog", "group": "诊断", "callers": ["js"], "note": "JS 日志 / 未捕获异常回传原生日志" },
+    { "name": "diag-export", "group": "诊断", "callers": ["js"], "note": "导出诊断包：入 {code?,eventId?,crumbs?} → 出 {path}；路径由原生决定（Downloads 或数据目录）" },
+    { "name": "diag-mode", "group": "诊断", "callers": ["js"], "note": "诊断模式开关（native-prefs.json 的 diagMode，下次启动生效）：入 {on?} → 出 {on}" },
+    { "name": "log-tail", "group": "诊断", "callers": ["js"], "note": "读最近日志（tick.log 末尾 N 行，过脱敏）：入 {lines?} → 出 {text}" },
+    { "name": "log-clear", "group": "诊断", "callers": ["js"], "note": "清空日志（logs/ 含 crash + 轮转件，tick.log 只留一行声明）：入 {} → 出 {ok}" },
     { "name": "watch-win", "group": "一起看", "callers": ["js"], "note": "会议窗开关，op 见 watchWinOps" },
 
     { "name": "rec-list", "group": "录制", "callers": ["js"], "note": "录制任务列表" },

@@ -80,7 +80,18 @@ pub fn on_main_thread() -> bool {
 /// 这里只是停下后再补一次实时几何，保证绝不会停在拉伸坐标系上（正常也已是幂等空转）。
 const RESIZE_SETTLE_MS: u64 = 180;
 
-type Notify = Box<dyn Fn(&str, String) + Send + Sync>;
+type Notify = Box<dyn Fn(&str, String, Option<&str>) + Send + Sync>;
+
+/// 首帧等待上限：生产用调用方给的秒数（普通线路 15 秒；`/cast/` 投屏线路 40 秒，见 play()，
+/// 2.1.5 起）；单测缩到 50ms（T4 不用真等 15/40 秒）。
+#[cfg(not(test))]
+fn load_timeout_dur(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+#[cfg(test)]
+fn load_timeout_dur(_secs: u64) -> Duration {
+    Duration::from_millis(50)
+}
 
 /// 【2026-12-15 模块化】视频几何的**单一契约状态**。
 ///
@@ -123,6 +134,8 @@ struct Shared {
     /// 新文件是否已经「开始加载」（等 MPV_EVENT_START_FILE）。
     /// 换台后渲染线程还会收到上一台的残留帧，`首帧` 判定必须等这条事件。
     await_start: AtomicBool,
+    /// 当前这次 loadfile 的 op_id（网页 `mpv` action 带进来；用于把一条操作的时间线串起来）。
+    current_op: Mutex<Option<String>>,
     /// 本次加载期间 mpv 是否报过 TLS/SSL 类错误。
     /// 用途：END_FILE 只给一个笼统的 "loading failed"，而「证书/协议版本不被接受」
     /// 与「源站 404」需要完全不同的处置（前者可以换 http 再试一次）—— 这个标记
@@ -230,8 +243,137 @@ impl FrameSlot {
 
 impl Shared {
     fn emit(&self, kind: &str, text: String) {
-        (self.notify)(kind, text);
+        (self.notify)(kind, text, None);
     }
+    fn current_op(&self) -> Option<String> {
+        self.current_op.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// mpv 侧「用户可见的失败」的唯一出口（QA B-02）。
+    ///
+    /// 以前这里是 `log::error(...).emit()` + `emit_code("fail", …)` 两条：日志有 code
+    /// 与 event_id，可网页只收到一句纯文本 —— `nemo-err` 一个都不发，前端报障卡
+    /// 永远不触发，用户**看不到报障码与事件 ID**（B4 的判据就是这两样）。
+    fn report_fail(
+        &self,
+        def: &'static crate::log::error_codes::ErrorDef,
+        detail: String,
+        legacy: Option<String>,
+        op: Option<&str>,
+        fields: &[(&str, Value)],
+    ) {
+        report_mpv_fail(
+            Some(&self.app),
+            &*self.notify,
+            def,
+            detail,
+            legacy,
+            op,
+            fields,
+        );
+    }
+}
+
+/// 用户可见失败的统一上报（QA B-02）：`NemoError` 一条路走到底 ——
+///
+///   1. `report_once`：按码表级别落**一条**日志（带 `code` + 6 位 `event_id`）；
+///   2. `emit_ui`：发 `nemo-err` 六键（`eventId` 与上面那条日志**同值**）→ 前端报障卡；
+///   3. `notify("fail", …)`：老的 `window.__mpv(kind, text, code)` 第三参（TLS 降级靠它）。
+///
+/// `app` 传 `None` = 只落日志 + notify（单测路径：没有 `AppHandle`）；返回 `NemoError`
+/// 是为了单测能拿 `ui_payload()` 断言六键（真机上 `emit_ui` 发的就是同一个载荷）。
+fn report_mpv_fail(
+    app: Option<&AppHandle>,
+    notify: &(dyn Fn(&str, String, Option<&str>) + Send + Sync),
+    def: &'static crate::log::error_codes::ErrorDef,
+    detail: String,
+    legacy: Option<String>,
+    op: Option<&str>,
+    fields: &[(&str, Value)],
+) -> crate::log::error::NemoError {
+    let mut err = crate::log::error::NemoError::new(def, detail.clone()).op(op);
+    if let Some(l) = legacy {
+        err = err.legacy_line(l);
+    }
+    for (k, v) in fields {
+        err = err.ctx(k, v.clone());
+    }
+    err.report_once();
+    if let Some(a) = app {
+        err.emit_ui(a, "mpv:play");
+    }
+    notify("fail", detail, Some(def.code));
+    err
+}
+
+/// 首帧超时的用户文案。旧行为：`emit_code("fail", 这句, "NEMO-MPV-101")`，**一字未改**；
+/// 2.1.5 起秒数随线路走（普通 15 秒、`/cast/` 投屏 40 秒），文案里的数字跟着变。
+fn load_timeout_msg(secs: u64) -> String {
+    format!("{secs} 秒内没有出画面——源站可能已下线、限速，或这条线路当前拥堵。")
+}
+
+/// 首帧超时的**看门狗**（`arm_load_timeout` 起的线程就是跑这个）：等 `secs` 秒
+/// 到点，若期间又换台了（`load_seq` 变了）或已经出画面（`got_first`）就作废。
+/// 到点真报了 → `Some(上报的那条 NemoError)`；作废 → `None`。
+///
+/// 抽成自由函数是为了 T4 能**照原样**跑它（单测里 `load_timeout_dur` 缩到 50ms）：
+/// 超时的两条作废判定 + 到点上报，跑的与生产同一条代码。
+#[allow(clippy::too_many_arguments)]
+fn watch_load_timeout(
+    secs: u64,
+    seq: u64,
+    load_seq: &AtomicU64,
+    got_first: &AtomicBool,
+    tls_hint: &AtomicBool,
+    op: Option<&str>,
+    app: Option<&AppHandle>,
+    notify: &(dyn Fn(&str, String, Option<&str>) + Send + Sync),
+) -> Option<crate::log::error::NemoError> {
+    std::thread::sleep(load_timeout_dur(secs));
+    if load_seq.load(Ordering::SeqCst) != seq {
+        return None; // 又换台了，这次等待作废
+    }
+    if got_first.load(Ordering::SeqCst) {
+        return None; // 已经出画面了
+    }
+    Some(fire_load_timeout(
+        app,
+        notify,
+        seq,
+        secs,
+        op,
+        tls_hint.load(Ordering::SeqCst),
+    ))
+}
+
+/// 首帧超时那一刻的全部动作（`arm_load_timeout` 的线程体调它；T4 也直接调它）。
+///
+/// `app`/`notify` 从 `Shared` 取；单测路径传 `None` + 假回调 —— 这样 T4 验的是
+/// **生产函数本身**，不是另写一份「和它一样」的代码。
+fn fire_load_timeout(
+    app: Option<&AppHandle>,
+    notify: &(dyn Fn(&str, String, Option<&str>) + Send + Sync),
+    seq: u64,
+    secs: u64,
+    op: Option<&str>,
+    tls_hint: bool,
+) -> crate::log::error::NemoError {
+    // tick.log 行文本保持与 2.1.5 一致（普通线路「15 秒没有首帧」；冒烟脚本按「15 秒」这一串 grep）
+    let line = format!("[mpv] loadfile 后 {secs} 秒没有首帧（load_seq={seq}），报失败但不掐流");
+    report_mpv_fail(
+        app,
+        notify,
+        &crate::log::error_codes::MPV_101,
+        load_timeout_msg(secs),
+        Some(line),
+        op,
+        &[
+            ("load_seq", Value::from(seq)),
+            ("timeout_secs", Value::from(secs)),
+            ("waited_ms", Value::from(load_timeout_dur(secs).as_millis() as u64)),
+            ("tls_hint", Value::from(tls_hint)),
+        ],
+    )
 }
 
 pub struct Player {
@@ -319,18 +461,37 @@ impl Player {
         let (host, webview) = view::MpvView::split_host_and_webview(ns_window);
         #[cfg(not(target_os = "macos"))]
         let (host, webview) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let mpv_view = Arc::new(view::MpvView::attach(host, webview)?);
+        let mpv_view = match view::MpvView::attach(host, webview) {
+            Some(v) => Arc::new(v),
+            None => {
+                crate::log::error("NEMO-MPV-105", "mpv.init.failed", "mpv 视图挂到窗口失败")
+                    .subsystem(crate::log::Subsystem::Mpv)
+                    .field("stage", "view_attach")
+                    .emit();
+                return None;
+            }
+        };
 
         // ---- 内核 ----
         let h = unsafe { (lib.mpv_create)() };
         if h.is_null() {
             eprintln!("[mpv] mpv_create 失败");
+            crate::log::error("NEMO-MPV-105", "mpv.init.failed", "mpv_create 失败")
+                .subsystem(crate::log::Subsystem::Mpv)
+                .field("stage", "create")
+                .emit();
             return None;
         }
         unsafe { Self::apply_options(lib, h) };
         let rc = unsafe { (lib.mpv_initialize)(h) };
         if rc < 0 {
-            eprintln!("[mpv] mpv_initialize 失败: {}", err_str(lib, rc));
+            let why = err_str(lib, rc);
+            eprintln!("[mpv] mpv_initialize 失败: {why}");
+            crate::log::error("NEMO-MPV-105", "mpv.init.failed", format!("mpv_initialize 失败: {why}"))
+                .subsystem(crate::log::Subsystem::Mpv)
+                .field("stage", "initialize")
+                .field("rc", rc as i64)
+                .emit();
             unsafe { (lib.mpv_terminate_destroy)(h) };
             return None;
         }
@@ -365,6 +526,7 @@ impl Player {
             load_seq: AtomicU64::new(0),
             load_started_ms: AtomicI64::new(0),
             await_start: AtomicBool::new(false),
+            current_op: Mutex::new(None),
             tls_hint: AtomicBool::new(false),
             last_w: AtomicI64::new(0),
             last_h: AtomicI64::new(0),
@@ -412,7 +574,13 @@ impl Player {
             let (ck, cv) = (ffi::cstr(k), ffi::cstr(v));
             let rc = unsafe { (lib.mpv_set_option_string)(h, ck.as_ptr(), cv.as_ptr()) };
             if rc < 0 {
-                eprintln!("[mpv] set_option {k}={v} 失败: {}", err_str(lib, rc));
+                let why = err_str(lib, rc);
+                eprintln!("[mpv] set_option {k}={v} 失败: {why}");
+                crate::log::warn_code("NEMO-MPV-109", "mpv.option.rejected", format!("set_option {k} 失败: {why}"))
+                    .subsystem(crate::log::Subsystem::Mpv)
+                    .field("key", k)
+                    .field("rc", rc as i64)
+                    .emit();
             }
         };
         // vo=libmpv 是 render API 的前提（mpv 不自己开窗口、不自己建 VO）
@@ -470,10 +638,19 @@ impl Player {
     }
 
     pub fn play(&self, url: &str) {
+        self.play_with_op(url, None);
+    }
+
+    /// 带 `op_id` 的换台入口：网页 `mpv` action 传下来的 op_id 会落到
+    /// `loadfile.start` / `start_file` / `end_file` / 首帧超时这些记录的 `fields.op_id` 上。
+    pub fn play_with_op(&self, url: &str, op_id: Option<&str>) {
         let lib = match ffi::load() {
             Some(l) => l,
             None => return,
         };
+        if let Ok(mut g) = self.shared.current_op.lock() {
+            *g = op_id.map(|s| s.to_string());
+        }
         let h = self.handle as *mut c_void;
         // 换台：清去重，等第一帧再替换画面（不再先隐藏，见下方注释）
         self.shared.playing.store(true, Ordering::SeqCst);
@@ -496,7 +673,13 @@ impl Player {
 
         // 把真正交给 mpv 的地址记下来：界面上「播不了」时，第一个要回答的问题就是
         // 「它到底拿到了什么地址」——相对路径 / 被改写的 /ysp / 带错协议，只有这里看得见。
-        crate::bridge::append_line(&self.shared.app, &format!("[mpv] loadfile {url}"));
+        let load_line = format!("[mpv] loadfile {url}");
+        crate::log::info("mpv.loadfile.start", load_line.clone())
+            .subsystem(crate::log::Subsystem::Mpv)
+            .legacy_line(load_line)
+            .op(op_id)
+            .field("load_seq", self.shared.load_seq.load(Ordering::SeqCst) + 1)
+            .emit();
 
         // 【2026-12-23 · 投屏线路冷启动】/cast/ 线路（App 内置投屏 worker）首次播放要等
         // worker 换票出清单（首台实测 ~10 秒，带设备冷启已被前端 playCastRoute 挡掉），
@@ -522,7 +705,15 @@ impl Player {
         if rc < 0 {
             let msg = err_str(lib, rc);
             eprintln!("[mpv] loadfile 失败: {msg}");
-            self.shared.emit("fail", msg);
+            // 同族失败点一律走 NemoError → 日志 + `nemo-err` 报障卡（QA B-02）。
+            // detail 保留旧的日志文案前缀（`loadfile 失败: …`）：jsonl 的 msg 与迁移前同文。
+            self.shared.report_fail(
+                &crate::log::error_codes::MPV_108,
+                format!("loadfile 失败: {msg}"),
+                None,
+                op_id,
+                &[("rc", Value::from(rc as i64))],
+            );
             return;
         }
         self.arm_load_timeout(load_timeout_secs);
@@ -542,23 +733,21 @@ impl Player {
     ///      真出画面时 `firstframe` 会把提示清掉 —— 误判可以自愈。
     fn arm_load_timeout(&self, secs: u64) {
         let seq = self.shared.load_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let op = self.shared.current_op();
         let shared = Arc::clone(&self.shared);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(secs));
-            if shared.load_seq.load(Ordering::SeqCst) != seq {
-                return; // 又换台了，这次等待作废
-            }
-            if shared.got_first.load(Ordering::SeqCst) {
-                return; // 已经出画面了
-            }
-            crate::bridge::append_line(
-                &shared.app,
-                &format!("[mpv] loadfile 后 {secs} 秒没有首帧（load_seq={seq}），报失败但不掐流"),
-            );
-            shared.emit(
-                "fail",
-                format!("{secs} 秒内没有出画面——源站可能已下线、限速，或这条线路当前拥堵。"),
-            );
+            // 主体抽成 `watch_load_timeout`（含 sleep + 两条作废判定）：T4 直接调它，
+            // 单测里等待缩到 50ms（见 `load_timeout_dur`）。
+            drop(watch_load_timeout(
+                secs,
+                seq,
+                &shared.load_seq,
+                &shared.got_first,
+                &shared.tls_hint,
+                op.as_deref(),
+                Some(&shared.app),
+                &*shared.notify,
+            ));
         });
     }
 
@@ -598,6 +787,26 @@ impl Player {
         true
     }
 
+    /// 诊断包 `mpv.json` 用：内核版本 / 解码与渲染状态（设计 §9）。
+    /// 只读属性查询，不读像素、不读节目内容。锁拿不到时由调用方先判（`diag::mpv_snapshot`）。
+    pub fn diag_snapshot(&self) -> Value {
+        let api = ffi::load().map(|l| unsafe { (l.mpv_client_api_version)() });
+        let libmpv = api.map(|v| format!("{}.{}", v >> 16, v & 0xffff));
+        let video = self.prop_string("video-format").is_some() || self.prop_i64("width").unwrap_or(0) > 0;
+        let audio = self.prop_string("audio-codec-name").is_some()
+            || self.prop_i64("audio-bitrate").unwrap_or(0) > 0;
+        serde_json::json!({
+            "ready": true,
+            "libmpv": libmpv,
+            "hwdec": self.prop_string("hwdec"),
+            "vo": self.prop_string("current-vo"),
+            "gpu_api": self.prop_string("gpu-api"),
+            "gpu": self.is_gpu(),
+            "has_video": video,
+            "has_audio": audio,
+        })
+    }
+
     /// 画质档位的落地口：网页 `setopt` 传什么就设什么。
     /// key 只允许字母/数字/连字符 —— 防止网页侧拼出注入式的属性名。
     ///
@@ -611,9 +820,9 @@ impl Player {
     /// 只跳过「值与我们上次成功下发的完全一致」的那些 —— 回落了的属性值必然不同。
     pub fn set_option(&self, key: &str, value: &str) -> Result<(), String> {
         if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err("bad key".into());
+            return Err("NEMO-MPV-109 参数名非法".into());
         }
-        let lib = ffi::load().ok_or("内核不可用")?;
+        let lib = ffi::load().ok_or("NEMO-MPV-104 内核不可用")?;
         // 值没变就不下发（去重标记放在真正下发成功之后见下）。
         {
             let mut applied = self.shared.applied_options.lock().unwrap();
@@ -900,7 +1109,12 @@ unsafe fn cstr_string(p: *const std::os::raw::c_char) -> String {
 }
 
 fn event_loop(handle: usize, shared: Arc<Shared>) {
-    let Some(lib) = ffi::load() else { return };
+    let Some(lib) = ffi::load() else {
+        crate::log::warn_code("NEMO-MPV-111", "mpv.events.stopped", "事件线程起不来：libmpv 不可用")
+            .subsystem(crate::log::Subsystem::Mpv)
+            .emit();
+        return;
+    };
     let h = handle as *mut c_void;
     // 这里没有 Player 句柄，读属性用一份临时视图
     let reader = RawProps { h, lib };
@@ -908,6 +1122,9 @@ fn event_loop(handle: usize, shared: Arc<Shared>) {
     loop {
         let ev = unsafe { (lib.mpv_wait_event)(h, -1.0) };
         if ev.is_null() {
+            crate::log::warn_code("NEMO-MPV-111", "mpv.events.stopped", "事件线程退出：mpv_wait_event 返回空指针")
+                .subsystem(crate::log::Subsystem::Mpv)
+                .emit();
             break;
         }
         let ev = unsafe { &*ev };
@@ -940,14 +1157,24 @@ fn event_loop(handle: usize, shared: Arc<Shared>) {
                 // 换台耗时三段里的第一段：loadfile 命令发出 → mpv 开始打开文件。
                 // 正常情况下十几毫秒，超过 100ms 说明事件循环或线程被占住了。
                 let since = crate::bridge::now_ms() - shared.load_started_ms.load(Ordering::SeqCst) as f64;
-                crate::bridge::append_line(&shared.app, &format!("[mpv] start-file +{since:.0}ms"));
+                let line = format!("[mpv] start-file +{since:.0}ms");
+                crate::log::info("mpv.start_file", line.clone())
+                    .subsystem(crate::log::Subsystem::Mpv)
+                    .legacy_line(line)
+                    .op(shared.current_op().as_deref())
+                    .emit();
             }
             MPV_EVENT_FILE_LOADED => {
                 // 第二段：START_FILE → 解复用器就绪（HLS 的清单 + 首个分片已经吃到）。
                 // 这一段基本就是**网络 + 中继**：冷启动一个台，/ysp 要去央视频取清单，
                 // 实测 0.5~0.75 秒。切台慢的账要对在这里，不能算到解码头上。
                 let since = crate::bridge::now_ms() - shared.load_started_ms.load(Ordering::SeqCst) as f64;
-                crate::bridge::append_line(&shared.app, &format!("[mpv] file-loaded +{since:.0}ms"));
+                let line = format!("[mpv] file-loaded +{since:.0}ms");
+                crate::log::info("mpv.file_loaded", line.clone())
+                    .subsystem(crate::log::Subsystem::Mpv)
+                    .legacy_line(line)
+                    .op(shared.current_op().as_deref())
+                    .emit();
             }
             MPV_EVENT_END_FILE => {
                 let (reason, code) = unsafe {
@@ -989,15 +1216,28 @@ fn event_loop(handle: usize, shared: Arc<Shared>) {
                         shared.emit("ended", String::new());
                     } else if shared.tls_hint.load(Ordering::SeqCst) {
                         // 文案里必须出现 SSL/TLS 字样：网页侧靠它决定「换 http 再试一次」。
-                        crate::bridge::append_line(&shared.app, "[mpv] fail: SSL/TLS 握手失败");
-                        shared.emit(
-                            "fail",
-                            "SSL/TLS 握手失败：这条 https 线路的证书或协议版本不被接受。".to_string(),
+                        let fail_text =
+                            "SSL/TLS 握手失败：这条 https 线路的证书或协议版本不被接受。".to_string();
+                        shared.report_fail(
+                            &crate::log::error_codes::MPV_103,
+                            fail_text,
+                            Some("[mpv] fail: SSL/TLS 握手失败".to_string()),
+                            shared.current_op().as_deref(),
+                            &[],
                         );
                     } else {
                         let msg = err_str(lib, code);
-                        crate::bridge::append_line(&shared.app, &format!("[mpv] fail: {msg}"));
-                        shared.emit("fail", msg);
+                        let line = format!("[mpv] fail: {msg}");
+                        shared.report_fail(
+                            &crate::log::error_codes::MPV_102,
+                            msg,
+                            Some(line),
+                            shared.current_op().as_deref(),
+                            &[
+                                ("reason", Value::from(end_reason_label(reason))),
+                                ("err_code", Value::from(code as i64)),
+                            ],
+                        );
                     }
                 }
             }
@@ -1136,13 +1376,15 @@ fn render_loop(handle: usize, shared: Arc<Shared>) {
         ];
         let rc = unsafe { (lib.mpv_render_context_create)(&mut ctx, h, params.as_mut_ptr()) };
         if rc < 0 || ctx.is_null() {
-            crate::bridge::append_line(
-                &shared.app,
-                &format!(
-                    "[mpv] GPU 渲染上下文创建失败（{}）→ 没有可用的出图路径，视频无法显示",
-                    err_str(lib, rc)
-                ),
+            let line = format!(
+                "[mpv] GPU 渲染上下文创建失败（{}）→ 没有可用的出图路径，视频无法显示",
+                err_str(lib, rc)
             );
+            crate::log::error("NEMO-MPV-106", "mpv.render.init_failed", line.clone())
+                .subsystem(crate::log::Subsystem::Mpv)
+                .legacy_line(line)
+                .field("rc", rc as i64)
+                .emit();
             ctx = std::ptr::null_mut();
             // 释放 GL 上下文：留着不用的 OpenGL 上下文会白占一块显存
             glctx = None;
@@ -1150,13 +1392,13 @@ fn render_loop(handle: usize, shared: Arc<Shared>) {
     }
 
     if ctx.is_null() {
-        crate::bridge::append_line(
-            &shared.app,
-            "[mpv] 渲染器初始化失败：OpenGL render API 上下文不可用（旧软件回退路已删除）。请反馈此日志",
-        );
-        shared.emit(
-            "fail",
+        let line = "[mpv] 渲染器初始化失败：OpenGL render API 上下文不可用（旧软件回退路已删除）。请反馈此日志";
+        shared.report_fail(
+            &crate::log::error_codes::MPV_106,
             "图形渲染上下文初始化失败，无法显示视频。请把这条日志反馈给开发者。".to_string(),
+            Some(line.to_string()),
+            shared.current_op().as_deref(),
+            &[],
         );
         return;
     }
@@ -1202,10 +1444,12 @@ fn render_loop(handle: usize, shared: Arc<Shared>) {
             && reader.string("pause").as_deref() != Some("yes")
         {
             stall_reported = true;
-            crate::bridge::append_line(
-                &shared.app,
-                "[mpv] 3 秒没有新帧：音频可能在走、画面已停（解码或渲染跟不上）",
-            );
+            let line = "[mpv] 3 秒没有新帧：音频可能在走、画面已停（解码或渲染跟不上）";
+            crate::log::warn_code("NEMO-MPV-107", "mpv.render.stalled", line)
+                .subsystem(crate::log::Subsystem::Mpv)
+                .legacy_line(line)
+                .op(shared.current_op().as_deref())
+                .emit();
         }
         // update 返回位掩码，1 = 有新帧
         let flags = unsafe { (lib.mpv_render_context_update)(ctx) };
@@ -1710,5 +1954,103 @@ mod tests {
         assert_eq!(referer_for("https://ali-m-l.cztv.com/channels/lantian/channel10/1080p.m3u8"), None);
         assert_eq!(referer_for("http://127.0.0.1:39107/cast/cctv1.m3u8"), None);
         assert_eq!(referer_for("/cast/cctv1.m3u8"), None);
+    }
+
+    // MARK: 首帧超时（T4 / QA B-02 + B-03）
+
+    /// T4：首帧超时这一条路要同时把三样东西做出来 ——
+    ///   ① 一条 `NEMO-MPV-101` ERROR 日志（6 位 `event_id` + 同一个 `op_id` + tick 镜像行）；
+    ///   ② 一张报障卡（`nemo-err` 六键，`eventId` 与上面那条日志**同值**）；
+    ///   ③ 老的 `fail` 事件第三参给码（网页靠它做 TLS 降级与兜底卡片）。
+    ///
+    /// 跑的是 `watch_load_timeout` **这个生产函数**，等的是 `load_timeout_dur` 在单测里缩到的
+    /// 50ms（生产：普通线路 15 秒、`/cast/` 投屏 40 秒）；`app` 传 None = 只落日志 + notify。
+    #[test]
+    fn load_timeout_reports_mpv101_card_and_log() {
+        let _g = crate::log::tests::capture_guard();
+        let _ = crate::log::tests::capture(); // log:ok 取走并清空采集夹具
+        let op = crate::log::new_op_id();
+        let calls: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let notify = |kind: &str, text: String, code: Option<&str>| {
+            if let Ok(mut g) = calls.lock() {
+                g.push(format!("{kind}|{code:?}|{}", text.chars().take(12).collect::<String>()));
+            }
+        };
+        let load_seq = AtomicU64::new(7);
+        let got_first = AtomicBool::new(false);
+        let tls_hint = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        let err = watch_load_timeout(
+            15,
+            7,
+            &load_seq,
+            &got_first,
+            &tls_hint,
+            Some(&op),
+            None,
+            &notify,
+        )
+        .expect("到点且没换台/没首帧 → 必须报");
+        // 单测的等待很短：防「有人删了 cfg(test) 的 load_timeout_dur」害整套测试等 15 秒
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "单测不该真的等 15 秒超时（test 版 load_timeout_dur 是 50ms）"
+        );
+        let recs = crate::log::tests::capture();
+        let rec = recs
+            .iter()
+            .find(|r| r.code.as_deref() == Some("NEMO-MPV-101"))
+            .expect("超时必须落一条 NEMO-MPV-101");
+        assert_eq!(rec.level, crate::log::Level::Error);
+        assert_eq!(rec.event, "mpv.loadfile.timeout");
+        let eid = rec.event_id.clone().expect("带码必带 event_id");
+        assert_eq!(eid.len(), 6, "event_id 必须 6 位：{eid}");
+        assert!(eid.chars().all(|c| c.is_ascii_hexdigit()), "{eid}");
+        assert_eq!(rec.op_id.as_deref(), Some(op.as_str()), "超时行必须挂在同一个 op_id 上");
+        assert_eq!(
+            rec.fields.as_ref().and_then(|f| f.get("load_seq")).and_then(|v| v.as_u64()),
+            Some(7)
+        );
+        assert_eq!(
+            rec.fields.as_ref().and_then(|f| f.get("timeout_secs")).and_then(|v| v.as_u64()),
+            Some(15)
+        );
+        assert_eq!(
+            rec.fields.as_ref().and_then(|f| f.get("tls_hint")).and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let legacy = rec.legacy_line.clone().unwrap_or_default();
+        assert!(legacy.contains("15 秒没有首帧"), "tick.log 镜像行文本不许变：{legacy}");
+        // ② 报障卡六键 + eventId 与日志同值（真机上 emit_ui 发的就是这个载荷）
+        let payload = err.ui_payload("mpv:play");
+        assert_eq!(payload.as_object().map(|o| o.len()), Some(6), "{payload}");
+        assert_eq!(payload["code"], "NEMO-MPV-101");
+        assert_eq!(payload["eventId"], eid);
+        assert_eq!(payload["action"], "mpv:play");
+        // ③ 老的 fail 事件：第三参带码
+        let got = calls.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("fail|Some(\"NEMO-MPV-101\")|"), "{got:?}");
+        // ④ 作废路径：已经出画面 / 又换台了 → 什么都不报（超时误判必须能自愈）
+        let _ = crate::log::tests::capture(); // log:ok 取走并清空采集夹具
+        let gf = AtomicBool::new(true);
+        assert!(watch_load_timeout(15, 7, &load_seq, &gf, &tls_hint, Some(&op), None, &notify).is_none());
+        let newer = AtomicU64::new(8);
+        assert!(watch_load_timeout(15, 7, &newer, &got_first, &tls_hint, Some(&op), None, &notify).is_none());
+        assert!(crate::log::tests::capture().is_empty(), "作废的超时不许落任何记录");
+        assert_eq!(calls.lock().map(|g| g.len()).unwrap_or(0), 1, "作废的超时不许再发 fail");
+        // ⑤ 2.1.5 的投屏线路放宽到 40 秒：秒数与文案跟着 secs 走（普通线路 15 秒不变）
+        let err40 = fire_load_timeout(None, &notify, 9, 40, Some(&op), false);
+        let recs40 = crate::log::tests::capture();
+        let rec40 = recs40
+            .iter()
+            .find(|r| r.code.as_deref() == Some("NEMO-MPV-101"))
+            .expect("40 秒超时同样要落 NEMO-MPV-101");
+        assert_eq!(rec40.fields.as_ref().and_then(|f| f.get("timeout_secs")).and_then(|v| v.as_u64()), Some(40));
+        let legacy40 = rec40.legacy_line.clone().unwrap_or_default();
+        assert!(legacy40.contains("40 秒没有首帧"), "投屏线路 tick 行要写 40 秒：{legacy40}");
+        let p40 = err40.ui_payload("mpv:play");
+        assert!(p40["message"].as_str().unwrap_or_default().starts_with("40 秒内没有出画面"), "{p40}");
+        assert!(p40["message"].as_str().unwrap_or_default().contains("40 秒"), "{p40}");
     }
 }

@@ -269,9 +269,9 @@ function setupAppUpdate() {
         // 这里复位并说明原因（契约 §7：失败提示必须带原因）。
         updState.installing = false;
         setUpdateText('升级到 ' + info.tag, false);
-        bus.emit(EV.uiToast, { text: '更新失败：' + ((e && e.message) || e) });
+        bus.emit(EV.uiToast, { text: '更新失败：' + errText(e) });
         try {
-          nativeBridge.postMessage({ action: 'jslog', msg: 'appupdate install: ' + ((e && e.message) || e) });
+          webLog('appupdate install: ' + ((e && e.message) || e), WEB_SETUP_FAIL);
         } catch (_) {}
       }
     };
@@ -333,8 +333,8 @@ function setupAppUpdate() {
     }
   } catch (e) {
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupAppUpdate: ' + e.message });
-    } catch (_) { /* 网页版无桥 */ }
+      webLog('setupAppUpdate: ' + e.message, WEB_SETUP_FAIL);
+    } catch (_) { /* 日志通道自己不许把启动带崩 */ }
   }
 }
 

@@ -172,9 +172,7 @@ function setupRailManage() {
     });
   } catch (e) {
     console.error('[rail] 侧栏管理绑定失败', e);
-    if (typeof nativeBridge === 'object' && nativeBridge && nativeBridge.postMessage) {
-      nativeBridge.postMessage({ action: 'jslog', msg: 'setupRailManage: ' + e.message });
-    }
+    webLog('setupRailManage: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 /* 顶层先落一次：脚本一解析就把宽度写上，侧栏首帧即正确宽度 */
@@ -204,8 +202,8 @@ function setupMobileUI() {
     }
   } catch (e) {
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupMobileUI: ' + e.message });
-    } catch (_) { /* 网页版无桥 */ }
+      webLog('setupMobileUI: ' + e.message, WEB_SETUP_FAIL);
+    } catch (_) { /* 日志通道自己不许把启动带崩 */ }
   }
 }
 

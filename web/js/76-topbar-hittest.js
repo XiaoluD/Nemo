@@ -45,7 +45,7 @@ function setupHeaderHitTest() {
     setTimeout(sendHeaderControls, 800);    // 首屏布局稳定后
     setTimeout(sendHeaderControls, 2500);   // 字体/晚到元素兜底
   } catch (e) {
-    nativeBridge && nativeBridge.postMessage({ action: 'jslog', msg: 'setupHeaderHitTest: ' + e.message });
+    webLog('setupHeaderHitTest: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 setupHeaderHitTest();

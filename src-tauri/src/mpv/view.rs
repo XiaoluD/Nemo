@@ -1073,22 +1073,22 @@ impl MpvView {
         unsafe {
             let win = msg_0(self.raw, "window");
             if win.is_null() {
-                return Err("窗口不在（视图没挂上）".into());
+                return Err("NEMO-MPV-106 窗口不在（视图没挂上）".into());
             }
             let content = msg_0(win, "contentView");
             if content.is_null() {
-                return Err("没有 contentView".into());
+                return Err("NEMO-MPV-106 没有 contentView".into());
             }
             let layer = msg_0(content, "layer");
             if layer.is_null() {
-                return Err("contentView 没有 layer".into());
+                return Err("NEMO-MPV-106 contentView 没有 layer".into());
             }
             let b = msg_rect_get(content, "bounds");
             let scale = msg_f64_get(win, "backingScaleFactor").max(1.0);
             let pw = (b.size.width * scale) as usize;
             let ph = (b.size.height * scale) as usize;
             if pw < 8 || ph < 8 {
-                return Err(format!("内容视图太小：{pw}x{ph}"));
+                return Err(format!("NEMO-MPV-106 内容视图太小：{pw}x{ph}"));
             }
             let cs = CGColorSpaceCreateDeviceRGB();
             // premultipliedFirst + byteOrder32Little → 每像素 BGRA，macOS 的常规排布
@@ -1103,7 +1103,7 @@ impl MpvView {
             );
             if ctx.is_null() {
                 CGColorSpaceRelease(cs);
-                return Err("建不出位图上下文".into());
+                return Err("NEMO-MPV-106 建不出位图上下文".into());
             }
             CGContextScaleCTM(ctx, scale, scale);
             layer_render_in_context(layer, ctx);
@@ -1143,14 +1143,14 @@ impl MpvView {
             if done {
                 Ok(format!("{pw}x{ph} → {path}"))
             } else {
-                Err("写 PNG 失败".into())
+                Err("NEMO-MPV-106 写 PNG 失败".into())
             }
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn snapshot_to(&self, _path: &str) -> Result<String, String> {
-        Err("非 macOS 平台无原生视图".into())
+        Err("NEMO-MPV-106 非 macOS 平台无原生视图".into())
     }
 
     /// 把一帧 IOSurface 直接塞进 `layer.contents`（零拷贝上屏）。

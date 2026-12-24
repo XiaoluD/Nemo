@@ -137,7 +137,7 @@ function setupWatch() {
       })();
     }
   } catch (e) {
-    nativeBridge && nativeBridge.postMessage({ action: 'jslog', msg: 'setupWatch: ' + e.message });
+    webLog('setupWatch: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 

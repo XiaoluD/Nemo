@@ -21,7 +21,9 @@ pub fn data_root(app: &AppHandle) -> PathBuf {
 /// 可写覆盖层：`/playlists/*` 优先从这里读。
 pub fn playlists_dir(app: &AppHandle) -> PathBuf {
     let d = data_root(app).join("playlists");
-    let _ = std::fs::create_dir_all(&d);
+    if let Err(e) = std::fs::create_dir_all(&d) {
+        data_dir_unwritable(&d, &e);
+    }
     d
 }
 
@@ -34,8 +36,18 @@ pub fn recording_root(app: &AppHandle) -> PathBuf {
         Some(p) => PathBuf::from(p),
         None => default_recording_root(),
     };
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        data_dir_unwritable(&dir, &e);
+    }
     dir
+}
+
+/// 建目录失败的唯一出口：ERROR `NEMO-SYS-011`（字段只记 `path_len`，不把用户目录写进日志）。
+fn data_dir_unwritable(dir: &Path, e: &std::io::Error) {
+    crate::log::error("NEMO-SYS-011", "sys.data_dir.unwritable", format!("创建目录失败：{e}"))
+        .subsystem(crate::log::Subsystem::Sys)
+        .field("path_len", dir.to_string_lossy().len() as u64)
+        .emit();
 }
 
 /// 默认录制根目录：改名「小丑鱼 / Nemo」后是 `~/Movies/小丑鱼`。
@@ -72,8 +84,11 @@ pub fn default_recording_root() -> PathBuf {
 ///   * 只补新目录里还没有的文件，不覆盖新版已经写下的数据；
 ///   * WebKit 目录只在新目录还没有 WebsiteData 时整体复制，避免半新半旧；
 ///   * 任何一步失败都不影响启动（只在 stderr 留一行）。
-pub fn adopt_legacy_data_home() -> Vec<String> {
-    let mut notes = Vec::new();
+/// 返回值：`(行文本, 错误码)`。`None` = 普通 INFO 行（`[paths] 已接管…`）；
+/// `Some("NEMO-SYS-016")` = 接管过程有失败（目录在但一个文件都没能读/写）。
+/// 调用方（`main()`）在 `log::init()` 之后统一落盘（这里 emit 会被「写线程还没起」丢掉）。
+pub fn adopt_legacy_data_home() -> Vec<(String, Option<&'static str>)> {
+    let mut notes: Vec<(String, Option<&'static str>)> = Vec::new();
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return notes;
     };
@@ -88,15 +103,23 @@ pub fn adopt_legacy_data_home() -> Vec<String> {
     if old_data.is_dir() {
         let marker = new_data.join(".legacy-adopted-nemo");
         if !marker.exists() {
-            let n = copy_missing_tree(&old_data, &new_data);
+            let (n, had_err) = copy_missing_tree(&old_data, &new_data);
             if n > 0 {
                 let _ = std::fs::write(
                     &marker,
                     format!("copied {n} files from {}\n", old_data.display()),
                 );
-                notes.push(format!(
-                    "[paths] 已接管旧版应用数据 {n} 个文件（源：{}）",
-                    old_data.display()
+                notes.push((
+                    format!(
+                        "[paths] 已接管旧版应用数据 {n} 个文件（源：{}）",
+                        old_data.display()
+                    ),
+                    None,
+                ));
+            } else if had_err {
+                notes.push((
+                    "[paths] 旧版应用数据接管失败（源不可读或目标不可写），旧数据保持原样".to_string(),
+                    Some("NEMO-SYS-016"),
                 ));
             }
         }
@@ -105,27 +128,54 @@ pub fn adopt_legacy_data_home() -> Vec<String> {
     let new_webkit = home.join("Library").join("WebKit").join("top.wusi321.nemo");
     // 新 WebKit 目录可能已被系统提前建出空壳，所以判据看 WebsiteData 在不在。
     if old_webkit.is_dir() && !new_webkit.join("WebsiteData").exists() {
-        let n = copy_missing_tree(&old_webkit, &new_webkit);
+        let (n, had_err) = copy_missing_tree(&old_webkit, &new_webkit);
         if n > 0 {
-            notes.push(format!(
-                "[paths] 已接管旧版 WebView 存储 {n} 个文件（源：{}）",
-                old_webkit.display()
+            notes.push((
+                format!(
+                    "[paths] 已接管旧版 WebView 存储 {n} 个文件（源：{}）",
+                    old_webkit.display()
+                ),
+                None,
+            ));
+        } else if had_err {
+            notes.push((
+                "[paths] 旧版 WebView 存储接管失败（源不可读或目标不可写）".to_string(),
+                Some("NEMO-SYS-016"),
             ));
         }
     }
     notes
 }
 
-/// 递归复制 `src` 到 `dst`：只补 `dst` 里不存在的文件（已有的一律不覆盖）。返回复制个数。
-fn copy_missing_tree(src: &Path, dst: &Path) -> usize {
-    let Ok(rd) = std::fs::read_dir(src) else { return 0 };
-    let _ = std::fs::create_dir_all(dst);
+/// 递归复制 `src` 到 `dst`：只补 `dst` 里不存在的文件（已有的一律不覆盖）。
+/// 返回 `(复制个数, 是否有读/建目录失败)`。
+fn copy_missing_tree(src: &Path, dst: &Path) -> (usize, bool) {
+    let mut had_err = false;
+    let ok_rd = std::fs::read_dir(src);
+    let rd = match ok_rd {
+        Ok(rd) => rd,
+        Err(_) => {
+            crate::log::warn_code("NEMO-SYS-016", "paths.legacy_adopt.failed", "读取旧数据目录失败")
+                .subsystem(crate::log::Subsystem::Sys)
+                .field("path_len", src.to_string_lossy().len() as u64)
+                .emit();
+            return (0, true);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(dst) {
+        data_dir_unwritable(dst, &e);
+        had_err = true;
+    }
     let mut n = 0usize;
     for e in rd.flatten() {
         let p = e.path();
         let target = dst.join(e.file_name());
         match e.file_type() {
-            Ok(t) if t.is_dir() => n += copy_missing_tree(&p, &target),
+            Ok(t) if t.is_dir() => {
+                let (m, err) = copy_missing_tree(&p, &target);
+                n += m;
+                had_err |= err;
+            }
             Ok(t) if t.is_file() => {
                 if !target.exists() && std::fs::copy(&p, &target).is_ok() {
                     n += 1;
@@ -134,7 +184,7 @@ fn copy_missing_tree(src: &Path, dst: &Path) -> usize {
             _ => {}
         }
     }
-    n
+    (n, had_err)
 }
 
 /// 站点根目录。开发态是仓库里的 `web/`，打包后是 `Contents/Resources/web`。

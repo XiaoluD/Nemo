@@ -128,7 +128,7 @@ done
 if [ -n "$FM_SRC" ]; then
   mkdir -p "$APP/Contents/Frameworks"
   cp -R "$FM_SRC/." "$APP/Contents/Frameworks/"
-  ok "Frameworks 已补齐（libmpv ← $FM_SRC）"
+  ok "Frameworks 已补齐（libmpv ← ${FM_SRC}）"
 else
   bad "未找到 libmpv 的 Frameworks（dev 壳会没有内嵌内核：原生壳里画面镂空、只剩 <video> 报错）"
 fi
@@ -170,6 +170,12 @@ if [ "$FS_PROBE" = 1 ] || [ "$HOTKEY_TEST" = 1 ] || [ "$REC_PROBE" = 1 ] || [ "$
     fi
   fi
 fi
+# 日志体系探针（P1）：**无条件**挂上（不依赖上面几个 --xxx-probe），因为下面「壳内自检」里
+# 第 ③ 条断言每次都要核一个真机导出的诊断包（见 main.rs 的 spawn_diag_probe）。
+# 信道是**专用**文件 /tmp/kt-diag-probe（不是通用的 kt-smoke.env）：那个文件被中断的
+# 冒烟残留时，正常启动会「悄悄在 ~/Downloads 导一个包」；main.rs 的 diag_probe_requested
+# 要求这个文件内容为 NEMO_SMOKE_DIAG=1 且 120 秒内写过，读完即删（QA A-10）。
+printf 'NEMO_SMOKE_DIAG=1\n' > /tmp/kt-diag-probe
 open -n "$APP" || { echo "open 失败" >&2; exit 1; }
 
 PORT_OK=0
@@ -282,6 +288,50 @@ if [ -n "$STRUCT" ]; then
 else
   bad "没有菜单结构自述行（menu::log_top_titles 没跑到）"
 fi
+
+# ---------- 3b. 日志体系（P1）：三条从进程外能看见的事实 ----------
+# ① 启动自述：`[boot] 上次异常退出 …` / `[boot] 上次正常退出 …` 必须落进 tick.log。
+#    这一行同时证明了两件事：日志写线程起来了，崩溃/异常退出检测在启动时真的跑过。
+if echo "$NEW" | grep -q "\[boot\] 上次"; then
+  ok "启动自述已落盘（$(echo "$NEW" | grep -o "\[boot\] 上次[^\"]*" | head -1 | cut -c1-70)）"
+else
+  bad "tick.log 里没有 [boot] 上次 … 行（崩溃/异常退出检测没跑或日志没起来）"
+fi
+
+# ② 结构化主日志：`logs/nemo.jsonl` 里必须出现**每次启动必写**的那两样东西 ——
+#    启动自述行 `boot.session.check`（log/crash.rs::check_last_session，干净首启也写）
+#    与 `schema_version:1`（每行都带，格式版本对了才说明这份 jsonl 是新格式）。
+#    只看 tick.log 证明不了 jsonl 这条权威链路是通的 —— 两份落盘走的是不同文件。
+#    （曾用 `web.js.error|NEMO-` 当判据：干净首启根本不产带码行，那条断言必然红，QA B-04）
+JSONL="$HOME/Library/Application Support/top.wusi321.nemo/logs/nemo.jsonl"
+if [ -f "$JSONL" ] && grep -q '"event":"boot.session.check"' "$JSONL" \
+   && grep -q '"schema_version":1' "$JSONL"; then
+  ok "nemo.jsonl 已有启动自述行 schema_version=1（boot.session.check $(grep -c '"event":"boot.session.check"' "$JSONL") 行）"
+else
+  bad "nemo.jsonl 里没有 boot.session.check / schema_version=1（jsonl 链路没通？${JSONL}）"
+fi
+
+# ③ 诊断包：探针（NEMO_SMOKE_DIAG）在启动 4s 后按 `diag-export` 同一条路导出一次，
+#    结果行 `[diag-probe] 通过 path=<zip>` 落进 tick.log。这里从进程外用 unzip -l 核包结构：
+#    必须含 meta.json（自监控 + 环境）与 logs/nemo.jsonl（主日志）。
+DIAG_PKG=""
+DEADLINE=$(( $(date +%s) + 30 ))
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  PART=$(tail -n +"$((BEFORE+1))" "$DATA" 2>/dev/null || true)
+  DIAG_PKG=$(echo "$PART" | grep -o "\[diag-probe\] 通过 path=.*" | head -1 | sed 's/.*path=//')
+  [ -n "$DIAG_PKG" ] && break
+  sleep 1
+done
+if [ -n "$DIAG_PKG" ] && [ -f "$DIAG_PKG" ] \
+   && unzip -l "$DIAG_PKG" 2>/dev/null | grep -q "meta.json" \
+   && unzip -l "$DIAG_PKG" 2>/dev/null | grep -q "logs/nemo.jsonl"; then
+  ok "诊断包结构正确（meta.json + logs/nemo.jsonl）：$(basename "$DIAG_PKG")"
+else
+  PART=$(tail -n +"$((BEFORE+1))" "$DATA" 2>/dev/null || true)
+  bad "诊断包没等到或结构不对（[diag-probe] 行：$(echo "$PART" | grep -o "\[diag-probe\].*" | head -1)；path=${DIAG_PKG:-无}）"
+fi
+# 冒烟产物不留在用户下载目录（包本身在第 ③ 条已经验完）
+[ -n "$DIAG_PKG" ] && [ -f "$DIAG_PKG" ] && rm -f "$DIAG_PKG"
 
 # ---------- 4. 中继与安全边界 ----------
 step "中继 /ysp /seg"
@@ -486,6 +536,8 @@ fi
 # 录制样本服务：脱离脚本也活着，必须显式收掉（不然下次 8099 被占，样本服务起不来）
 pkill -f "http.server 8099" 2>/dev/null
 rm -f /tmp/kt-rec-sample.ts
+rm -f /tmp/kt-smoke.env  # 日志探针无条件用到它，所以收尾一律清（不只是开了 --xxx-probe 时）
+rm -f /tmp/kt-diag-probe  # 诊断包探针的专用信道（A-10）：没被 App 取走也要清掉，免得残留
 if [ "$KEEP" = 0 ]; then
   pkill -f "MacOS/nemo" 2>/dev/null
 fi

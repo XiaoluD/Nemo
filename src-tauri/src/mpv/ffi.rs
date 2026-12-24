@@ -243,18 +243,33 @@ pub fn load() -> Option<&'static Lib> {
             match unsafe { Lib::open(&path) } {
                 Ok(lib) => {
                     let v = unsafe { (lib.mpv_client_api_version)() };
-                    eprintln!(
-                        "[mpv] 已加载 {}（client api {}.{}）",
+                    let msg = format!(
+                        "已加载 {}（client api {}.{}）",
                         path.display(),
                         v >> 16,
                         v & 0xffff
                     );
+                    eprintln!("[mpv] {msg}");
+                    crate::log::info("mpv.libmpv.loaded", msg)
+                        .subsystem(crate::log::Subsystem::Mpv)
+                        .emit();
                     return Some(lib);
                 }
-                Err(e) => eprintln!("[mpv] 加载 {} 失败: {e}", path.display()),
+                Err(e) => {
+                    let msg = format!("加载 {} 失败: {e}", path.display());
+                    eprintln!("[mpv] {msg}");
+                    crate::log::warn_code("NEMO-MPV-104", "mpv.libmpv.missing", msg)
+                        .subsystem(crate::log::Subsystem::Mpv)
+                        .field("path_len", path.to_string_lossy().len() as u64)
+                        .emit();
+                }
             }
         }
-        eprintln!("[mpv] 未找到 libmpv，内嵌播放器disabled（外部播放器仍可用）");
+        let msg = "未找到 libmpv，内嵌播放器disabled（外部播放器仍可用）";
+        eprintln!("[mpv] {msg}");
+        crate::log::warn_code("NEMO-MPV-104", "mpv.libmpv.missing", msg)
+            .subsystem(crate::log::Subsystem::Mpv)
+            .emit();
         None
     })
     .as_ref()

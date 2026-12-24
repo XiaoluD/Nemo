@@ -484,7 +484,7 @@ function setupEpgGrid() {
       egShowDetail(info.start, info.stop, info.title, info.rowIdx);
     });
   } catch (e) {
-    nativeBridge && nativeBridge.postMessage({ action: 'jslog', msg: 'setupEpgGrid: ' + e.message });
+    webLog('setupEpgGrid: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 setupEpgGrid();

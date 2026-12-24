@@ -33,12 +33,29 @@ struct Ctx {
 
 /// 起服务。返回实际端口（固定端口被占时退回随机端口，功能照常，只是设置重新开始记）。
 pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io::Result<StaticServer> {
+    start_inner(root, overlay, app).map_err(|e| {
+        // 静态服务起不来 = 窗口没有 URL 可加载，属于启动级失败：ERROR + 稳定码
+        crate::log::error("NEMO-SYS-015", "http.start.failed", format!("静态服务启动失败：{e}"))
+            .subsystem(crate::log::Subsystem::Http)
+            .legacy_line(format!("[http] 静态服务启动失败：{e}"))
+            .emit();
+        eprintln!("[http] 静态服务启动失败：{e}");
+        e
+    })
+}
+
+fn start_inner(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io::Result<StaticServer> {
     let ctx = Arc::new(Ctx { root, overlay, app });
 
     let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)) {
         Ok(l) => l,
         Err(e) => {
-            log(&format!("固定端口 {PREFERRED_PORT} 不可用（{e}），退回随机端口"));
+            let msg = format!("固定端口 {PREFERRED_PORT} 不可用（{e}），退回随机端口");
+            eprintln!("[http] {msg}");
+            crate::log::warn_code("NEMO-SYS-010", "http.port.fallback", msg.clone())
+                .subsystem(crate::log::Subsystem::Http)
+                .legacy_line(format!("[http] {msg}"))
+                .emit();
             TcpListener::bind(("127.0.0.1", 0))?
         }
     };
@@ -53,7 +70,13 @@ pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io:
                     Ok(c) => {
                         let ctx = Arc::clone(&ctx);
                         std::thread::spawn(move || {
-                            let _ = handle(c, &ctx);
+                            if let Err(e) = handle(c, &ctx) {
+                                // 连接级错误（对端提前断开等）只进 DEBUG：默认 INFO 级不落盘，
+                                // 但诊断模式/排查时看得到（A-11③：原来是 `let _ =` 全吞）。
+                                crate::log::debug("http.conn.error", format!("连接处理出错：{e}"))
+                                    .subsystem(crate::log::Subsystem::Http)
+                                    .emit();
+                            }
                         });
                     }
                     Err(e) => log(&format!("accept 失败: {e}")),
@@ -66,6 +89,16 @@ pub fn start(root: PathBuf, overlay: PathBuf, app: tauri::AppHandle) -> std::io:
 
 fn log(msg: &str) {
     eprintln!("[http] {msg}");
+    // 走兼容层：tick.log 行文本 `[http] {msg}` 一字不改，jsonl 里归到 http 子系统
+    crate::log::legacy(&format!("[http] {msg}")).emit();
+}
+
+/// `safe_join` 拒绝：WARN `NEMO-SYS-018`。字段只记 `path_len`，**不把原路径写进日志**。
+fn reject_path(rel: &str) {
+    crate::log::warn_code("NEMO-SYS-018", "http.request.rejected", "请求路径越界，已拒绝")
+        .subsystem(crate::log::Subsystem::Http)
+        .field("path_len", rel.len() as u64)
+        .emit();
 }
 
 fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
@@ -128,7 +161,14 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         match fetch_text(&raw) {
             Ok(body) => return respond_cors(stream, 200, "text/plain; charset=utf-8", body.as_bytes(), head_only),
             Err(e) => {
-                log(&format!("epgrelay 失败 {raw}: {e}"));
+                // 旧版只 eprintln（.app 的 stderr 没人看得到 → 黑洞），现在落盘 + 稳定码
+                let msg = format!("epgrelay 失败 {raw}: {e}");
+                eprintln!("[http] {msg}");
+                crate::log::error("NEMO-EPG-301", "epg.fetch.failed", msg.clone())
+                    .subsystem(crate::log::Subsystem::Epg)
+                    .legacy_line(format!("[http] {msg}"))
+                    .field("url_len", raw.len() as u64)
+                    .emit();
                 return respond_cors(stream, 502, "text/plain; charset=utf-8", e.as_bytes(), head_only);
             }
         }
@@ -178,14 +218,35 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
 
     // 覆盖层优先：`/playlists/xxx.json` 在用户目录里更新过就用新的。
     let mut file: Option<PathBuf> = None;
+    let mut rejected = false;
     if let Some(rest) = rel.strip_prefix("/playlists/") {
-        if let Some(p) = crate::paths::safe_join(&ctx.overlay, rest) {
-            if p.is_file() {
-                file = Some(p);
+        match crate::paths::safe_join(&ctx.overlay, rest) {
+            Some(p) => {
+                if p.is_file() {
+                    file = Some(p);
+                }
+            }
+            None => {
+                rejected = true;
+                reject_path(rest);
             }
         }
     }
-    let file = match file.or_else(|| crate::paths::safe_join(&ctx.root, &rel).filter(|p| p.is_file())) {
+    if file.is_none() {
+        match crate::paths::safe_join(&ctx.root, &rel) {
+            Some(p) => {
+                if p.is_file() {
+                    file = Some(p);
+                }
+            }
+            None => {
+                if !rejected {
+                    reject_path(&rel);
+                }
+            }
+        }
+    }
+    let file = match file {
         Some(f) => f,
         None => return respond(stream, 404, "text/plain; charset=utf-8", b"not found", head_only),
     };

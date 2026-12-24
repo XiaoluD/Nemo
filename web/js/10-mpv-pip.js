@@ -126,9 +126,30 @@ function stopMpvRectWatch() {
   if (typeof VideoGeometry !== 'undefined') VideoGeometry.stop();
 }
 
+/* 播放操作 id（日志体系 P1 / QA B-03）：`op_` + 6 位小写 hex。
+ * 为什么在网页侧生产：bridge.rs 只读 `msg["op_id"]`，原生 new_op_id() 没有生产调用点，
+ * 而「同一轮播放的 play → loadfile → 首帧超时」必须挂在同一个 id 下才 grep 得成一串
+ * （A11：同 op_id 下 ≥2 行）。一轮播放一个新 id：换台即换 id，下一轮不串。
+ * 6 位 hex 只是「同一次会话内可区分」，不是安全随机 —— 取不到 crypto 就退 Math.random。 */
+let mpvOpId = '';
+
+function mpvNewOpId() {
+  const b = new Uint8Array(3);
+  let seeded = false;
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(b);
+      seeded = true;
+    }
+  } catch (_) { seeded = false; }
+  if (!seeded) for (let i = 0; i < 3; i++) b[i] = Math.floor(Math.random() * 256);
+  return 'op_' + Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 async function mpvPlay(url) {
   mpvOn = true;
   mpvPaused = false;
+  mpvOpId = mpvNewOpId();   // 新一轮播放：换新 id（同轮内的 loadfile / 超时由原生沿用这个值）
   // 上一台的画面参数立刻作废：原生侧要等新流解析出 SPS/PMT 才会再报，
   // 这段空窗期（几百毫秒到几秒）里如果留着旧值，流信息面板会显示上一台的分辨率。
   window.__mpvMedia = null;
@@ -136,7 +157,7 @@ async function mpvPlay(url) {
   // VideoGeometry.start() 内部会 getBoundingClientRect（强制一次布局），列表有
   // 六百多个频道时这一步是实打实的毫秒；放在 play 前面等于把它加到
   // 「点了台名 → 内核开始拉流」上。start() 已带首份契约，不必再 syncMpvRect。
-  const firing = mpvCall('play', { url });
+  const firing = mpvCall('play', { url, op_id: mpvOpId });
   startMpvRectWatch();
   await firing;
   // hwdec 与画质档都不再「每次换台无条件重发」：两者都会让 mpv 重建视频链，
@@ -181,7 +202,8 @@ function absChannelUrl(url) {
 }
 
 // 原生 → 网页 的回调入口（main.swift 用 evaluateJavaScript 调它）
-window.__mpv = function (kind, text) {
+// 第三参 code 只在 kind==='fail' 时可能有（P1 #7：mpv 侧 emit_code("fail", msg, code)）。
+window.__mpv = function (kind, text, code) {
   if (kind === 'firstframe') {
     setOverlay(null);
     bus.emit(EV.firstFrame);   // 只报事实：控制条淡出计时由 50-bindings 的 bindAll 订阅 pbWake（分层约束，10 不能调上层函数）
@@ -228,6 +250,19 @@ window.__mpv = function (kind, text) {
       stateW.tlsDowngrade(relayUrl);
       toast('这条线路的 https 握手失败，已改用 http 重试');
       mpvPlay(httpUrl);
+      return;
+    }
+    /* 带错误码的 fail（日志体系 P1 / QA B-02：首帧超时 NEMO-MPV-101 等）：后端同时
+       emit("nemo-err", 六键)，由 00-errors 的监听器画报障卡（标题 + 一句人话 + 恢复动作
+       + 报障码 · 事件 ID）。这里**不再**发 playbackFailed 的纯文本提示 —— 两者都发，
+       用户会同时看到 toast 和卡片，同一件事说两遍。
+       兜底：nemo-err 因故没来（例如这次没带 eventId）时，500ms 后自己按码表画一张 ——
+       「报障码 + 事件 ID」是用户唯一要抄的东西，卡片不能缺席。不带 code 的旧路径不动。 */
+    if (code) {
+      setTimeout(function () {
+        if (typeof errCardCodeShown === 'function' && errCardCodeShown() === code) return;
+        if (typeof nemoErrCard === 'function') nemoErrCard({ code: code, message: text });
+      }, 500);
       return;
     }
     // 只报事实：补救（换线路/给提示）由播放层订阅 playbackFailed 处理

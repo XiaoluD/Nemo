@@ -16,6 +16,7 @@ mod bridge;
 mod dock;
 #[cfg(target_os = "macos")]
 mod hotkeys;
+mod log;
 mod menu;
 mod mpv;
 mod paths;
@@ -43,8 +44,22 @@ static FS_LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 fn main() {
     // 改名迁移（旧 bundle id top.wusi321.kaitai → top.wusi321.nemo）：必须在 Builder 建立、
     // WebView 创建之前跑完 —— WebView 一起来就会按新目录读 localStorage，晚了就读到空的了。
-    for note in paths::adopt_legacy_data_home() {
+    let adopt_notes = paths::adopt_legacy_data_home();
+    // 日志时序：warm（预初始化 hook 会用到的东西）→ init（起写线程）→ install（装崩溃 hook）。
+    // 必须在 adopt_legacy_data_home **之后**（迁移 notes 要落盘），早于 Builder
+    // （WebView/内核一起来就可能崩，hook 得先就位）。
+    log::crash::warm();
+    log::init();
+    log::crash::install();
+    for (note, code) in &adopt_notes {
         eprintln!("{note}");
+        match code {
+            Some(c) => log::warn_code(c, "paths.legacy_adopt.failed", note.clone())
+                .subsystem(log::Subsystem::Sys)
+                .legacy_line(note.clone())
+                .emit(),
+            None => log::legacy(note).emit(),
+        }
     }
     let mut builder = tauri::Builder::default();
 
@@ -236,6 +251,14 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
 
+            // 日志目录以 app_data_dir() 为准（init 时还没有 AppHandle，用的是 config::data_dir()
+            // 的 HOME 回退路径；两边通常一致，不一致就在这一行校正并写一条 DEBUG）。
+            if let Ok(dir) = app.path().app_data_dir() {
+                log::set_data_root(dir);
+            }
+            // 上次是不是异常退出（崩溃现场 / 会话心跳）：结果落进日志（含 `[boot] 上次异常退出 …` 一行）
+            let _ = log::crash::check_last_session();
+
             // ---- 1. 本地静态服务 ----
             let root = paths::web_root(&handle);
             let overlay = paths::playlists_dir(&handle);
@@ -380,10 +403,17 @@ fn main() {
                 if embedded {
                     if let Ok(ns_window) = win.ns_window() {
                         let app_for_notify = handle.clone();
-                        let notify: Box<dyn Fn(&str, String) + Send + Sync> = Box::new(move |kind, text| {
-                            use tauri::Emitter;
-                            let _ = app_for_notify.emit("mpv", serde_json::json!([kind, text]));
-                        });
+                        let notify: Box<dyn Fn(&str, String, Option<&str>) + Send + Sync> =
+                            Box::new(move |kind, text, code| {
+                                use tauri::Emitter;
+                                // 前端 `window.__mpv(kind, text)` 只读前两参；带 code 时多带一参
+                                // （向后兼容，不在前端改任何订阅）。
+                                let payload = match code {
+                                    Some(c) => serde_json::json!([kind, text, c]),
+                                    None => serde_json::json!([kind, text]),
+                                };
+                                let _ = app_for_notify.emit("mpv", payload);
+                            });
                         match mpv::Player::new(handle.clone(), ns_window, notify) {
                             Some(p) => {
                                 *app.state::<AppState>().player.lock().unwrap() = Some(Arc::new(p));
@@ -409,6 +439,8 @@ fn main() {
             spawn_probe_js(handle.clone());
             #[cfg(target_os = "macos")]
             spawn_rec_probe(handle.clone());
+            #[cfg(target_os = "macos")]
+            spawn_diag_probe(handle.clone());
             // 键盘兜底：菜单 keyEquivalent 在真机不派发（原版同样如此），唯一有效的是进程内拦截。
             // 必须在内嵌视图就位之后装，否则拿不到 NSWindow。
             #[cfg(target_os = "macos")]
@@ -425,8 +457,16 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("启动失败：检查 127.0.0.1:39107 是否被占用、libmpv 是否可加载");
+        .build(tauri::generate_context!())
+        .expect("启动失败：检查 127.0.0.1:39107 是否被占用、libmpv 是否可加载")
+        .run(|_app, event| {
+            use tauri::RunEvent;
+            // 干净退出：ExitRequested / Exit 都标一次（幂等），并把已入队的日志刷盘
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                log::crash::mark_clean_exit();
+                log::flush(300);
+            }
+        });
 }
 
 /// 冒烟探针的参数信道：环境变量 → `/tmp/kt-smoke.env`。
@@ -485,6 +525,73 @@ fn spawn_switch_probe(app: tauri::AppHandle) {
             None => bridge::append_line(&app, "[smoke] 内核不可用，换台探针跳过"),
         }
     });
+}
+
+/// 诊断包导出探针（只给冒烟脚本用，正常启动不生效）。
+///
+/// 为什么要探针：诊断包导出只有两条真实入口 —— 设置页那颗按钮（点台没法脚本化，
+/// 见 smoke_param 的注释）与 `diag-export` 这个 bridge action（由网页发起）。
+/// 走的是**同一条实现** `log::diag::export_with`，所以这一步验到的就是用户点按钮
+/// 时会走的那条路；判据（`tools/smoke/tauri-shell.sh` 第 ③ 条）用 `unzip -l` 从
+/// 进程外核包结构：必须含 `meta.json` 与 `logs/nemo.jsonl`。
+///
+/// **专用信道** `/tmp/kt-diag-probe`（不是通用的 `/tmp/kt-smoke.env`，见
+/// `diag_probe_requested` 的注释）：
+///   `echo "NEMO_SMOKE_DIAG=1" > /tmp/kt-diag-probe`
+/// 结果行：`[diag-probe] 通过 path=<zip 全路径>` / `[diag-probe] 失败 <原因>`
+#[cfg(target_os = "macos")]
+fn spawn_diag_probe(app: tauri::AppHandle) {
+    if !diag_probe_requested() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 等等网页层把 web.js.error / 面包屑写进来，包里的东西才有代表性
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        match crate::log::diag::export_with(&app, Some("NEMO-SYS-001"), &[]) {
+            Ok(p) => bridge::append_line(&app, &format!("[diag-probe] 通过 path={}", p.display())),
+            Err(e) => bridge::append_line(&app, &format!("[diag-probe] 失败 {e}")),
+        }
+    });
+}
+
+/// 诊断包探针的**专用**信道（QA A-10）：`/tmp/kt-diag-probe`，读完即删。
+///
+/// 为什么不走通用的 `/tmp/kt-smoke.env`：那是好几个探针共用的，脚本被中断时它会残留；
+/// 而这个探针一旦被触发，4 秒后就会往 `~/Downloads` 写一个诊断包 —— 正常的启动不该
+/// 因为上一次冒烟的残留文件变成「悄悄导出一个包」。所以另开一个**只给它用**的文件，
+/// 并且三条都满足才算数：
+///   1. 内容里明确有一行 `NEMO_SMOKE_DIAG=1`；
+///   2. 文件在最近 120 秒内被写过（脚本刚写完就 `open` 的窗口够用；旧残留不算）；
+///   3. 触发过就**立刻删掉**（一次冒烟只导一次，哪怕脚本中途挂了）。
+/// 环境变量那条路保留（手动排查/调试时可以直接给）。
+#[cfg(target_os = "macos")]
+fn diag_probe_requested() -> bool {
+    const CHAN: &str = "/tmp/kt-diag-probe";
+    if std::env::var("NEMO_SMOKE_DIAG")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Ok(meta) = std::fs::metadata(CHAN) else { return false };
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_secs() <= 120)
+        .unwrap_or(false);
+    if !fresh {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(CHAN) else { return false };
+    if !text.lines().any(|l| l.trim() == "NEMO_SMOKE_DIAG=1") {
+        return false;
+    }
+    if let Err(e) = std::fs::remove_file(CHAN) {
+        // 删不掉只是多留一份残留（下次有 120s 时效兜着），不阻断本次导出
+        eprintln!("[diag-probe] 清信道文件失败: {e}");
+    }
+    true
 }
 
 /// 全屏**往返**探针（只给冒烟脚本用，正常启动不生效）。

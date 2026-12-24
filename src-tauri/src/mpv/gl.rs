@@ -220,6 +220,13 @@ pub struct GlCtx {
 // CGL 上下文本身不是线程安全的，但我们的约束更强：只在渲染线程里创建、只用在这条线程上。
 unsafe impl Send for GlCtx {}
 
+/// GL 初始化各步失败的统一出口：WARN + `NEMO-MPV-106`（字段记 `rc` / `status`）。
+/// 不在这里弹错误卡：真正的「渲染起不来」由 `render_loop` 汇成一条 ERROR 报给网页。
+fn gpu_fail(msg: impl Into<String>) -> crate::log::LogRecord {
+    crate::log::warn_code("NEMO-MPV-106", "mpv.render.init_failed", msg)
+        .subsystem(crate::log::Subsystem::Mpv)
+}
+
 impl GlCtx {
     /// 建 3.2 core 离屏上下文并置为 current。失败返回 None（调用方据此回退软件渲染）。
     pub fn new() -> Option<GlCtx> {
@@ -228,13 +235,17 @@ impl GlCtx {
         let mut npix: i32 = 0;
         let rc = unsafe { CGLChoosePixelFormat(attrs.as_ptr(), &mut pf, &mut npix) };
         if rc != 0 || pf.is_null() {
-            eprintln!("[mpv] GPU: CGLChoosePixelFormat 失败 rc={rc}");
+            gpu_fail("GPU: CGLChoosePixelFormat 失败")
+                .field("rc", rc as i64)
+                .emit();
             return None;
         }
         let mut ctx: CGLContextObj = std::ptr::null_mut();
         let rc = unsafe { CGLCreateContext(pf, std::ptr::null_mut(), &mut ctx) };
         if rc != 0 || ctx.is_null() {
-            eprintln!("[mpv] GPU: CGLCreateContext 失败 rc={rc}");
+            gpu_fail("GPU: CGLCreateContext 失败")
+                .field("rc", rc as i64)
+                .emit();
             unsafe { CGLDestroyPixelFormat(pf) };
             return None;
         }
@@ -295,7 +306,10 @@ impl GlCtx {
         for _ in 0..RING {
             let ios = unsafe { make_surface(w, h) };
             if ios.is_null() {
-                eprintln!("[mpv] GPU: IOSurfaceCreate 失败（{w}x{h}）");
+                gpu_fail(format!("GPU: IOSurfaceCreate 失败（{w}x{h}）"))
+                    .field("w", w as i64)
+                    .field("h", h as i64)
+                    .emit();
                 break;
             }
             let mut tex: u32 = 0;
@@ -316,7 +330,9 @@ impl GlCtx {
                     0,
                 );
                 if rc != 0 {
-                    eprintln!("[mpv] GPU: CGLTexImageIOSurface2D 失败 rc={rc}");
+                    gpu_fail("GPU: CGLTexImageIOSurface2D 失败")
+                        .field("rc", rc as i64)
+                        .emit();
                 } else {
                     glGenFramebuffers(1, &mut fbo);
                     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -329,7 +345,9 @@ impl GlCtx {
                     );
                     let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
                     if status != GL_FRAMEBUFFER_COMPLETE {
-                        eprintln!("[mpv] GPU: IOSurface FBO 不完整 status=0x{status:X}");
+                        gpu_fail(format!("GPU: IOSurface FBO 不完整 status=0x{status:X}"))
+                            .field("status", status as i64)
+                            .emit();
                     } else {
                         good = true;
                     }
@@ -352,7 +370,10 @@ impl GlCtx {
             }
         }
         if ok == 0 {
-            eprintln!("[mpv] GPU: IOSurface 环形缓冲一块都没建起来");
+            gpu_fail("GPU: IOSurface 环形缓冲一块都没建起来")
+                .field("w", w as i64)
+                .field("h", h as i64)
+                .emit();
         }
         // 让下一帧从第 0 块开始（fbo_for 里先 +1 再取模）
         self.cur = RING - 1;
