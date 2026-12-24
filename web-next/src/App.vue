@@ -13,7 +13,7 @@ import { loadChannels } from '@/lib/m3u'
    79% 是白色主体，直接用就会在浅色主题下只剩一个小红点（见 lib/ink.js）。 */
 import { logoSrc } from '@/lib/ink.js'
 
-/* ---------- 数据：开发期从 /legacy/playlists/cctv.m3u 读（与旧前端同一份文件） ---------- */
+/* ---------- 数据：开发期从 /legacy/playlists/nemo.m3u 读（与旧前端同一份文件） ---------- */
 const channels = ref([])
 const loadErr = ref('')
 const brandIcon = '/legacy/icons/icon-192.png'   // 走 dev 中间件，别写成静态 src（Vite 会当模块解析）

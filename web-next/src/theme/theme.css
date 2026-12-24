@@ -12,6 +12,10 @@
  *   P6  换皮：token 不再是「与 A 版逐值相同」，而是按对比度审计重算（见下方 @theme 注释）
  *
  * 一条纪律：P5 全绿之后**才**允许改值。等价搬迁阶段任何视觉差异都是 bug，无法与换皮区分。
+ *
+ * ⚠️ 动手前先读 DESIGN.md（§0.5 任务索引）：色值只加在皮肤块、组件只用语义 token；
+ *   状态色淡底用 var(--color-X-soft)（在 :root，不进 @theme）；改后跑 bash tools/test/run.sh
+ *   （含 tokens.lint 7 类 + 皮肤色板 10 组 × 22 条 + vendor 新鲜度），再 cd web-next && npm run build:all。
  */
 
 @import "tailwindcss/utilities.css" layer(utilities);
@@ -175,6 +179,24 @@
   --ease-out: cubic-bezier(.2, 0, 0, 1);
 }
 
+/* 状态色淡底（2026-12-20 收敛为三个 token，一律 12%）：原来 6 / 12 / 18% 三档散落——
+   标签（.tag-g / .tag-o）18%、胶囊（.now-live / .scope-live）12%、弱提示
+   （.row.just-changed / .row.changed / .danger-zone）6%。三档并存等于「状态淡底」
+   没有唯一答案，新代码只能抄就近的一处、然后抄错。现在只记一条规则：
+   **状态色作文字时，淡底一律 var(--color-X-soft)**，不写百分比。
+
+   为什么在 :root 而不在 @theme：这是**派生**令牌（color-mix 从 ok/warn/danger 算），
+   与 EPG-SKIN 那组同一做法（color-mix 令牌都在 :root 上推导）。放进 @theme 时
+   Tailwind 会给它预生成一份写死的 hex 兜底（用浅色的 ok/warn/danger 算），深色下那份
+   兜底是错的；而且 @theme 是给工具类用的命名空间，派生值不该进去。
+   color-mix 以 transparent 混，叠在什么底上就跟着什么底走（浅色深色同一公式），
+   所以深色块不需要另给值。压在视频上的 .tv-live 不走这一套（底是画面不是表面）。 */
+:root {
+  --color-ok-soft: color-mix(in srgb, var(--color-ok) 12%, transparent);
+  --color-warn-soft: color-mix(in srgb, var(--color-warn) 12%, transparent);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+}
+
 /* 深色：同名 token 换值，与 A 版 html[data-theme='dark'] 对齐 */
 html[data-theme='dark'] {
   --color-bg: #0e1014;
@@ -183,7 +205,12 @@ html[data-theme='dark'] {
   --color-line: rgba(255, 255, 255, 0.09);
   --color-line-strong: rgba(255, 255, 255, 0.18);
   --color-ink: #e9ecf0;
-  --color-ink-2: #98a2b3;
+  /* 2026-12-20：ink-2 #98a2b3 → #a2abbb。旧值压 surface-2（#1f2530）只有 5.97，
+     而 surface-2 上的次级文字是真实落点（节目块 .eg-block、成员行 .watch-member、
+     空态按钮 .ec-btn、帮助块 .bt-helpbox）。提到 6.65 后另外三处一并更稳
+     （surface 7.46 / sidebar 7.90 / bg 8.23），与 ink（ΔE 24.5）和 ink-3（ΔE 10.6）
+     的层级反而更清楚（原 ink-2↔ink-3 只有 7.2）。青瓷 / 靛蓝深色沿用这一份，一起过线。 */
+  --color-ink-2: #a2abbb;
   /* 深色下也有一处不过：ink-3 #7e8798 在表面 2 #1f2530 上 4.25:1（.src-tag「内置」、
      空态文案都吃这条）。#868f9f → 4.72:1，仍比 ink-2 暗一档，层级关系不变。 */
   --color-ink-3: #868f9f;
@@ -270,7 +297,9 @@ html[data-skin='graphite'][data-theme='dark'] {
   --color-line: rgba(255, 255, 255, 0.1);
   --color-line-strong: rgba(255, 255, 255, 0.2);
   --color-ink: #F0F3F7;
-  --color-ink-2: #A6AFBC;
+  /* 2026-12-20：ink-2 #A6AFBC → #B2B9C5（压 surface-2 #2C313A 由 5.90 升到 6.62）。
+     顺带把 ink-2↔ink-3 的 ΔE 从 4.1 拉到 8.0——原先两档只差一点点，层级发糊。 */
+  --color-ink-2: #B2B9C5;
   --color-ink-3: #9BA4B2;
   --color-brand: #93B4E0;
   --color-on-brand: #1A1D22;
@@ -318,7 +347,8 @@ html[data-skin='paper'][data-theme='dark'] {
   --color-line: rgba(255, 255, 255, 0.09);
   --color-line-strong: rgba(255, 255, 255, 0.18);
   --color-ink: #F5EFE2;
-  --color-ink-2: #B5AE9C;
+  /* 2026-12-20：ink-2 #B5AE9C → #B9B3A2（压 surface-2 #362B1A 由 6.26 升到 6.61）。 */
+  --color-ink-2: #B9B3A2;
   --color-ink-3: #A49D8C;
   --color-brand: #E8834A;
   --color-on-brand: #221A0D;
@@ -894,7 +924,7 @@ html[data-theme='dark'] .cat-sel { color-scheme: dark; }
   100% { transform: scaleY(1); }
 }
 .now-live { flex: none; display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
-  background: color-mix(in srgb, var(--color-danger) 12%, transparent); color: var(--color-danger);
+  background: var(--color-danger-soft); color: var(--color-danger);
   font-size: 11px; font-weight: 750; letter-spacing: .04em; line-height: 1.45; }
 .now-bar { display: block; height: 4px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--color-ink) 10%, transparent); }
@@ -2553,8 +2583,8 @@ html[data-theme='dark'] {
 .watch-mode-card b { font-size: 13px; display: block; margin-bottom: 4px; }
 .watch-mode-card p { font-size: 11px; color: var(--color-ink-2); line-height: 1.6; margin: 0; }
 .tag-g, .tag-o { font-size: var(--text-micro); border-radius: var(--radius-player); padding: 1px 8px; margin-left: 4px; vertical-align: 1px; }
-.tag-g { background: color-mix(in srgb, var(--color-ok) 18%, transparent); color: var(--color-ok); }
-.tag-o { background: color-mix(in srgb, var(--color-warn) 18%, transparent); color: var(--color-warn); }
+.tag-g { background: var(--color-ok-soft); color: var(--color-ok); }
+.tag-o { background: var(--color-warn-soft); color: var(--color-warn); }
 .watch-room-sub {
   display: flex; align-items: center; gap: 10px;
   font-size: 12px; color: var(--color-ink-2); margin-bottom: 10px;
@@ -3968,7 +3998,13 @@ html[data-layout=cinema] {
    只覆写品牌色四件套，bg/surface/ink 沿用 default 那一套 ——
    这两套是「换色相」，不是 graphite/paper 那种「换整盘材质」。
    浅色与深色必须分开给值：#37d6c6 在白底上做文字色只有 2.1:1，
-   所以浅色档压到 #0f8f84（白底 4.8:1）。这一条是硬约束，不能省。
+   所以浅色档压到 #0d786f（白底 5.34:1）。这一条是硬约束，不能省。
+   ⚠️ 2026-12-20 浅色品牌 #0f8f84 → #0d786f：旧值在白底只有 3.97:1（原注释写「4.8:1」
+   算错了，那是拿深色档的 #37d6c6 对照白底之外的东西估的），品牌色作文字的真实落点
+   全在 4.5 线下：surface 3.98 / 侧栏 3.46 / surface-2 3.50 / brand-soft 淡底 3.56，
+   作底配白字（on-brand）也只有 3.98。换成 #0d786f 后：surface 5.34 / 侧栏 4.64 /
+   surface-2 4.69 / brand-soft 淡底 4.72 / 白字压品牌底 5.34，22 条判据全过。
+   色相没动（青绿），只压亮度；brand-from/to 是渐变装饰端点，不随动。
    选择器带 html 前缀：与 graphite/paper 同一写法，也为了稳压 :root,:host
    里的浅色默认值（那条是 (0,1,0)，html[attr] 是 (0,1,1)）。
    ⚠️ 2026-12-17 14:10 浅色 on-brand 改实写 #fff：原先写 var(--kt-on-dark)，而
@@ -3977,8 +4013,8 @@ html[data-layout=cinema] {
    .ai-msg.user / .ctl.on.hq-sharp …）全退回继承色（深字压深底，实测靛蓝 2.4:1）。
    ------------------------------------------------------------ */
 html[data-skin=celadon] {
-  --color-brand: #0f8f84;
-  --color-brand-soft: #0f8f8417;
+  --color-brand: #0d786f;
+  --color-brand-soft: #0d786f17;
   --color-on-brand: #ffffff;
   --color-brand-from: #17a094;
   --color-brand-to: #0a6b62;
@@ -5472,7 +5508,7 @@ body.settings-view .settings-head {
   margin-top: 6px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-ok) 12%, transparent);
+  background: var(--color-ok-soft);
   color: var(--color-ok);
   font-size: 12px;
   font-weight: 500;
@@ -5482,7 +5518,7 @@ body.settings-view .settings-head {
 .row-label.has-live .scope-tag { display: none; }
 .row { transition: background var(--dur-slow) var(--ease-out), box-shadow var(--dur-slow) var(--ease-out); }
 .row.just-changed {
-  background: color-mix(in srgb, var(--color-ok) 6%, transparent);
+  background: var(--color-ok-soft);
   box-shadow: inset 3px 0 0 var(--color-ok);
 }
 /* 侧栏页脚回声 */
@@ -5869,7 +5905,7 @@ details.adv .settings-section { border: 0; border-top: 1px solid var(--color-lin
 .danger-zone {
   border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--color-danger) 6%, transparent);
+  background: var(--color-danger-soft);
   overflow: hidden;
 }
 .danger-zone[hidden] { display: none; }
@@ -5955,7 +5991,7 @@ details.adv .settings-section { border: 0; border-top: 1px solid var(--color-lin
 .row-reset:hover { opacity: 1; background: var(--color-surface-2); color: var(--color-ink); }
 .row.changed .row-reset:hover { color: var(--color-ok); }
 .row.changed:not(.just-changed) {
-  background: color-mix(in srgb, var(--color-ok) 6%, transparent);
+  background: var(--color-ok-soft);
   box-shadow: inset 3px 0 0 var(--color-ok);
 }
 
@@ -6474,7 +6510,7 @@ html[data-skin='celadon'] {
   --skin-art-pos: center bottom;
   --skin-art-repeat: no-repeat;
   /* f3 底托厚边：三边 1px 淡线 + 底缘 3px 青釉实线 + 底部一抹品牌渐变 */
-  --skin-frame-color: #0f8f84;
+  --skin-frame-color: #0d786f;
 }
 html[data-skin='celadon'][data-theme='dark'] {
   --skin-art-bg: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%20400%20210'%20preserveAspectRatio%3D'xMidYMid%20slice'%3E%3Cdefs%3E%3ClinearGradient%20id%3D'm'%20x1%3D'0'%20y1%3D'0'%20x2%3D'0'%20y2%3D'1'%3E%3Cstop%20offset%3D'0'%20stop-color%3D'%234fb8ad'%2F%3E%3Cstop%20offset%3D'1'%20stop-color%3D'%232c7d76'%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20d%3D'M0%20142%20Q%2046%20100%2096%20128%20T%20190%20112%20T%20290%20134%20T%20400%20118%20V%20210%20H%200%20Z'%20fill%3D'url(%23m)'%20opacity%3D'.10'%2F%3E%3Cpath%20d%3D'M0%20166%20Q%2070%20128%20142%20154%20T%20268%20146%20T%20400%20162%20V%20210%20H%200%20Z'%20fill%3D'url(%23m)'%20opacity%3D'.15'%2F%3E%3Cpath%20d%3D'M0%20188%20Q%2092%20164%20186%20180%20T%20318%20174%20T%20400%20184%20V%20210%20H%200%20Z'%20fill%3D'%234fb8ad'%20opacity%3D'.18'%2F%3E%3Cg%20fill%3D'none'%20stroke%3D'%234fb8ad'%20stroke-width%3D'.7'%20opacity%3D'.14'%3E%3Cpath%20d%3D'M0%20150%20Q%2046%20108%2096%20136%20T%20190%20120%20T%20290%20142%20T%20400%20126'%2F%3E%3Cpath%20d%3D'M0%20174%20Q%2070%20136%20142%20162%20T%20268%20154%20T%20400%20170'%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D'318'%20cy%3D'42'%20r%3D'14'%20fill%3D'none'%20stroke%3D'%234fb8ad'%20opacity%3D'.12'%20stroke-width%3D'.8'%2F%3E%3Ccircle%20cx%3D'318'%20cy%3D'42'%20r%3D'6'%20fill%3D'%234fb8ad'%20opacity%3D'.10'%2F%3E%3C%2Fsvg%3E");

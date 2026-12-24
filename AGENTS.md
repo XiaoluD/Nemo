@@ -10,6 +10,7 @@
 | 你要改的东西 | 必读 | 关键禁令 |
 |---|---|---|
 | `web/`（网页 UI/逻辑） | `docs/ui-contract.md` | 新抽屉必须 settings-scrim 同构 + 关闭走 closeDrawer + hideAllDrawers 登记；禁止第二套选中态；禁止硬编码色 |
+| 样式 / 配色 / 字号 / 图标 / 皮肤 / 布局（`web-next/src/theme/theme.css` 与 `web-next/src/**/*.vue`） | `DESIGN.md`（§0.5 任务索引：9 项任务 → 章节，别整篇读） | 只用 `var(--color-*)` 等语义 token；裸 hex / 档外字号圆角 / 字符当图标 = 0；状态色淡底用 `var(--color-X-soft)`；色值只加在 `theme.css` 皮肤块；改色后 `node --test tools/test/skin-palette.test.js`（10 组 × 22 条 + ΔE）；改完 `bash tools/test/run.sh` 到全绿；改 `web-next/src` 必须 `npm run build:all` 并一起提交 `web/vendor/b-*.js` + `b-manifest.json` |
 | `src-tauri/`（Rust / Tauri 2 外壳） | `docs/architecture.md` | 快捷键三步法缺一静默失效（`menu.rs` + `cmds.on` + `hotkeys.rs` 的 `CMD_KEYS`）；新桥 action 必登记 `docs/bridge-actions.json` + `bridge.rs`（`tools/test/run.sh` 三方比对）；动 `mpv/` / 渲染必真机看画面 |
 | 一起看 / 桥消息 | `docs/architecture.md` §二 | mpv 视图垫在网页层**下方**，抽屉/弹层天然压住画面（旧 `mpvCall('overlay')` 已整体退役，别再加回来）；`watch-win` 走 bridge 内层 op |
 | 构建与发版 | `docs/validation-map.md`、`docs/architecture.md` §四 | 禁止任何构建命令 `| grep` 吞退出码；版本号三处一致（tag = `tauri.conf.json` = `Cargo.toml`），macOS 发版唯一入口 `scripts/package-macos.sh <ver>` |
@@ -18,7 +19,7 @@
 
 ```bash
 for f in web/js/*.js; do node --check "$f" || break; done   # JS 语法（1 秒；45 个经典脚本）
-bash tools/test/run.sh                 # 单测 + 耦合闸门 + 菜单接线 + 桥/state/存储契约（约 1 秒；node ≥ 22，零 npm 依赖）
+bash tools/test/run.sh                 # 单测 + 耦合闸门 + 菜单接线 + 桥/state/存储契约 + 视觉闸门（tokens.lint / b-visual.lint / icons.lint / 皮肤色板 / vendor 新鲜度）（约 1 秒；node ≥ 22，零 npm 依赖）
 bash tools/smoke/run-web.sh            # 页面契约冒烟 29 项（需 playwright-core；约 4 分钟；CI 用 SMOKE_VISUAL=0）
 bash tools/smoke/tauri-shell.sh        # 动了 src-tauri：debug 构建 + 包 .app 上屏 + 探针（--hotkey-test / --fs-probe / --rec-probe / --play-probe）
 bash tools/smoke/run-all.sh            # 发版前：连真 App（127.0.0.1:39107）跑原生能力用例
@@ -31,6 +32,20 @@ node tools/smoke/watch-pair.js         # 动了 watch / 桥消息时追加
 - Rust：本机工具链在 `~/.cargo/bin`，默认 PATH 里没有时先 `export PATH="$HOME/.cargo/bin:$PATH"`；改动 Rust 先 `cargo check --manifest-path src-tauri/Cargo.toml`（Windows 端已于 2026-12-16 停止支持，CI 只跑 `macos-15`）
 - Rust `#[ignore]` 测试 19 条（需网络 / 本地视频 / 联网流）：`cargo test --manifest-path src-tauri/Cargo.toml -- --ignored`——`cargo test` 默认不跑，发版前有网环境手动补跑一次（见 `docs/nemo-test-cases.md` TC-REL-09）
 - 构建后核对产物 mtime / 退出码（防管道吞退出码误装旧包）
+
+## AI 闭环：GOALS 块读法（2026-12-23 增）
+
+`bash tools/test/run.sh` 末尾固定打印机器可读块（只 grep 这两类行，别通读全日志）：
+
+```bash
+bash tools/test/run.sh 2>&1 | grep '^goal \|^VERDICT'
+# goal 1 label="coupling.js（文件级耦合）" cmd="node tools/test/coupling.js" hint="…"
+# VERDICT: PASS ｜ FAIL open=<n>
+```
+
+闭环（照 `anthropics/rattle` 的 `skills/` 循环）：读 `goal` 行 → 先跑它给的 `cmd` 单独复现 → 按 `hint` 定位文档/源码 → **一次只消一条** → 重跑整套 → `VERDICT: PASS` 且退出码 0 才算完。
+不许为变绿改闸门断言 / 删用例；确实过期先说明理由，改了要在交付里明写「改了闸门」。
+信任边界 / 假设 / 不保证清单见 `docs/THREAT-MODEL.md`（动到外部进程、出网、凭据、更新源、AI 端点时同步更新）。
 
 ## 交付纪律
 

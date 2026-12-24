@@ -177,13 +177,13 @@ check('C3', 'AI 服务商预设 6 项（含自定义）', () => {
 check('C4', 'EPG 兜底源与内置清单头（三源）', () => {
   const epg = read('web/js/33-epg-domain.js');
   must(epg.includes('EPG_FALLBACK_URL') && epg.includes('fanmingming/live'), '缺 fanmingming 兜底');
-  const m3u = read('web/playlists/cctv.m3u');
+  const m3u = read('web/playlists/nemo.m3u');
   const head = m3u.split('\n')[0];
   const urls = (head.match(/https?:\/\/[^\s"]+/g) || []);
   must(urls.length === 3, `清单头 EPG 地址 ${urls.length} 条，应为 3`);
   const n = (m3u.match(/^#EXTINF/gm) || []).length;
-  must(n === 63, `内置央视源 ${n} 台，应为 63`);
-  return `3 源 EPG · 内置源 ${n} 台`;
+  must(n === 132, `内置默认源 ${n} 行，应为 132（96 个频道：海外 6（CGTN 六语 + 纪录，与央视频合并）+ 央视频 24 + 卫视 35 + 地方台 31 → 96；卫视直连/备用 6 + 央视频投屏 24）`);
+  return `3 源 EPG · 内置源 ${n} 行`;
 });
 check('C5', '默认设置关键值（README/手册口径）', () => {
   const s = read('web/js/01-settings.js');

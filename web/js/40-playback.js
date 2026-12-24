@@ -29,22 +29,53 @@ function failedPlayUrls() {
  *    超时这台机器上的观察值见 docs/tauri2-parity-audit.html §9。 */
 let connectTimer = null;
 
+/* 「投屏」线路冷启动等待令牌（2026-12-23）：每次 playChannel 自增；playCastRoute 的轮询
+ * 在令牌变了（用户切台/重点）后自动作废，不会把旧台的 mpvPlay 补发出去。 */
+let castWaitSeq = 0;
+
+/* 线路短标签（换线按钮用）：央视频中继「央视频」、投屏「投屏」、直连取主机名（去 www.）。
+   认不出返回空串。 */
+function routeHostLabel(u) {
+  const s = String(u || '');
+  if (/\/ysp\/|ysp-[a-z0-9]+\.m3u8/i.test(s)) return '央视频';
+  if (/\/cast\/[a-z0-9]+\.m3u8$/i.test(s)) return '投屏';
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/:?#]+)/i.exec(s);
+  return m ? m[1].replace(/^www\./i, '') : '';
+}
+
 /* 播放信息条上的源切换：当前频道有多个源时显示，点一下换源接着播 */
 function renderSrcSwitch() {
   const box = $('srcSwitch');
   box.innerHTML = '';
   if (!state.current) return;
   // 一比一聚合后同名线路分散在多个 entry：按 normName 跨 entry 收集同频道线路
-  const routes = state.aggregated
+  let routes = state.aggregated
     .filter((a) => normName(a.name) === normName(state.current.name))
     .flatMap((a) => a.items);
+  // 浏览器播放（无内嵌内核）不展示 App 专属线路（投屏 / 未配远程中继的央视频）：
+  // 点了必挂，还会被失败兜底甩到下一条（见 routeNeedsEmbedded 注释）
+  if (!hasEmbeddedPlayer) {
+    const web = routes.filter((it) => !routeNeedsEmbedded(it.ch.url));
+    if (web.length) routes = web;
+  }
   if (routes.length < 2) return;
+
+  /* 2026-12-23：同一源的线路也会重复（默认源给 4 个卫视加了官方 CDN 直连，
+     和 /ysp/ 中继是同源两行）。同源同名只靠序号（「默认源 2」）看不出哪条是哪条，
+     所以同源线路 ≥2 条时把域名拼进按钮文案：直连显示主机名（bestv.cn / cztv.com），
+     中继显示「央视频」。别家源的线路本来就用源名区分，保持原样。 */
+  const perSrc = {};
+  routes.forEach((it) => { perSrc[it.src.name] = (perSrc[it.src.name] || 0) + 1; });
 
   const labelCount = {};
   routes.forEach((it) => {
     let label = it.src.name;
     const q = qualTag(it.ch.name);
     if (q) label += ' · ' + q;
+    if (perSrc[it.src.name] > 1) {
+      const h = routeHostLabel(it.ch.url);
+      if (h) label += ' · ' + h;
+    }
     if (labelCount[label]) {
       labelCount[label] += 1;
       label += ' ' + labelCount[label];
@@ -62,6 +93,7 @@ function renderSrcSwitch() {
 }
 
 function playChannel(ch, src, auto) {
+  castWaitSeq += 1;   // 作废上一条还在等待的投屏冷启动轮询（见 playCastRoute）
   if (!auto) playerFailedUrls = null;   // 主动点击清空失败线路记录；自动换线保留
   stateW.yspRetried(null);   // 每次播放动作都给中继线路一次自动重连额度（见 __mpv fail / 10-mpv-pip）
   // 频道视图播放时带上了所属源：同步高亮 + 修复「上次频道」记录
@@ -134,11 +166,67 @@ function playChannel(ch, src, auto) {
   // 播放地址走 resolvePlayUrl：App 内把央视频地址改到本地中继，网页版原样返回。
   // state.current 仍记原始地址，收藏/历史/换线路都按原地址对得上。
   const playUrl = resolvePlayUrl(ch.url);
+  // 浏览器播放却选到了 App 专属线路（如「上次频道」/收藏里记的是 /cast/ 地址）：
+  // 直接换到同台第一条网页可播的线路，别先撞一次必挂的请求再自动换线
+  if (!hasEmbeddedPlayer && routeNeedsEmbedded(ch.url)) {
+    const webPick = state.aggregated
+      .filter((a) => normName(a.name) === normName(ch.name))
+      .flatMap((a) => a.items)
+      .find((it) => !routeNeedsEmbedded(it.ch.url) && it.ch.url !== ch.url);
+    if (webPick) {
+      playChannel(webPick.ch, webPick.src, auto);
+      return;
+    }
+  }
   if (hasEmbeddedPlayer) {
-    mpvPlay(playUrl);
+    // 投屏线路可能撞上 worker 冷启动（7~18 秒，超过 mpv 15 秒无首帧超时）：先走引导等待
+    if (/\/cast\/[a-z0-9]+\.m3u8$/i.test(playUrl)) playCastRoute(playUrl, ch);
+    else mpvPlay(playUrl);
   } else {
     startBrowserPlay(playUrl);
   }
+}
+
+/* 「投屏」线路（/cast/<台>.m3u8）冷启动引导（2026-12-23，用户要求）。
+ * 为什么不在 mpv 里硬等：worker 首次启动要注册设备 + 换票（实测 7~18 秒，全新数据目录近
+ * 20 秒），超过普通线路 15 秒的无首帧判定。直接把冷启动地址交给 mpv 会被判失败，用户看到
+ * 的就是「投屏一点就报播不了」。这里改成：先问 /cast/index.json（非阻塞；ensure 占着锁时
+ * 它直接回 starting=true）→ 未就绪就亮提示 + 调 /cast/warm 后台预热，每 450ms 轮询直到
+ * ready 再 mpvPlay。提示文案按用户原话。最多等 30 秒，超时仍交 mpv 尝试（投屏线路的
+ * 首帧超时已在 Rust 侧放宽到 40 秒，见 mpv/mod.rs play()）。 */
+async function playCastRoute(playUrl, ch) {
+  const seq = castWaitSeq;
+  const alive = () => seq === castWaitSeq && state.current && state.current.url === ch.url;
+  let ready = false;
+  try {
+    const r = await fetch('/cast/index.json', { cache: 'no-store' });
+    const j = await r.json();
+    ready = !!(j && j.ready);
+  } catch (e) { /* 读不到状态就按未就绪处理，下面走轮询兜底 */ }
+  if (!alive()) return;
+  if (ready) { mpvPlay(playUrl); return; }
+  clearTimeout(connectTimer);   // 别让 350ms 的「正在连接…」把冷启动提示顶掉
+  setOverlay('首次启动，大约需要 15s 左右', '请静坐稍等，请勿频繁切台', false);
+  fetch('/cast/warm', { cache: 'no-store' }).catch(() => {});
+  bus.log('[cast] 投屏 worker 冷启动中，等待就绪后再交给 mpv');
+  const t0 = Date.now();
+  while (alive() && Date.now() - t0 < 30000) {
+    await new Promise((r) => setTimeout(r, 450));
+    if (!alive()) return;
+    try {
+      const r = await fetch('/cast/index.json', { cache: 'no-store' });
+      const j = await r.json();
+      if (j && j.ready) {
+        if (!alive()) return;
+        bus.log('[cast] 投屏 worker 就绪（等待 ' + (Date.now() - t0) + 'ms），开始播放');
+        mpvPlay(playUrl);
+        return;
+      }
+    } catch (e) { /* 下一轮再试 */ }
+  }
+  if (!alive()) return;
+  bus.log('[cast] 等待 worker 就绪超时 30s，仍交给 mpv 尝试');
+  mpvPlay(playUrl);
 }
 
 /* hls.js（541KB）按需加载：只有「浏览器播放 + 非 HLS 原生（Chrome 系）+ m3u8 源」
@@ -314,7 +402,9 @@ function tryNextItemOnFail() {
     .filter((a) => normName(a.name) === normName(state.current.name))
     .flatMap((a) => a.items)
     .filter(
-      (it) => !playerFailedUrls.has(it.ch.url) && /\.(m3u8|mp4)(\?|$)/i.test(it.ch.url)
+      (it) => !playerFailedUrls.has(it.ch.url)
+        && /\.(m3u8|mp4)(\?|$)/i.test(it.ch.url)
+        && !routeNeedsEmbedded(it.ch.url)   // 浏览器模式不换到 App 专属线路（投屏/央视频中继）
     );
   if (!cands.length) return false;
   const it = cands[0];

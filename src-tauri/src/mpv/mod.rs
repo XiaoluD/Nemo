@@ -36,6 +36,24 @@ pub fn available() -> bool {
     ffi::load().is_some()
 }
 
+/// 这条线路要带的 Referer（2026-12-24）。
+///
+/// 长江云（cjyun.org）各市州台的清单与分片都有 Referer ACL：不带认可来源的请求一律
+/// 403（实测荆州/鄂州/孝感/黄冈 新闻综合；之前因此把这三条 1080p 挡在清单外）。
+/// 只按主机点名下发，play() 每次换台都重设（不含的线路写空串清掉），绝不把某个站的
+/// Referer 带给无关的源站。取 https 形态——http/https 两种清单都实测 200。
+fn referer_for(url: &str) -> Option<&'static str> {
+    let rest = url.split("://").nth(1)?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    if host == "cjyun.org" || host.ends_with(".cjyun.org") {
+        Some("https://www.cjyun.org/")
+    } else {
+        None
+    }
+}
+
 /// 当前线程是不是主线程（macOS 上即 AppKit 那条）。
 ///
 /// 为什么需要它：`AppHandle::run_on_main_thread` 是**投递**语义 —— 即使调用方
@@ -480,6 +498,24 @@ impl Player {
         // 「它到底拿到了什么地址」——相对路径 / 被改写的 /ysp / 带错协议，只有这里看得见。
         crate::bridge::append_line(&self.shared.app, &format!("[mpv] loadfile {url}"));
 
+        // 【2026-12-23 · 投屏线路冷启动】/cast/ 线路（App 内置投屏 worker）首次播放要等
+        // worker 换票出清单（首台实测 ~10 秒，带设备冷启已被前端 playCastRoute 挡掉），
+        // 之后才轮到首片。普通线路 15 秒的无首帧判定会把「慢但能播」误判成失败；
+        // 这里把 /cast/ 线路的等待放宽到 40 秒，并把单次网络超时同步放宽（切回普通
+        // 线路时再设回 15，避免把普通线路的失败判定也拖慢）。
+        let cast_route = url.contains("/cast/");
+        let (load_timeout_secs, net_timeout) = if cast_route { (40u64, "40") } else { (15u64, "15") };
+        let nk = ffi::cstr("network-timeout");
+        let nv = ffi::cstr(net_timeout);
+        unsafe { (lib.mpv_set_property_string)(h, nk.as_ptr(), nv.as_ptr()) };
+
+        // Referer 按主机下发（见 referer_for）：需要时带 `Referer: <来源>`，否则清空。
+        // mpv 的 http-header-fields 是列表选项，set_property_string 收逗号分隔的整串。
+        let hdr = referer_for(url).map(|r| format!("Referer: {r}")).unwrap_or_default();
+        let hk = ffi::cstr("http-header-fields");
+        let hv = ffi::cstr(hdr.as_str());
+        unsafe { (lib.mpv_set_property_string)(h, hk.as_ptr(), hv.as_ptr()) };
+
         let (a, b, c) = (ffi::cstr("loadfile"), ffi::cstr(url), ffi::cstr("replace"));
         let argv: [*const std::ffi::c_char; 4] = [a.as_ptr(), b.as_ptr(), c.as_ptr(), std::ptr::null()];
         let rc = unsafe { (lib.mpv_command)(h, argv.as_ptr()) };
@@ -489,10 +525,10 @@ impl Player {
             self.shared.emit("fail", msg);
             return;
         }
-        self.arm_load_timeout();
+        self.arm_load_timeout(load_timeout_secs);
     }
 
-    /// 15 秒没有首帧就报一次失败。
+    /// 超时没有首帧就报一次失败（普通线路 15 秒；/cast/ 投屏线路 40 秒，见 play()）。
     ///
     /// Swift 版有这件事（`MpvPlayer.swift` 的 `loadTimeout`，12 秒），移植时漏了。漏掉的代价：
     /// 一条连得上但一直不上画面的源，会让网页的「正在连接…」永远挂着 —— 用户拿不到
@@ -504,11 +540,11 @@ impl Player {
     ///   2. 超时**不掐播放**（不置 playing=false、不隐藏视图）。Swift 版超时会 `stop`，
     ///      这里如果照做，一条 16 秒才出画面的台会被自己掐死；现在的做法是只报事实，
     ///      真出画面时 `firstframe` 会把提示清掉 —— 误判可以自愈。
-    fn arm_load_timeout(&self) {
+    fn arm_load_timeout(&self, secs: u64) {
         let seq = self.shared.load_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let shared = Arc::clone(&self.shared);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep(Duration::from_secs(secs));
             if shared.load_seq.load(Ordering::SeqCst) != seq {
                 return; // 又换台了，这次等待作废
             }
@@ -517,11 +553,11 @@ impl Player {
             }
             crate::bridge::append_line(
                 &shared.app,
-                &format!("[mpv] loadfile 后 15 秒没有首帧（load_seq={seq}），报失败但不掐流"),
+                &format!("[mpv] loadfile 后 {secs} 秒没有首帧（load_seq={seq}），报失败但不掐流"),
             );
             shared.emit(
                 "fail",
-                "15 秒内没有出画面——源站可能已下线、限速，或这条线路当前拥堵。".to_string(),
+                format!("{secs} 秒内没有出画面——源站可能已下线、限速，或这条线路当前拥堵。"),
             );
         });
     }
@@ -1662,5 +1698,17 @@ mod tests {
         assert!(!slot.claim(), "已有回调在途时不该再派发");
         slot.release();
         assert!(slot.claim(), "回调结束后必须能重新抢");
+    }
+
+    /// Referer 只认长江云系主机（cjyun.org 及其子域），别的主机一律不带给。
+    #[test]
+    fn referer_only_for_cjyun_hosts() {
+        assert_eq!(referer_for("https://jingzhou-live21.cjyun.org/10085/s10085-jingzhou-tv01.m3u8?auth_key=x"),
+                   Some("https://www.cjyun.org/"));
+        assert_eq!(referer_for("http://cjyun.org/x.m3u8"), Some("https://www.cjyun.org/"));
+        assert_eq!(referer_for("https://evilcjyun.org/x.m3u8"), None);
+        assert_eq!(referer_for("https://ali-m-l.cztv.com/channels/lantian/channel10/1080p.m3u8"), None);
+        assert_eq!(referer_for("http://127.0.0.1:39107/cast/cctv1.m3u8"), None);
+        assert_eq!(referer_for("/cast/cctv1.m3u8"), None);
     }
 }

@@ -10,6 +10,7 @@
 //! 第 1 步不能懒加载：origin 一变 localStorage 就整片失效（Swift 版 2026-11-30 踩过）。
 
 mod ai;
+mod cast;
 mod bridge;
 #[cfg(target_os = "macos")]
 mod dock;
@@ -248,6 +249,8 @@ fn main() {
             // 中继的日志要进同一份 tick.log：GUI 进程的 stderr 是黑洞，
             // 而「切台耗时花在中继的哪一段」只能靠真机操作时的读数（见 relay::note）。
             relay::attach_log(handle.clone());
+            // 投屏 worker 预热：后台懒起（不阻塞窗口），失败静默、用时再按需重拉。
+            cast::warmup(root.clone(), paths::data_root(&handle));
             let server = static_server::start(root, overlay, handle.clone())?;
             let url = format!("http://127.0.0.1:{}/index.html", server.port);
 

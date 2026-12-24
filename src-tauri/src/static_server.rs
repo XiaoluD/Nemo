@@ -147,6 +147,26 @@ fn handle(stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
     }
 
+    // ---- 央视频投屏 worker：/cast/<台>.m3u8 → 302 到内置 python worker 的回环端口 ----
+    // 只认路径前缀；worker 分片地址由 worker 自己按 Host 头生成（127.0.0.1:<worker端口>），
+    // 这里不搬字节。见 cast.rs 文件头。
+    if target.starts_with("/cast/") {
+        let web_root = ctx.root.as_path();
+        let data_root = crate::paths::data_root(&ctx.app);
+        return match crate::cast::reply(target, web_root, &data_root) {
+            Some(crate::cast::Reply::Redirect(loc)) => respond_redirect(stream, 302, &loc),
+            Some(crate::cast::Reply::Json(body)) => {
+                respond_cors(stream, 200, "application/json; charset=utf-8", body.as_bytes(), head_only)
+            }
+            Some(crate::cast::Reply::Error(code, msg)) => {
+                respond_cors(stream, code, "text/plain; charset=utf-8", msg.as_bytes(), head_only)
+            }
+            Some(crate::cast::Reply::NotFound) | None => {
+                respond(stream, 404, "text/plain; charset=utf-8", b"not found", head_only)
+            }
+        };
+    }
+
     // ---- 静态文件 ----
     let (path_part, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
@@ -186,6 +206,16 @@ fn respond(
     write_resp(&mut stream, status, mime, body, head_only, false)
 }
 
+/// 302 跳转（只给 /cast/ 用：把清单请求交给内置投屏 worker 的回环端口）。
+fn respond_redirect(mut stream: TcpStream, status: u16, location: &str) -> std::io::Result<()> {
+    let reason = if status == 302 { "Found" } else { "OK" };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nLocation: {location}\r\n         Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\n         Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.flush()
+}
+
 fn respond_cors(
     mut stream: TcpStream,
     status: u16,
@@ -211,6 +241,8 @@ fn write_resp(
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        302 => "Found",
         _ => "OK",
     };
     let mut head = format!(

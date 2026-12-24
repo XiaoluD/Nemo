@@ -35,7 +35,7 @@ export function parseM3U(text, sourceName = '默认源') {
   return out
 }
 
-export async function loadChannels(url = '/legacy/playlists/cctv.m3u') {
+export async function loadChannels(url = '/legacy/playlists/nemo.m3u') {
   const res = await fetch(url, { cache: 'no-store' })
   if (!res.ok) throw new Error(`清单加载失败 ${res.status}`)
   return parseM3U(await res.text())

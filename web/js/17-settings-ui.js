@@ -920,11 +920,37 @@ function bindSettingsUI() {
   // 「服务端点」区块：一起看服务地址 / 一起看网页地址 / 央视频中继地址（界面里的唯一配置入口，保存即生效）
   bindEndpointSection(syncers);
 
-  // 设置面板里的「更新播放源」：关面板后在侧边栏底部状态区看进度
-  $('setUpdateSources').addEventListener('click', () => {
-    const b = $('update');
-    setSettingsOpen(false);
-    if (!b.hidden) b.click();
+  /* 设置面板里的「更新播放源」（2026-12-23 改）：
+     以前是关掉设置视图再点隐藏 #update，进度写进早已删除的 #updStatus —— 用户体感就是
+     「点完直接跳回播放页，不知道有没有在更新」。现在留在设置页，把进度就地写在按钮这一行下面。
+     更新范围与隐藏按钮同口径：启用中且带远程地址的源（停用源不拉）。 */
+  $('setUpdateSources').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const row = btn.closest ? btn.closest('.row') : null;
+    let box = $('setUpdateStatus');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'setUpdateStatus';
+      box.className = 'src-msg';
+      box.setAttribute('role', 'status');
+      box.style.marginTop = '6px';
+      box.style.whiteSpace = 'pre-wrap';
+      if (row && row.parentNode) row.parentNode.insertBefore(box, row.nextSibling);
+      else if (row) row.appendChild(box);
+    }
+    const remote = (typeof enabledSources === 'function' ? enabledSources() : [])
+      .filter((s) => s && s.url);
+    btn.disabled = true;
+    box.textContent = remote.length
+      ? '准备更新：' + remote.map((s) => s.name).join(' / ')
+      : '没有可更新的远程源（内置源随包发布，不参与更新）';
+    try {
+      if (remote.length && typeof runSourceUpdate === 'function') {
+        await runSourceUpdate(remote, box);
+      }
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // 关于里的「检查更新」：不关面板，直接把结果写进版本详情

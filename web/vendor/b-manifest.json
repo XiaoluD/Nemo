@@ -15,8 +15,8 @@
       }
     },
     "b-sidebar.js": {
-      "sha256": "99772edbd631a1290f666236256ddbcdb537d896ea331f9900fe652e2877fddd",
-      "bytes": 16867,
+      "sha256": "a450e48d1e3903796706ee7e70268647c1916b0881374e2982c505434c7ec5fd",
+      "bytes": 17422,
       "inputs": {
         "src-tauri/tauri.conf.json": "0232c26cc756d0c489a34ec7b01540cd8e5aa83cf0fb951065427844b86e8792",
         "web-next/package-lock.json": "07df8b7055ff4a3f009b867beb620f984ebe56e00781d55665376b51547a97b8",
@@ -24,7 +24,7 @@
         "web-next/src/components/ChanLogo.vue": "80ea1a6b25704fe890fd28e98ae746923a7284c73d73d2d447ac9fc832846fb0",
         "web-next/src/components/Sidebar.vue": "fea236db3fd278c8cb5e67a773744da60b744b468165e22656cc131dbbce4293",
         "web-next/src/entries/sidebar.js": "2264e3ae3a8526442e38bc9256f10dc3271ef04bd809cff4c7f6c5d4e6126a0a",
-        "web-next/src/lib/ink.js": "10c10fe9df717d19ce734fed1d41703dfbec001a161ea495ed015068899da317",
+        "web-next/src/lib/ink.js": "137f1e20d54b648989abceb14ab67bf1785a243136fc6b63e733f2ad3124534c",
         "web-next/src/lib/theme.js": "049d1ffec1ff926c7b16eb40e3c3ca0fd1ffb924704a42b19bc0a276b706dbc1",
         "web-next/vite.lib.config.js": "e9757de978c77dbeca52adf25a232f6e1b6c15a1fd0e3277c00b8beee71d8094"
       }
@@ -59,13 +59,13 @@
       }
     },
     "b-theme.css": {
-      "sha256": "ce49aa508946f4cf650b711a1d21faac8a75e598fb82d36a818124fe7399999d",
-      "bytes": 206366,
+      "sha256": "4fba908fb6a410ba8fe7069a26cf81e80cb7d71d9a4961c44879bb30d0fa6486",
+      "bytes": 205945,
       "inputs": {
         "web-next/index.html": "cdb4674b35c4e9e754fdc1100678e67a21872f01d8f4c439f02e63d1caca885e",
         "web-next/package-lock.json": "07df8b7055ff4a3f009b867beb620f984ebe56e00781d55665376b51547a97b8",
         "web-next/package.json": "63f972ca50b8972f5fc76ff992ab82bca4e92468ad6ede03e0b843c83be1276e",
-        "web-next/src/App.vue": "5455497de0683a53b147ab6e4dfaa53f8e9461afcded19548cfe265539531db5",
+        "web-next/src/App.vue": "abee0d00d4261041088085ee3bc8062a8c78ff0cf1462c3b448eddcd32f834fb",
         "web-next/src/components/ChanLogo.vue": "80ea1a6b25704fe890fd28e98ae746923a7284c73d73d2d447ac9fc832846fb0",
         "web-next/src/components/NowBar.vue": "1c7eb7b2da6a33b1bbed1a4af661967ace748b78a81d16ccb40ac56c36c42311",
         "web-next/src/components/Screen.vue": "c57a9ea051d848e97b193d37f1eec27628f89f1e5bf3a35c1e844b39d0eef031",
@@ -88,13 +88,13 @@
         "web-next/src/entries/sidebar.js": "2264e3ae3a8526442e38bc9256f10dc3271ef04bd809cff4c7f6c5d4e6126a0a",
         "web-next/src/entries/stage.js": "f6a452134d95d4c705ab5c41497d30b1917a7331021f0c4a697e2b410fe20084",
         "web-next/src/entries/topbar.js": "738f76039a4c71cf5713d265cfb4eb7a676ed38bdec1daec6e40af3ef84f33dc",
-        "web-next/src/lib/ink.js": "10c10fe9df717d19ce734fed1d41703dfbec001a161ea495ed015068899da317",
-        "web-next/src/lib/m3u.js": "372e32356b61b08bb32bc21c25b8083929f2eb6dcad97052ae195e5f25365c10",
+        "web-next/src/lib/ink.js": "137f1e20d54b648989abceb14ab67bf1785a243136fc6b63e733f2ad3124534c",
+        "web-next/src/lib/m3u.js": "e39eda5d2ee393876149da2f9becc427f7b2eaefeb8a7c9f84d5b73a5f76dc88",
         "web-next/src/lib/theme.js": "049d1ffec1ff926c7b16eb40e3c3ca0fd1ffb924704a42b19bc0a276b706dbc1",
         "web-next/src/lib/utils.ts": "14300d758170c270c75b057f38fedb3793a5920ea872f0477e29fb131185e8a7",
         "web-next/src/main.js": "ae6eb9de53e72b97ee4c88fe88d2e982bf060266b2b82a0aa29ec859fa342019",
         "web-next/src/style.css": "8729d1b4236a78d4e7fa1c8189448b7790a0563f64f510a18aab59fbbe1232d6",
-        "web-next/src/theme/theme.css": "1fb101bcf2a012c0bb4d0e78c695e13dd0d3d4218d1ac28cfb38740d99099ba6",
+        "web-next/src/theme/theme.css": "63c649f79dae75a0844cb1ef7cb10f0c41443e3c69a7f7cad23c23dfce1d06cc",
         "web-next/vite.theme.config.js": "652a657a628424d778c91dc2ce4132d256fa4254c6bfee53dceb72568068718f"
       }
     }

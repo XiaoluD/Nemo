@@ -12,11 +12,16 @@
  *   · 对比度审计（/tmp/skin-audit.js）只问「读不读得清」，不问「两档像不像」。
  * 所以判定要换个问法：**同一块 token 在两档之间的感知距离够不够**。
  *
- * 三组判据：
- *   A 可读性 —— 每档每组 mode 内部 19 条对比度（口径同项目：正文 4.5、ink-2 6.4、ink-3 4.6）
- *   B 可辨识 —— 三档两两的 bg / sidebar / brand 必须 ΔE ≥ 4.5 / 4.5 / 4（CIE76，3 以下不可辨）
+ * 四组判据（2026-12-20 扩到 10 组 × 22 条，此前只有 6 块 × 19 条）：
+ *   A 可读性 —— 每组 mode 内部 22 条对比度（口径同项目：正文 4.5、ink-2 6.4、ink-3 4.6）
+ *   B 可辨识 —— 材质三档两两的 bg / sidebar / brand 必须 ΔE ≥ 4.5 / 4.5 / 4（CIE76，3 以下不可辨）
+ *   B2 可辨识（色相皮肤）—— celadon / indigo 的 brand 与 default 的 ΔE ≥ 4
  *   C 结构   —— 皮肤深色块必须覆盖浅色块的全部 token
  *              （少一个就会掉回浅色值：黑底上出现白卡，且只在「皮肤+深色」时出现）
+ *
+ * 2026-12-20 为什么扩：旧版 SKINS 只登记 default / graphite / paper 三档 × 浅深 6 块，
+ * 青瓷 / 靛蓝四块在闸门下面（规范 v1.1 的 10 组穷举审计才抓到 celadon.light 品牌色 5 条
+ * 不过、5 个深色组 ink-2 on surface-2 不过）。补进闸门后这两类缺陷不可能再静默回归。
  *
  * 用法: node --test tools/test/skin-palette.test.js     （tools/test/run.sh 第 1 段自动扫到）
  */
@@ -58,13 +63,46 @@ const SKINS = {
   'paper.dark': block("html[data-skin='paper'][data-theme='dark']"),
 };
 
-/* ---------- 颜色计算 ---------- */
-function rgb(v) {
-  assert.ok(/^#[0-9a-fA-F]{3,8}$/.test(v), '需要 hex，拿到「' + v + '」');
-  let h = v.slice(1);
-  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
-  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+/* 色相皮肤（celadon / indigo）只覆写品牌四件套（brand / on-brand / brand-soft /
+   from / to），bg / surface / ink 沿用 default 同明暗那一块 —— 必须**合并**后才是
+   一套完整色板（与主题层真实层叠结果一致）。不合并直接测会缺 token 而假红；
+   合并后深色缺的那几条也会跟着被 A / C 两组判据覆盖到。
+   注意：这两块选择器是不带引号的 html[data-skin=celadon]，与 graphite/paper 写法不同。 */
+for (const [name, sel] of Object.entries({
+  'celadon.light': 'html[data-skin=celadon]',
+  'celadon.dark': 'html[data-skin=celadon][data-theme=dark]',
+  'indigo.light': 'html[data-skin=indigo]',
+  'indigo.dark': 'html[data-skin=indigo][data-theme=dark]',
+})) {
+  const base = SKINS[name.endsWith('.light') ? 'default.light' : 'default.dark'];
+  SKINS[name] = { ...base, ...block(sel), __shadow: base.__shadow };
 }
+
+/* ---------- 颜色计算 ---------- */
+/* 2026-12-20 扩：原来 rgb() 只认 6 位 hex，而 --color-brand-soft 在默认/石墨/宣纸是
+   rgba(...)、在色相皮肤是 8 位 hex。判据要压在淡底上，就必须能带 alpha 解析与合成。 */
+function rgbaOf(v) {
+  const s = String(v).trim();
+  const h = /^#([0-9a-fA-F]{3,8})$/.exec(s);
+  if (h) {
+    let x = h[1];
+    if (x.length === 3) x = x.split('').map((c) => c + c).join('');
+    assert.ok(x.length === 6 || x.length === 8, '需要 3/6/8 位 hex，拿到「' + v + '」');
+    if (x.length === 6) x += 'ff';
+    return [0, 2, 4, 6].map((i) => parseInt(x.slice(i, i + 2), 16) / (i === 6 ? 255 : 1));
+  }
+  const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(s);
+  if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+  assert.fail('无法解析颜色「' + v + '」（只认 hex / rgb() / rgba()）');
+}
+function rgb(v) { return rgbaOf(v).slice(0, 3); }
+/* 半透明底合成：bg 带 alpha 时先叠到实底 base 上（sRGB 逐通道线性插值，与浏览器合成一致），
+   再拿合成后的实色算对比度。第 21 条 brand on brand-soft 走这条路。 */
+function over(bg, base) {
+  const b = rgbaOf(bg), u = rgbaOf(base), a = b[3];
+  return '#' + [0, 1, 2].map((i) => Math.round(b[i] * a + u[i] * (1 - a)).toString(16).padStart(2, '0')).join('');
+}
+const crOver = (fg, bg, base) => cr(fg, over(bg, base));
 const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
 function lum(v) {
   const [r, g, b] = rgb(v).map(lin);
@@ -109,15 +147,22 @@ const AA = [
   ['on-danger', 'danger', 4.5],
   // 这两条不是可读性，是「层级得有」：卡片/侧栏与页面底完全同色 = 结构消失
   ['sidebar', 'bg', 1.02], ['surface', 'bg', 1.02],
+  // ── 2026-12-20 增补 3 条（规范 v1.1 §4 第 20–22 条；每条都有真实落点，无落点不立）──
+  ['brand', 'surface-2', 4.5],                 // hover 态 .screen-btn:hover / .prog-ico:hover
+  ['brand', 'brand-soft', 4.5, 'surface'],     // 选中态 .vbtn.on / .sources .src.on；淡底先按 surface 合成
+  ['ink-2', 'surface-2', 6.4],                 // 节目块 .eg-block / 成员行 .watch-member / .ec-btn / .bt-helpbox
 ];
 
 for (const [name, t] of Object.entries(SKINS)) {
   test('A 可读性 · ' + name, () => {
     const bad = [];
-    for (const [fg, bg, min] of AA) {
+    for (const [fg, bg, min, overBase] of AA) {
       assert.ok(t[fg] && t[bg], name + ' 缺 token：--color-' + (t[fg] ? bg : fg));
-      const v = cr(t[fg], t[bg]);
-      if (v < min) bad.push('--color-' + fg + ' on ' + bg + ' = ' + r2(v) + '（需 ' + min + '）');
+      const v = overBase ? crOver(t[fg], t[bg], t[overBase]) : cr(t[fg], t[bg]);
+      if (v < min) {
+        bad.push('--color-' + fg + ' on ' + bg + (overBase ? ' (over ' + overBase + ')' : '')
+          + ' = ' + r2(v) + '（需 ' + min + '）');
+      }
     }
     assert.deepStrictEqual(bad, [], name + ' 有 ' + bad.length + ' 条不过：\n  ' + bad.join('\n  '));
   });
@@ -156,6 +201,24 @@ for (const mode of ['light', 'dark']) {
     assert.deepStrictEqual(bad, [],
       mode + ' 有两档太像，切了等于没切：\n  ' + bad.join('\n  ')
       + '\n实测：\n  ' + rows.join('\n  '));
+  });
+}
+
+/* ---------- B2 可辨识 · 色相皮肤 ----------
+ * 色相皮肤只换品牌四件套，bg / sidebar 与 default 相同是设计如此（所以不进 B 的两两比较：
+ * 拿 bg 去比它一定 ΔE 0）。但它们必须真的「换了色相」—— 品牌色 ΔE < 4 就等于点了没反应。
+ * 阈值沿用 B 的 brand 档 4。 */
+for (const mode of ['light', 'dark']) {
+  test('B2 可辨识 · 色相皮肤 vs default（' + mode + '）', () => {
+    const bad = [];
+    for (const skin of ['celadon', 'indigo']) {
+      const d = dE(SKINS['default.' + mode].brand, SKINS[skin + '.' + mode].brand);
+      if (d < 4) {
+        bad.push(skin + '.' + mode + ' 的 --color-brand 与 default 的 ΔE 只有 ' + d.toFixed(1)
+          + '（' + SKINS['default.' + mode].brand + ' vs ' + SKINS[skin + '.' + mode].brand + '）');
+      }
+    }
+    assert.deepStrictEqual(bad, [], mode + ' 色相皮肤与默认档品牌色太像：\n  ' + bad.join('\n  '));
   });
 }
 
