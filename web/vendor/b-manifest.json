@@ -15,8 +15,8 @@
       }
     },
     "b-sidebar.js": {
-      "sha256": "088628678831aefa9cc2a2fc66e743f3cc985ef188ac6a2f6742b831e70787c1",
-      "bytes": 17435,
+      "sha256": "0e823b5864caac298a3bfb03e74672178ad35976aecbaf41773c885b7f85923e",
+      "bytes": 17464,
       "inputs": {
         "src-tauri/tauri.conf.json": "1abaf18988b8b8c0bc715c57053adc6e1798c83a06d3cdaafd4f6c3ef6417d4a",
         "web-next/package-lock.json": "07df8b7055ff4a3f009b867beb620f984ebe56e00781d55665376b51547a97b8",
@@ -24,7 +24,7 @@
         "web-next/src/components/ChanLogo.vue": "80ea1a6b25704fe890fd28e98ae746923a7284c73d73d2d447ac9fc832846fb0",
         "web-next/src/components/Sidebar.vue": "fea236db3fd278c8cb5e67a773744da60b744b468165e22656cc131dbbce4293",
         "web-next/src/entries/sidebar.js": "2264e3ae3a8526442e38bc9256f10dc3271ef04bd809cff4c7f6c5d4e6126a0a",
-        "web-next/src/lib/ink.js": "296c5426414267ae6ea7bd1dffc02fc4d6f5499b25cbe40df2c29984e0967420",
+        "web-next/src/lib/ink.js": "ca566a9301a9bea5f3a34cd9bb57b0c305f9ce612631079e2944abaedcf86a6c",
         "web-next/src/lib/theme.js": "049d1ffec1ff926c7b16eb40e3c3ca0fd1ffb924704a42b19bc0a276b706dbc1",
         "web-next/vite.lib.config.js": "e9757de978c77dbeca52adf25a232f6e1b6c15a1fd0e3277c00b8beee71d8094"
       }
@@ -88,7 +88,7 @@
         "web-next/src/entries/sidebar.js": "2264e3ae3a8526442e38bc9256f10dc3271ef04bd809cff4c7f6c5d4e6126a0a",
         "web-next/src/entries/stage.js": "f6a452134d95d4c705ab5c41497d30b1917a7331021f0c4a697e2b410fe20084",
         "web-next/src/entries/topbar.js": "738f76039a4c71cf5713d265cfb4eb7a676ed38bdec1daec6e40af3ef84f33dc",
-        "web-next/src/lib/ink.js": "296c5426414267ae6ea7bd1dffc02fc4d6f5499b25cbe40df2c29984e0967420",
+        "web-next/src/lib/ink.js": "ca566a9301a9bea5f3a34cd9bb57b0c305f9ce612631079e2944abaedcf86a6c",
         "web-next/src/lib/m3u.js": "e39eda5d2ee393876149da2f9becc427f7b2eaefeb8a7c9f84d5b73a5f76dc88",
         "web-next/src/lib/theme.js": "049d1ffec1ff926c7b16eb40e3c3ca0fd1ffb924704a42b19bc0a276b706dbc1",
         "web-next/src/lib/utils.ts": "14300d758170c270c75b057f38fedb3793a5920ea872f0477e29fb131185e8a7",

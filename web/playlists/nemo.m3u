@@ -1,5 +1,10 @@
 #EXTM3U x-tvg-url="https://fastly.jsdelivr.net/gh/fanmingming/live@master/e.xml http://epg.51zmt.top:8000/e.xml https://peterhchina.github.io/iptv/EPG.xml"
-# 小丑鱼 · 精选默认源（97 个频道 / 132 条线路）
+# 小丑鱼 · 精选默认源（99 个频道 / 134 条线路）
+# 2026-12-24 上午（三）：地方台在荆州垄上之后再加两台（同走 cjyun Referer）——
+#   ①松滋综合（长江云官方签名 720p25，s10194-songzi-tv1，参考江汉风/网友同批 key，有效期到 2026-12-31 23:59:59）；
+#   ②公安慢直播（gongan-live21.cjyun.org/10088/s10088-gatv3.m3u8，1080p30 景区摄像头画面，不是公安综合频道——
+#   公安综合 s10088-gatv1 已从长江云后台下架、无签名回 403，台标用长江云 CMS 给该流的官方 icon）；
+#   这两条来自长江云 App 公开接口 app.cjyun.org/video/player/streamlist?site_id=<站>&live_type=1（10088=公安，10194=松滋无记录）；
 # 2026-12-24 上午：删掉东方卫视的 bestv 155 线路（bp-resource-dfl.bestv.cn/155/3，实测画面是静止循环的测试信号），
 #   保留 bestv 148 官方备用线（4K 超高清实时直播，1920×1080）与 /ysp/dfws.m3u8 央视频中继作第二线路；线路总数 133 → 132。
 # 2026-12-24 凌晨（二）：①海外频道再挪入 CGTN / CGTN纪录：补官方直连 1080p（english-livebkali.cgtn.com，实测 1920×1080 4.5Mbps），
@@ -225,6 +230,10 @@ https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8
 https://jingzhou-live21.cjyun.org/10085/s10085-jingzhou-tv01.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-4002f71e0ef95a4231b29a60189d0cdc
 #EXTINF:-1 tvg-id="JingzhouLongshangChannel.cn" tvg-name="荆州垄上" catchup="none" tvg-logo="./logo/tv/%E8%8D%86%E5%B7%9E%E5%9E%84%E4%B8%8A.png" group-title="地方台",荆州垄上
 https://jingzhou-live21.cjyun.org/10085/s10085-jingzhou-tv03.m3u8?auth_key=1798732799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-09c3ee1ed865a613585487a93a6e99b9
+#EXTINF:-1 tvg-id="SongziComprehensiveChannel.cn" tvg-name="松滋综合" catchup="none" tvg-logo="./logo/tv/%E6%9D%BE%E6%BB%8B%E7%BB%BC%E5%90%88.png" group-title="地方台",松滋综合
+https://songzi-live21.cjyun.org/10194/s10194-songzi-tv1.m3u8?auth_key=1798732799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-184c68d0110af87ee97d587e649824b7
+#EXTINF:-1 tvg-id="GonganSlowLive.cn" tvg-name="公安慢直播" catchup="none" tvg-logo="./logo/tv/%E5%85%AC%E5%AE%89%E6%85%A2%E7%9B%B4%E6%92%AD.png" group-title="地方台",公安慢直播
+https://gongan-live21.cjyun.org/10088/s10088-gatv3.m3u8?auth_key=1798732799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-a960453d54292e55f832e305163d72cf
 #EXTINF:-1 tvg-id="ChifengComprehensiveNewsChanel.cn" tvg-name="赤峰新闻综合" catchup="none" tvg-logo="./logo/tv/%E8%B5%A4%E5%B3%B0%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",赤峰新闻综合
 http://play1-qk.nmtv.cn/live/1735546697341033.m3u8
 #EXTINF:-1 tvg-id="JingmenComprehensiveNewsChannel.cn" tvg-name="荆门新闻综合" catchup="none" tvg-logo="./logo/tv/%E8%8D%86%E9%97%A8%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",荆门新闻综合
