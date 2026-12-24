@@ -355,7 +355,7 @@ if [ "$C" = 200 ]; then
     if [ "$ST" = 200 ] && [ "${SZ:-0}" -gt 100000 ]; then
       ok "本地路径：分片 $SEG → 200，$((SZ/1024/1024)) MB（$(file -b /tmp/kt-seg.ts | cut -c1-22)）"
     else
-      bad "分片 $SEG → HTTP $ST，${SZ:-0}B"
+      bad "分片 $SEG → HTTP ${ST}，${SZ:-0}B"
     fi
   else
     bad "清单里没有 /seg/ 改写地址（清单形态不认识，或拿到了 200 的非清单响应）"
