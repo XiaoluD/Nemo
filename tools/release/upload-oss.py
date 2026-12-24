@@ -18,9 +18,15 @@
 
 只传 nemo 主资产与 .sha256；旧名兼容副本 v2.1.3 起已停发。
 
+P0-5（2026-12-24）：latest.json 多一个 `sig` 字段 —— 发布方对 zip 原始字节的 Ed25519 签名
+（128 位 hex）。客户端（src-tauri/src/updater.rs）内嵌公钥离线验签，缺签名一律拒装。
+签名私钥从环境变量 UPDATE_SIGNING_KEY（base64 的 32 字节种子）读；没有它就拒绝上传。
+
 环境变量：
     ALIYUN_OSS_AK / ALIYUN_OSS_SK   RAM 用户（自定义策略只授这个桶的 Get/Put/List）的密钥，
                                     只在 GitHub Actions Secrets 里存，别写进任何文件
+    UPDATE_SIGNING_KEY             更新签名私钥（Ed25519 私钥种子的 base64，32 字节），
+                                    同样只存 GitHub Actions Secrets；脚本会核对它派生的公钥与客户端内嵌公钥一致
     OSS_BUCKET                      默认 xiaochouyu-nemo
     OSS_ENDPOINT                    默认 https://oss-cn-shanghai.aliyuncs.com
     OSS_BASE_URL                    默认 https://{bucket}.{endpoint 主机名}
@@ -29,6 +35,7 @@
 """
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -40,6 +47,10 @@ from pathlib import Path
 DEFAULT_BUCKET = "xiaochouyu-nemo"
 DEFAULT_ENDPOINT = "https://oss-cn-shanghai.aliyuncs.com"
 ASSET = "nemo-full-arm64.zip"
+
+# 与客户端内嵌公钥（src-tauri/src/updater.rs 的 UPDATE_PUBKEY_HEX）必须一致。
+# 两边不一致 = 客户端一定会拒装刚发的包，所以在签名前先核对一次。
+UPDATE_PUBKEY_HEX = "468b9340c7f68db2d127e938846882c069334b28926e7ee58b39db5cd28f896e"
 
 # 一年：releases/{tag}/ 下的对象内容永不改变（tag 不可变），让浏览器 / 代理放心缓存
 IMMUTABLE = "public, max-age=31536000, immutable"
@@ -58,11 +69,47 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def load_signing_key():
+    """读 UPDATE_SIGNING_KEY（base64 的 32 字节 Ed25519 种子）→ 私钥对象。缺/错直接退出。"""
+    raw = os.environ.get("UPDATE_SIGNING_KEY", "").strip()
+    if not raw:
+        die(
+            "缺少 UPDATE_SIGNING_KEY（Ed25519 签名私钥种子的 base64，存 GitHub Actions Secrets）。"
+            "没有签名的 latest.json 会被客户端拒装，故拒绝继续。"
+        )
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        die("缺少 cryptography：python3 -m pip install cryptography")
+    try:
+        seed = base64.b64decode(raw, validate=True)
+    except Exception:
+        die("UPDATE_SIGNING_KEY 不是合法 base64")
+    if len(seed) != 32:
+        die(f"UPDATE_SIGNING_KEY 解码后应为 32 字节种子，实得 {len(seed)} 字节")
+    key = Ed25519PrivateKey.from_private_bytes(seed)
+    pub = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    ).hex()
+    if pub != UPDATE_PUBKEY_HEX:
+        die(
+            f"UPDATE_SIGNING_KEY 派生的公钥（{pub[:16]}…）与客户端内嵌公钥（{UPDATE_PUBKEY_HEX[:16]}…）不一致，"
+            "用它签名客户端会全部拒装，已中止"
+        )
+    return key
+
+
+def sign_path(path: Path, key) -> str:
+    """对文件原始字节做 Ed25519 签名 → 128 位 hex（客户端也是对整个 zip 验签）。"""
+    return key.sign(path.read_bytes()).hex()
+
+
 def endpoint_host(endpoint: str) -> str:
     return endpoint.split("://", 1)[-1].rstrip("/")
 
 
-def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str):
+def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str, signer=None):
     """校验本地资产并算出要写的三个对象。任何一项不对就地退出，不碰网络。"""
     if not re.fullmatch(r"v\d+\.\d+(\.\d+)?([-.+][0-9A-Za-z.-]+)?", tag):
         die(f"tag 格式不对：{tag!r}（要形如 v2.1.2）")
@@ -84,11 +131,14 @@ def plan(tag: str, dist: Path, bucket: str, endpoint: str, base_url: str):
     size = zip_path.stat().st_size
     prefix = f"releases/{tag}"
     base = base_url.rstrip("/")
+    # P0-5：对 zip 原始字节的 Ed25519 签名（客户端内嵌公钥离线验）
+    sig = sign_path(zip_path, signer) if signer is not None else "0" * 128
     manifest = {
         "tag": tag,
         "version": version,
         "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "sha256": have,
+        "sig": sig,
         "size": size,
         "url": f"{base}/{prefix}/{ASSET}",
         # 2.1.4 起应用内更新只认阿里云 OSS 源，客户端会丢弃非 OSS 域名的候选；
@@ -126,12 +176,19 @@ def main():
     args = ap.parse_args()
 
     base_url = args.base_url or f"https://{args.bucket}.{endpoint_host(args.endpoint)}"
-    p = plan(args.tag, Path(args.dist), args.bucket, args.endpoint, base_url)
+    # 正式上传必须有私钥；--dry-run 且没配私钥时用占位 sig（只影响预览）
+    if args.dry_run and not os.environ.get("UPDATE_SIGNING_KEY", "").strip():
+        print("dry-run：未配置 UPDATE_SIGNING_KEY，manifest 的 sig 用占位值（不会真的上传）")
+        signer = None
+    else:
+        signer = load_signing_key()
+    p = plan(args.tag, Path(args.dist), args.bucket, args.endpoint, base_url, signer)
 
     print(f"bucket   : {args.bucket} @ {args.endpoint}")
     print(f"base url : {p['base']}")
     print(f"tag      : {args.tag} (version {p['version']})")
     print(f"asset    : {p['zip_path'].name} · {p['size']} B · sha256 {p['sha256']}")
+    print(f"sig      : {p['manifest']['sig'][:16]}… (ed25519 over zip bytes)")
     for key, payload, _ in p["rows"]:
         shape = f"{len(payload)} B" if isinstance(payload, bytes) else f"{len(payload.read_bytes())} B"
         print(f"  -> {key} ({shape})")

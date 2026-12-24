@@ -27,6 +27,10 @@ libloading = "0.8"
 #   已回退，理由写在 relay/ysp.rs 的 `agent()` 上方，别再重试。）
 ureq = { version = "2", features = ["json", "tls"] }
 
+# 更新包 Ed25519 验签（P0-5）：内嵌公钥离线验签，不依赖网络 / 系统信任库。
+# ring 本来就在 Cargo.lock 里（ureq → rustls → ring 的传递依赖），提为直接依赖不引新 crate。
+ring = "0.17"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # mpv 视图要挂进 NSWindow 的视图树，只能走 Objective-C 运行时。
 objc2 = "0.5"

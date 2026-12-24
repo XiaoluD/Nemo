@@ -50,6 +50,40 @@ impl Default for AppState {
     }
 }
 
+/// 调用方校验的纯函数部分（P0-4）：label 必须是本进程的 `main` / `pip` 窗口，
+/// 且页面 URL 必须落在本进程静态服务的同源 origin（`http://127.0.0.1:<port>` /
+/// `http://localhost:<port>`）。
+///
+/// 为什么还要这一步：capabilities 的 `remote.urls` 只放行固定端口 39107 的页面
+/// （ACL 第一道门）；这里再加一道「调用方窗口 label + 实际端口」检查 ——
+/// ① 端口回退到随机端口时 ACL 已经拒了，双保险；
+/// ② 会议窗 `watch` 加载的是远端会议页（另一个 origin），即便将来 ACL 放错，这里也不让过；
+/// ③ 端口是运行时实际监听值（不是写死的 39107），不会因换端口而误放。
+pub fn caller_allowed(label: &str, url: &str, port: u16) -> bool {
+    if port == 0 || (label != "main" && label != "pip") {
+        return false;
+    }
+    let Ok(u) = url.parse::<tauri::Url>() else { return false };
+    if u.scheme() != "http" {
+        return false;
+    }
+    let host = u.host_str().unwrap_or("");
+    if host != "127.0.0.1" && host != "localhost" {
+        return false;
+    }
+    u.port() == Some(port)
+}
+
+/// 对当前调用窗口做调用方校验（`bridge` / `mpv_call` / `app_update_check` / `win_zoom_toggle` 共用）。
+pub fn verify_caller_window(window: &WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?.to_string();
+    if caller_allowed(window.label(), &url, crate::static_server::port()) {
+        Ok(())
+    } else {
+        Err(format!("forbidden caller: {} {url}", window.label()))
+    }
+}
+
 fn s(v: &Value, key: &str) -> String {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
@@ -73,6 +107,8 @@ pub fn bridge(
     if action.is_empty() {
         return Err("bad request".into());
     }
+    // P0-4：只放行本进程本地页面的调用（见 caller_allowed）
+    verify_caller_window(&window)?;
     // 与 Swift 版一致：每个 action 记一行。这行日志是「网页 ↔ 原生 到底通没通」
     // 的第一现场证据，比事后猜便宜得多。
     eprintln!("[bridge] {action}");
@@ -444,7 +480,16 @@ pub fn bridge(
                     });
                     match r {
                         Ok(()) => {
-                            // 换包脚本已拉起，本进程退出交给它
+                            // 换包脚本已拉起，本进程即将退出。P0-2 同一条收口：先把在途录制
+                            // 停稳、落盘再退（否则换包这一次退出会把正在录的文件硬截断）。
+                            if recording::has_active() {
+                                append_line(&app_log, "[upd] 退出前收口在途录制/转封装（上限 20s）");
+                                let done = recording::shutdown(std::time::Duration::from_secs(20));
+                                append_line(
+                                    &app_log,
+                                    &format!("[upd] 收口{}", if done { "完成" } else { "超时" }),
+                                );
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(300));
                             std::process::exit(0);
                         }
@@ -596,7 +641,12 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
 ///   · `pip` —— 要建窗/搬 NSView，AppKit 必须主线程
 ///   · `render` —— 只读原子量，几十纳秒，没必要多绕一次 IPC
 #[tauri::command(async)]
-pub fn mpv_call(app: AppHandle, msg: Value) -> Result<Value, String> {
+pub fn mpv_call(
+    app: AppHandle,
+    window: WebviewWindow,
+    msg: Value,
+) -> Result<Value, String> {
+    verify_caller_window(&window)?;
     let state = app.state::<AppState>();
     eprintln!("[bridge] mpv(async)");
     handle_mpv(&app, &state, &msg)
@@ -684,6 +734,8 @@ fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String
         .map_err(|e| format!("画中画地址解析失败: {e}"))?;
 
     let win = tauri::WebviewWindowBuilder::new(app, PIP, tauri::WebviewUrl::External(url))
+        // P0-3：画中画窗口同样需要会话 token（垫片信标、投屏状态等敏感请求都要带）
+        .initialization_script(&crate::static_server::token_script())
         .title("画中画")
         .inner_size(480.0, 270.0)
         .min_inner_size(240.0, 135.0)
@@ -1201,7 +1253,8 @@ fn normalize_update_info(msg: &Value) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
-pub fn app_update_check(app: AppHandle) -> Result<Value, String> {
+pub fn app_update_check(app: AppHandle, window: WebviewWindow) -> Result<Value, String> {
+    verify_caller_window(&window)?;
     let current = app_version(&app);
     let r = updater::check(&current);
     // 一行结果落盘。为什么这条值得写（别的地方一分钟几十行都不写）：
@@ -1288,6 +1341,22 @@ pub(crate) fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P0-4：调用方校验 —— 只认同源的 main / pip 窗口。
+    #[test]
+    fn caller_allowed_only_same_origin_main_and_pip() {
+        let ok = "http://127.0.0.1:39107/index.html";
+        assert!(caller_allowed("main", ok, 39107));
+        assert!(caller_allowed("pip", "http://localhost:39107/pip.html", 39107));
+        // 其它 label（会议窗 watch 加载的是远端页）、外部 origin、端口不对、无端口、非 http 一律拒
+        assert!(!caller_allowed("watch", ok, 39107));
+        assert!(!caller_allowed("main", "https://meeting.example/index.html", 39107));
+        assert!(!caller_allowed("main", "http://127.0.0.1:39108/index.html", 39107));
+        assert!(!caller_allowed("main", "http://127.0.0.1/index.html", 39107));
+        assert!(!caller_allowed("main", "http://evil.example:39107/index.html", 39107));
+        // 服务未起（port=0）时一律拒
+        assert!(!caller_allowed("main", ok, 0));
+    }
 
     /// 「检查更新」的返回形状必须是 Swift 版那一套。
     ///

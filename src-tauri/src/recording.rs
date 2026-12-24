@@ -10,6 +10,9 @@
 //! 3. **任务落盘**到 `<data_root>/recordings.json`，重启后能恢复「计划中」任务的
 //!    定时启动；录制中任务重启后标为中断。
 //! 4. 软上限 5 路并发 + 磁盘余量 10 GB 拦截，超限给明确文案。
+//! 5. **产物原子收口**（P1-4）：录制中写 `<最终名>.part`，END_FILE 后 fsync + rename
+//!    成正式文件——半截文件永远不挂最终名。录制中每 15 秒看一次磁盘余量，低于
+//!    512 MB 低水位自动停录（走正常 stop → finish 收口）并保留已录内容。
 //!
 //! 与 Swift 版的差异（一条，不影响录制正确性）：
 //!   * 桌面通知：Swift 直接 UNUserNotificationCenter；这里走 tauri-plugin-notification，
@@ -42,6 +45,13 @@ pub const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// 一开始就没数据，在事件层长得一模一样（都是 reason=ERROR），但前者是一个能看的文件，
 /// 后者什么都不是。判据只能落到**文件大小**上。
 const MIN_USEFUL_BYTES: u64 = 64 * 1024;
+
+/// 录制中的磁盘低水位（P1-4）：低于这个数就自动停录，保住已经录下来的内容。
+/// 512 MB 大约还能录 5~10 分钟标清/高清 TS，足够 mpv 体面收口。
+pub const LOW_WATER_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 录制中查磁盘余量的间隔（P1-4）。`df` 一个子进程几毫秒，15 秒一次足够早发现。
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,9 +103,32 @@ struct State {
     /// 句柄必须留着：`rec-stop` 要真的给内核发 `stop` 命令，
     /// 只置标记不停内核 = 文件一直长、用户以为停了。
     running: Vec<(String, usize, Arc<AtomicBool>)>,
+    /// 自动停录的原因（P1-4：磁盘低水位）。在 stop 之前放进去，`finish` 收口时取走写进 error。
+    stop_reason: std::collections::HashMap<String, String>,
 }
 
-static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State { tasks: Vec::new(), running: Vec::new() }));
+static STATE: Lazy<Mutex<State>> = Lazy::new(|| {
+    Mutex::new(State { tasks: Vec::new(), running: Vec::new(), stop_reason: std::collections::HashMap::new() })
+});
+
+/// 录制中的临时文件名（P1-4）：`<最终名>.part`。收口时 fsync + rename 成最终名。
+fn part_of(file: &str) -> PathBuf {
+    PathBuf::from(format!("{file}.part"))
+}
+
+/// 预约开始时间过去多久之后还没开录，就判「错过」而不是补录（P0-1）。
+///
+/// 为什么要有宽限：调度器本身 5 秒一轮、机器休眠唤醒也有延迟；只要在 2 分钟内醒来
+/// 就当正常迟到补录。超过 2 分钟多半是应用没开着 / 机器睡着刚醒 —— 这时候补录
+/// 只会录到节目的尾巴，不如明确标 missed 告诉用户「这一场没录到」。
+pub const MISSED_GRACE_MS: f64 = 120_000.0;
+
+/// 正在退出收口（P0-2）：置位后调度器不再启动新的到期任务，避免边收边开。
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// 上一次为哪个开始时刻申请过系统唤醒（epoch 秒）。只在目标变化时才再调 IOKit，
+/// 否则调度器每 5 秒重复调一次、日志刷屏（P0-1）。
+static LAST_WAKE: Lazy<Mutex<Option<u64>>> = Lazy::new(|| Mutex::new(None));
 
 fn now_ms() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0)
@@ -105,32 +138,169 @@ fn persist_path(app: &AppHandle) -> PathBuf {
     crate::paths::data_root(app).join("recordings.json")
 }
 
+/// 原子落盘（P1-6）：temp+fsync+rename，覆盖前留 .bak。写失败只记日志，不让录制流程倒。
 fn persist(app: &AppHandle) {
-    let st = STATE.lock().unwrap();
-    if let Ok(s) = serde_json::to_string_pretty(&st.tasks) {
-        let p = persist_path(app);
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
+    let text = {
+        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_string_pretty(&st.tasks).ok()
+    };
+    if let Some(s) = text {
+        if let Err(e) = crate::fsutil::atomic_write(&persist_path(app), s.as_bytes()) {
+            append(app, &format!("[rec] 写 recordings.json 失败：{e}"));
         }
-        let _ = std::fs::write(p, s);
     }
+}
+
+/// 录制档位与电源断言同步（P0-1）：只要有 running 就持有防休眠 + 关 App Nap，反之释放。
+fn sync_power() {
+    let on = !STATE.lock().unwrap_or_else(|e| e.into_inner()).running.is_empty();
+    // 只在翻转时动作（set_recording_active 内部也幂等；先读一次省掉空转调用）
+    if crate::power::is_active() == on {
+        return;
+    }
+    crate::power::set_recording_active(on);
+}
+
+/// 为「下一个 queued 预约」申请一次系统唤醒（P0-1）。目标没变就不重复调。
+fn rearm_wake() {
+    let next = {
+        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.tasks
+            .iter()
+            .filter(|t| t.status == "queued" && t.start_at > 0.0)
+            .map(|t| t.start_at)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut last = LAST_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if !next.is_finite() {
+        *last = None;
+        return;
+    }
+    // 提前 5 秒醒：醒来时调度器这一轮就能看到 due，不用等下一轮
+    let secs = ((next / 1000.0).floor() as u64).saturating_sub(5);
+    if *last == Some(secs) {
+        return;
+    }
+    // 无论成功与否都记下这次目标：没有管理员权限时 IOKit 会一直失败，
+    // 不记的话调度器每 5 秒重试一次、日志刷屏
+    *last = Some(secs);
+    let _ = crate::power::schedule_wake(secs as f64);
+}
+
+/// 过期未开始的预约标 `missed`（P0-1）。纯函数，返回标了几个。
+fn expire_overdue(tasks: &mut [RecTask], now: f64) -> usize {
+    let mut n = 0;
+    for t in tasks.iter_mut() {
+        if t.status == "queued" && t.start_at > 0.0 && now > t.start_at + MISSED_GRACE_MS {
+            t.status = "missed".into();
+            t.error = "错过预约开始时间（应用未运行或设备休眠）".into();
+            t.ended_at = now;
+            n += 1;
+        }
+    }
+    n
 }
 
 /// 启动时载入。上次没跑完的「录制中」任务标为 interrupted —— 文件是半截的，
 /// 不能让用户以为还在录。
 pub fn restore(app: &AppHandle) {
     let p = persist_path(app);
-    let Ok(text) = std::fs::read_to_string(&p) else { return };
-    let Ok(mut tasks) = serde_json::from_str::<Vec<RecTask>>(&text) else { return };
-    for t in tasks.iter_mut() {
-        if t.status == "recording" || t.status == "remuxing" {
-            t.status = "interrupted".into();
-            t.error = "应用重启，任务已中断".into();
+    // P1-6：主文件坏了先从 .bak 恢复并把坏文件留档，而不是当空覆盖掉
+    let (loaded, src): (Option<Vec<RecTask>>, _) = crate::fsutil::load_json(&p);
+    if src == Some(crate::fsutil::Source::Backup) {
+        append(app, "[rec] recordings.json 损坏，已从 .bak 恢复（坏文件改名 .corrupt-* 留档）");
+    }
+    if let Some(mut tasks) = loaded {
+        for t in tasks.iter_mut() {
+            if t.status == "recording" || t.status == "remuxing" {
+                // P1-4：录制中只写 .part，中断后半截文件不会再挂最终名 —— 如实告诉用户它在哪
+                let part = if t.file.is_empty() { PathBuf::new() } else { part_of(&t.file) };
+                let half = !part.as_os_str().is_empty() && part.exists();
+                t.status = "interrupted".into();
+                t.error = if half {
+                    let name = part.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    format!("应用重启，任务已中断（已录部分保留在 {name}）")
+                } else {
+                    "应用重启，任务已中断".into()
+                };
+            }
+        }
+        let missed = expire_overdue(&mut tasks, now_ms());
+        if missed > 0 {
+            append(app, &format!("[rec] 启动时发现 {missed} 个预约已过期，标为 missed"));
+        }
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).tasks = tasks;
+        persist(app);
+    }
+    // 调度器、磁盘看护与唤醒申请**无论有没有旧任务都要起**：全新安装第一次启动时 recordings.json
+    // 还不存在，以前这里提前 return 会把调度器一起跳过 —— 用户随后新建的「预约录制」
+    // 在这一轮进程里永远不会被触发，只有重启才生效。
+    schedule(app.clone());
+    disk_watchdog(app.clone());
+    rearm_wake();
+}
+
+/// 磁盘看护线程（P1-4）：录制中每 15 秒看一次余量，低于低水位自动停录。
+fn disk_watchdog(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("nemo.rec.disk".into())
+        .spawn(move || loop {
+            std::thread::sleep(DISK_CHECK_INTERVAL);
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            disk_tick(&app);
+        })
+        .ok();
+}
+
+/// 一轮磁盘检查：每个在录任务看它所在目录的余量（同一目录一轮只 `df` 一次），
+/// 低于 `LOW_WATER_BYTES` 就自动停录并保留已录内容。
+fn disk_tick(app: &AppHandle) {
+    // 锁内只取快照，`df` 与 stop 都在锁外做
+    let targets: Vec<(String, PathBuf)> = {
+        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.running
+            .iter()
+            .filter_map(|(id, _, _)| {
+                st.tasks.iter().find(|t| &t.id == id).map(|t| (id.clone(), PathBuf::from(&t.file)))
+            })
+            .collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let mut checked: Vec<(PathBuf, u64)> = Vec::new();
+    for (id, file) in targets {
+        let dir = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let free = match checked.iter().find(|(d, _)| *d == dir) {
+            Some((_, f)) => *f,
+            None => {
+                let f = free_bytes(&dir);
+                checked.push((dir, f));
+                f
+            }
+        };
+        if disk_low(free) {
+            stop_for_disk(app, &id, free);
         }
     }
-    STATE.lock().unwrap().tasks = tasks;
-    persist(app);
-    schedule(app.clone());
+}
+
+/// 纯判据：余量低于低水位就该停（`u64::MAX` = 拿不到余量，当有余量）。
+fn disk_low(free: u64) -> bool {
+    free < LOW_WATER_BYTES
+}
+
+/// 低余量自动停：先记原因（finish 取走写进 error），再走正常 stop 路径（END_FILE → finish 收口）。
+fn stop_for_disk(app: &AppHandle, id: &str, free: u64) {
+    let msg = format!("磁盘余量不足（剩 {} MB），已自动停止并保留已录内容", free / (1024 * 1024));
+    {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.stop_reason.insert(id.to_string(), msg.clone());
+    }
+    append(app, &format!("[rec] {id} {msg}"));
+    let _ = stop(app, id);
 }
 
 /// 定时器：每 5 秒看一次「到点该起的任务」。
@@ -139,23 +309,90 @@ fn schedule(app: AppHandle) {
         .name("nemo.rec.sched".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_secs(5));
-            let due: Vec<String> = {
-                let st = STATE.lock().unwrap();
-                st.tasks
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            let (missed, due): (usize, Vec<String>) = {
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                let now = now_ms();
+                let m = expire_overdue(&mut st.tasks, now);
+                let due = st
+                    .tasks
                     .iter()
-                    .filter(|t| t.status == "queued" && t.start_at <= now_ms())
+                    .filter(|t| t.status == "queued" && t.start_at <= now)
                     .map(|t| t.id.clone())
-                    .collect()
+                    .collect();
+                (m, due)
             };
+            if missed > 0 {
+                append(&app, &format!("[rec] {missed} 个预约已错过开始时间，标为 missed"));
+                persist(&app);
+            }
             for id in due {
                 let _ = start_task(&app, &id);
             }
+            rearm_wake();
         })
         .ok();
 }
 
 pub fn list() -> Vec<RecTask> {
-    STATE.lock().unwrap().tasks.clone()
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).tasks.clone()
+}
+
+/// 是否还有在录 / 收口 / 转封装中的任务（P0-2 退出收口判据）。
+pub fn has_active() -> bool {
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    !st.running.is_empty()
+        || st
+            .tasks
+            .iter()
+            .any(|t| t.status == "recording" || t.status == "remuxing")
+}
+
+/// 在途工作数量 `(录制中, 转封装中)`——退出确认框文案用。
+pub fn counts() -> (usize, usize) {
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let by_status = st.tasks.iter().filter(|t| t.status == "recording").count();
+    // stop 之后 running 已摘除但状态还是 recording（等 END_FILE 收口），取两者较大的那个，避免重复计数
+    let recording = st.running.len().max(by_status);
+    let remuxing = st.tasks.iter().filter(|t| t.status == "remuxing").count();
+    (recording, remuxing)
+}
+
+/// 退出收口（P0-2）：给所有在录任务发 `stop`（与用户点停止同一条 END_FILE → finish 路径），
+/// 然后等 running 清空、转封装结束。返回 true = 全部收口完成；false = 等满 `timeout` 超时。
+///
+/// 不在这里直接改任务状态：`finish` 才是唯一收口口（它会量体积、决定转封装、落盘）。
+pub fn shutdown(timeout: Duration) -> bool {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let ids: Vec<String> = {
+        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.running.iter().map(|(id, _, _)| id.clone()).collect()
+    };
+    if let Some(lib) = ffi::load() {
+        let cmd = ffi::cstr("stop");
+        let argv = [cmd.as_ptr(), std::ptr::null()];
+        for id in &ids {
+            let h = {
+                let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                st.running.iter().find(|(tid, _, _)| tid == id).map(|(_, h, _)| *h)
+            };
+            if let Some(h) = h {
+                unsafe { (lib.mpv_command)(h as *mut c_void, argv.as_ptr()) };
+            }
+        }
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if !has_active() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 pub fn create(
@@ -195,6 +432,8 @@ pub fn create(
     if start_at <= now_ms() + 1000.0 {
         start_task(app, &id)?;
     }
+    // P0-1：为下一个预约申请系统唤醒
+    rearm_wake();
     Ok(id)
 }
 
@@ -252,7 +491,11 @@ fn start_task(app: &AppHandle, id: &str) -> Result<(), String> {
     );
     // ⚠️ stream-record 必须在 mpv_initialize 之前设：初始化后选项冻结，
     // 之后再设会静默失败（Swift 版实测「文件 0 字节」的根因）。
-    set("stream-record", &task.file);
+    // P1-4：先写 `.part`，收口（finish）时 fsync + rename 成正式名 ——
+    // 录到一半崩溃/断电，录制目录里只会有 `xxx.ts.part`，不会出现一个挂最终名
+    // 却播不了的半截 `.ts`（以前用户双击它才发现坏了）。
+    let part = part_of(&task.file);
+    set("stream-record", &part.to_string_lossy());
 
     let rc = unsafe { (lib.mpv_initialize)(h) };
     if rc < 0 {
@@ -269,19 +512,35 @@ fn start_task(app: &AppHandle, id: &str) -> Result<(), String> {
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
-        let mut st = STATE.lock().unwrap();
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.running.push((id.to_string(), h as usize, Arc::clone(&stop_flag)));
     }
+    // P0-1：进入录制档位（防闲置休眠 + 关 App Nap）
+    sync_power();
 
-    // stopAfter：到点自己停
+    // stopAfter：到点自己停。用**墙钟目标时刻**（started_at + stop_after）而不是
+    // 「sleep N 秒」：机器中途睡过去时单调时钟会停走，墙钟不会 —— 醒过来该停就停。
     if task.stop_after > 0.0 {
         let app2 = app.clone();
         let id2 = id.to_string();
-        let secs = task.stop_after;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs_f64(secs));
-            let _ = stop(&app2, &id2);
-        });
+        let target = task.started_at + task.stop_after * 1000.0;
+        std::thread::Builder::new()
+            .name(format!("nemo.rec.stop.{id}"))
+            .spawn(move || {
+                loop {
+                    let left = target - now_ms();
+                    if left <= 0.0 {
+                        break;
+                    }
+                    // 正在退出收口：由 shutdown 统一停，这里直接结束
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis((left as u64).clamp(50, 1000)));
+                }
+                let _ = stop(&app2, &id2);
+            })
+            .ok();
     }
 
     // 事件线程：等 END_FILE（错误/手动停/EOF 都在这里收口）
@@ -355,6 +614,7 @@ pub fn cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         t.ended_at = now_ms();
     }
     persist(app);
+    rearm_wake();
     Ok(())
 }
 
@@ -384,6 +644,8 @@ pub fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     let argv = [stop.as_ptr(), std::ptr::null()];
     unsafe { (lib.mpv_command)(handle as *mut c_void, argv.as_ptr()) };
     persist(app);
+    // P0-1：可能还有别的路在录，按 running 实际数量同步电源档位
+    sync_power();
     Ok(())
 }
 
@@ -396,7 +658,9 @@ fn fail(app: &AppHandle, id: &str, msg: &str) -> Result<(), String> {
             t.ended_at = now_ms();
         }
         st.running.retain(|(tid, _, _)| tid != id);
+        st.stop_reason.remove(id);
     }
+    sync_power();
     persist(app);
     notify(app, "录制失败", msg);
     Err(msg.to_string())
@@ -407,6 +671,22 @@ fn fail(app: &AppHandle, id: &str, msg: &str) -> Result<(), String> {
 /// **锁内只做判断与快照**。转封装要跑几十秒到几分钟，绝不能握着 STATE 的锁——
 /// 那把锁被网页每 2 秒的 `rec-list` 抢着用，卡住它等于录制面板整页失去响应。
 fn finish(app: &AppHandle, id: &str, err: Option<String>) {
+    // P1-4：先把 `.part` 收口成正式文件（fsync → rename），再量体积/转封装。
+    // 收口失败只记下来不删 `.part`：用户至少还能看到半截文件。
+    let mut finalize_err: Option<String> = None;
+    let file = {
+        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        st.tasks.iter().find(|t| t.id == id).map(|t| t.file.clone()).unwrap_or_default()
+    };
+    if !file.is_empty() {
+        let part = part_of(&file);
+        if let Err(e) = crate::fsutil::finalize_part(&part, std::path::Path::new(&file)) {
+            if part.exists() {
+                append(app, &format!("[rec] {id} 收口失败（{e}），.part 保留：{}", part.display()));
+                finalize_err = Some(format!("收口录制文件失败（{e}），已录内容保留在 .part"));
+            }
+        }
+    }
     // 要转封装的话，这里带出三个路径参数
     struct Job {
         ts: PathBuf,
@@ -419,6 +699,8 @@ fn finish(app: &AppHandle, id: &str, err: Option<String>) {
     let job = {
         let mut st = STATE.lock().unwrap();
         st.running.retain(|(tid, _, _)| tid != id);
+        // P1-4：磁盘低水位自动停的原因（没有就是 None）
+        let auto = st.stop_reason.remove(id);
         let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -430,16 +712,21 @@ fn finish(app: &AppHandle, id: &str, err: Option<String>) {
         // ① 一点东西都没录到 → 失败（不管 END_FILE 说什么，没有内容就是失败）
         if !got_something {
             t.status = "failed".into();
-            t.error = match err {
-                Some(e) => format!("源没有数据（{e}）"),
-                None => "源没有数据".into(),
+            t.error = match (&finalize_err, err) {
+                (Some(fe), _) => fe.clone(),
+                (None, Some(e)) => format!("源没有数据（{e}）"),
+                (None, None) => "源没有数据".into(),
             };
             notify_text = "录制失败";
             None
         }
         // ② 录到东西了，但中途出错 → 保留文件、把原因写进 error，照常收口
         else {
-            if let Some(e) = err {
+            if let Some(r) = auto {
+                // P1-4：磁盘低水位自动停 —— 文件是好的，把原因写清楚
+                t.error = r;
+                notify_text = "录制已停止（磁盘空间不足）";
+            } else if let Some(e) = err {
                 t.error = format!("录制中断（{e}），文件已保留");
                 notify_text = "录制结束（有错误）";
             }
@@ -461,6 +748,10 @@ fn finish(app: &AppHandle, id: &str, err: Option<String>) {
     };
 
     persist(app);
+    // 这一路离开了 running（转封装不算「录制中」：不再需要防休眠，但 remux 期间
+    // 退出收口会等它，见 has_active / shutdown）
+    sync_power();
+    rearm_wake();
     match job {
         Some(j) => remux_async(app.clone(), id.to_string(), j.ts, j.mp4, j.compress, j.title),
         None => notify(app, notify_text, &notify_body),
@@ -560,28 +851,43 @@ pub fn remove(app: &AppHandle, id: &str, delete_file: bool) -> Result<(), String
         if st.running.iter().any(|(tid, _, _)| tid == id) {
             return Err("任务正在录制，先停止再删".into());
         }
+        st.stop_reason.remove(id);
         let t = st.tasks.remove(idx);
         t.file
     };
     if delete_file && !file.is_empty() {
         let _ = std::fs::remove_file(&file);
+        // P1-4：中断任务的半截文件是 `.part`，一并删掉
+        let _ = std::fs::remove_file(part_of(&file));
     }
     persist(app);
+    rearm_wake();
     Ok(())
 }
 
 pub fn reveal(_app: &AppHandle, id: &str) -> Result<(), String> {
     let file = STATE
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .tasks
         .iter()
         .find(|t| t.id == id)
         .map(|t| t.file.clone())
         .ok_or("任务不存在")?;
+    // P1-4：中断任务只有 `.part` 没有正式文件 —— 找存在的那个，别让「在访达中显示」落空
+    let target = if std::path::Path::new(&file).exists() {
+        file
+    } else {
+        let part = part_of(&file);
+        if part.exists() {
+            part.to_string_lossy().into_owned()
+        } else {
+            file
+        }
+    };
     std::process::Command::new("open")
         .args(["-R"])
-        .arg(&file)
+        .arg(&target)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -685,4 +991,53 @@ fn task_slug(s: &str) -> String {
 /// 给桥用的 JSON 形态
 pub fn list_json() -> Value {
     json!({ "tasks": list() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: &str, status: &str, start_at: f64) -> RecTask {
+        let mut t = RecTask::new(id.into(), "台", "节目", "http://x/a.m3u8", "ts", start_at, 0.0);
+        t.status = status.into();
+        t
+    }
+
+    /// P0-1：过期超过宽限的 queued → missed；宽限内 / 立即任务 / 已在录的不动。
+    #[test]
+    fn overdue_queued_tasks_become_missed() {
+        let now = 10_000_000.0;
+        let mut tasks = vec![
+            task("old", "queued", now - MISSED_GRACE_MS - 1.0),
+            task("recent", "queued", now - MISSED_GRACE_MS + 1.0),
+            task("immediate", "queued", 0.0),
+            task("recording", "recording", now - MISSED_GRACE_MS * 10.0),
+        ];
+        let n = expire_overdue(&mut tasks, now);
+        assert_eq!(n, 1);
+        assert_eq!(tasks[0].status, "missed");
+        assert!(tasks[0].error.contains("错过"), "{}", tasks[0].error);
+        assert_eq!(tasks[1].status, "queued");
+        assert_eq!(tasks[2].status, "queued");
+        assert_eq!(tasks[3].status, "recording");
+    }
+
+    /// P1-4：录制中写 `<最终名>.part`，收口才 rename 成正式名。
+    #[test]
+    fn part_path_appends_suffix_to_final_name() {
+        assert_eq!(part_of("/rec/20261224-0100_台_节目.ts"), PathBuf::from("/rec/20261224-0100_台_节目.ts.part"));
+        assert_eq!(part_of(""), PathBuf::from(".part"));
+    }
+
+    /// P1-4：低水位判据 —— 低于 512 MB 停，拿不到余量（u64::MAX）不停。
+    #[test]
+    fn disk_low_water_threshold() {
+        assert!(disk_low(0));
+        assert!(disk_low(LOW_WATER_BYTES - 1));
+        assert!(!disk_low(LOW_WATER_BYTES));
+        assert!(!disk_low(LOW_WATER_BYTES + 1));
+        assert!(!disk_low(u64::MAX));
+        // 低水位必须明显高于「有内容」门槛，否则还没等停就已经没空间落盘收口了
+        assert!(LOW_WATER_BYTES >= MIN_USEFUL_BYTES * 1024);
+    }
 }

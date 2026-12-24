@@ -26,11 +26,9 @@ fn with_map<T>(app: &AppHandle, f: impl FnOnce(&mut Map<String, Value>) -> T) ->
         None => true,
     };
     if need_load {
-        let map = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        // P1-6：主文件损坏时从 .bak 恢复（坏文件改名 .corrupt-* 留档），不再当空覆盖
+        let loaded: Option<Value> = crate::fsutil::load_json::<Value>(&path).0;
+        let map = loaded.and_then(|v| v.as_object().cloned()).unwrap_or_default();
         *guard = Some((path, map));
     }
     let (_, map) = guard.as_mut().expect("刚写入");
@@ -41,11 +39,11 @@ fn flush(app: &AppHandle) {
     let path = file_path(app);
     let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, map)) = guard.as_ref() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         if let Ok(s) = serde_json::to_string_pretty(map) {
-            let _ = std::fs::write(&path, s);
+            // P1-6：temp+fsync+rename，覆盖前留 .bak
+            if let Err(e) = crate::fsutil::atomic_write(&path, s.as_bytes()) {
+                eprintln!("[prefs] 写 native-prefs.json 失败：{e}");
+            }
         }
     }
 }

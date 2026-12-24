@@ -13,8 +13,12 @@ const EPG_FALLBACK_URL = 'https://fastly.jsdelivr.net/gh/fanmingming/live@master
    App 内置中继（window.__yspRelay）时代走 /epgrelay?u=；纯网页版直接丢弃该源 */
 function epgFetchUrl(u) {
   if (u.startsWith('http://')) {
-    return (typeof window.__yspRelay !== 'undefined' && window.__yspRelay)
-      ? '/epgrelay?u=' + encodeURIComponent(u) : null;
+    if (typeof window.__yspRelay !== 'undefined' && window.__yspRelay) {
+      // P0-3：/epgrelay 要会话 token（原生 init_script 注入的 window.__nemoToken）
+      var nt = (typeof window !== 'undefined' && window.__nemoToken) || '';
+      return '/epgrelay?u=' + encodeURIComponent(u) + (nt ? '&nt=' + encodeURIComponent(nt) : '');
+    }
+    return null;
   }
   return u;
 }

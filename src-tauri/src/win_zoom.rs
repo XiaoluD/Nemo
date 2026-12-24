@@ -255,7 +255,9 @@ fn start(app: &AppHandle) {
 /// `plugin:window|internal_toggle_maximize`（那条走 `NSWindow.zoom:`，系统动画
 /// 期间不发 Resized，视频跟不上）。
 #[tauri::command]
-pub fn win_zoom_toggle(app: AppHandle) -> Result<(), String> {
+pub fn win_zoom_toggle(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    // P0-4：只接受本进程本地页面（main / pip 同源）的调用
+    crate::bridge::verify_caller_window(&window)?;
     crate::bridge::append_line(&app, "[zoom] win_zoom_toggle 调用到达");
     #[cfg(target_os = "macos")]
     {

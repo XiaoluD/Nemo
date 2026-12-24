@@ -194,12 +194,19 @@ function playChannel(ch, src, auto) {
  * 它直接回 starting=true）→ 未就绪就亮提示 + 调 /cast/warm 后台预热，每 450ms 轮询直到
  * ready 再 mpvPlay。提示文案按用户原话。最多等 30 秒，超时仍交 mpv 尝试（投屏线路的
  * 首帧超时已在 Rust 侧放宽到 40 秒，见 mpv/mod.rs play()）。 */
+/* P0-3：/cast/index.json 与 /cast/warm 要会话 token（原生 init_script 注入 window.__nemoToken）。
+ * 浏览器版没有 token，接口本来也只在壳内静态服务上存在，403 按「未就绪」处理即可。 */
+function castTokenQuery() {
+  var t = (typeof window !== 'undefined' && window.__nemoToken) || '';
+  return t ? '?nt=' + encodeURIComponent(t) : '';
+}
+
 async function playCastRoute(playUrl, ch) {
   const seq = castWaitSeq;
   const alive = () => seq === castWaitSeq && state.current && state.current.url === ch.url;
   let ready = false;
   try {
-    const r = await fetch('/cast/index.json', { cache: 'no-store' });
+    const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
     const j = await r.json();
     ready = !!(j && j.ready);
   } catch (e) { /* 读不到状态就按未就绪处理，下面走轮询兜底 */ }
@@ -207,14 +214,14 @@ async function playCastRoute(playUrl, ch) {
   if (ready) { mpvPlay(playUrl); return; }
   clearTimeout(connectTimer);   // 别让 350ms 的「正在连接…」把冷启动提示顶掉
   setOverlay('首次启动，大约需要 15s 左右', '请静坐稍等，请勿频繁切台', false);
-  fetch('/cast/warm', { cache: 'no-store' }).catch(() => {});
+  fetch('/cast/warm' + castTokenQuery(), { cache: 'no-store' }).catch(() => {});
   bus.log('[cast] 投屏 worker 冷启动中，等待就绪后再交给 mpv');
   const t0 = Date.now();
   while (alive() && Date.now() - t0 < 30000) {
     await new Promise((r) => setTimeout(r, 450));
     if (!alive()) return;
     try {
-      const r = await fetch('/cast/index.json', { cache: 'no-store' });
+      const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
       const j = await r.json();
       if (j && j.ready) {
         if (!alive()) return;

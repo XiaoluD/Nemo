@@ -28,10 +28,18 @@
   // 诊断信标：网页看不见自己在哪个壳里，但本地静态服务看得到这次请求。
   // 单看 /__shell?t= 就能分清「垫片没跑 / 跑在浏览器里 / 跑在 Tauri 里」，
   // 后面每一步再各带一个 t 值，出问题时一眼定位断在哪一行。
+  // P0-3：本地服务的敏感路径（/epgrelay、/__shell、/__probe、/cast/index.json、/cast/warm）
+  // 要带本次进程的会话 token。token 由原生 init_script 注入 window.__nemoToken；
+  // 浏览器里没有它（也不该有）—— 请求会 403，但那些信标本来就是给壳内诊断用的。
+  function tokenQuery() {
+    var t = (typeof window !== 'undefined' && window.__nemoToken) || '';
+    return t ? '&nt=' + encodeURIComponent(t) : '';
+  }
+
   function beacon(t, e) {
     try {
       if (typeof fetch !== 'function') return;
-      var q = '/__shell?t=' + t;
+      var q = '/__shell?t=' + t + tokenQuery();
       if (e) q += '&e=' + encodeURIComponent(String(e).slice(0, 300));
       var p = fetch(q, { cache: 'no-store' });
       // 必须吃掉 rejection：信标发不出去不算错误，但留下未处理的 Promise

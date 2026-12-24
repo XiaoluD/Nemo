@@ -41,6 +41,46 @@ pub const OSS_BASE: &str = "https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com
 /// 单个源内最多尝试几次（每次都从断点续传，不是从头重下）。
 const ATTEMPTS_PER_SOURCE: u32 = 3;
 
+/// 更新包签名公钥（Ed25519，32 字节 hex）—— **信任锚，写死在二进制里**（P0-5）。
+///
+/// 之前整条更新链只有 sha256 与 adhoc 的 `codesign --verify`：清单和包都放在同一个桶里，
+/// 拿到桶写权限（或劫持传输）的人可以同时改包和 .sha256，客户端没有任何锚点能识破。
+/// 现在 `latest.json` 的 `sig` 字段必须是这把私钥对 zip 字节的 Ed25519 签名：
+///   * 私钥只在发布方手里（GitHub Actions Secret `UPDATE_SIGNING_KEY`，base64 的 32 字节种子），
+///     由 `tools/release/upload-oss.py` 在写 manifest 前签；
+///   * 客户端用 ring 离线验签（不联网查证书、不依赖系统信任库）；
+///   * 清单缺 `sig` 或签名不对 → **拒绝安装**（fail-closed），沿用「校验值缺失即拒绝」同一条底线。
+///
+/// 换钥匙只能发一版用旧钥匙签名的应用来轮换（旧客户端只认旧公钥）。
+/// 私钥种子丢失 = 存量客户端无法再自动更新，只能让用户手动装新包。
+pub const UPDATE_PUBKEY_HEX: &str =
+    "468b9340c7f68db2d127e938846882c069334b28926e7ee58b39db5cd28f896e";
+
+/// 十六进制串 → 字节（奇数长度 / 非 hex → None）。
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// 验签（P0-5）：`bytes` 的 Ed25519 签名 `sig_hex`（128 位 hex）是否由 `pubkey_hex` 对应私钥签出。
+///
+/// 纯函数（不读文件），测试里用 ring 现场生成的密钥对就能正反两面都验。
+pub fn verify_package_signature(bytes: &[u8], sig_hex: &str, pubkey_hex: &str) -> Result<(), String> {
+    let pk = hex_decode(pubkey_hex).ok_or("内嵌公钥格式非法")?;
+    let sig = hex_decode(sig_hex).ok_or("签名格式非法（不是 hex）")?;
+    if pk.len() != 32 || sig.len() != 64 {
+        return Err("签名或公钥长度不对".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk)
+        .verify(bytes, &sig)
+        .map_err(|_| "安装包签名验证失败：这个包不是发布方签出来的（或已被替换）".to_string())
+}
+
 fn manifest_url() -> String {
     format!("{OSS_BASE}/latest.json")
 }
@@ -230,6 +270,8 @@ pub struct Manifest {
     /// 统一带 `v` 前缀（`v2.2.0`）
     pub tag: String,
     pub sha256: String,
+    /// P0-5：发布方对 zip 字节的 Ed25519 签名（128 位 hex）。缺了它清单就不成立。
+    pub sig: String,
     pub url: String,
     /// 备用下载源（**只收阿里云 OSS 域名**；发版脚本现在写空数组，GitHub 等第三方地址一律丢弃）
     pub mirrors: Vec<String>,
@@ -271,6 +313,16 @@ pub fn parse_manifest(text: &str) -> Option<Manifest> {
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
+    // P0-5：签名是清单的必要字段 —— 缺 sig / 不是 128 位 hex 一律当清单不完整（fail-closed）
+    let sig = v
+        .get("sig")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if sig.len() != 128 || !sig.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let url = v.get("url").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
     if !is_oss_asset_url(&url) {
         return None;
@@ -286,7 +338,7 @@ pub fn parse_manifest(text: &str) -> Option<Manifest> {
                 .collect()
         })
         .unwrap_or_default();
-    Some(Manifest { tag: normalize_tag(tag_raw), sha256, url, mirrors })
+    Some(Manifest { tag: normalize_tag(tag_raw), sha256, sig, url, mirrors })
 }
 
 /// 拉 OSS 上的 `latest.json`。**8 秒总超时**：挂了不能把「检查更新」拖成 30 秒，
@@ -531,25 +583,6 @@ fn download_from_source(
     Err(format!("{last}（已尝试 {ATTEMPTS_PER_SOURCE} 次）"))
 }
 
-/// 校验清单：manifest 里有（且 tag 对得上）就用 manifest 的，不再多打一次请求；
-/// 否则按老规矩拉 `{zip_url}.sha256`（跟 zip 同源）。
-/// 任何一步拿不到合法的 64 位十六进制值 → Err（fail-closed 不放松）。
-fn expected_sha256(zip_url: &str, manifest: Option<&Manifest>, tag: &str) -> Result<String, String> {
-    if let Some(m) = manifest {
-        if m.tag == tag {
-            return Ok(m.sha256.clone());
-        }
-    }
-    let text = download_text(&format!("{zip_url}.sha256"), 1 << 16).map_err(|_| {
-        "发布包缺少校验清单（.sha256），已拒绝安装。请到 Releases 页面手动下载安装包".to_string()
-    })?;
-    let hex = text.split_whitespace().next().unwrap_or("").trim().to_lowercase();
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("校验清单格式非法（不是 64 位 sha256），已拒绝安装。".into());
-    }
-    Ok(hex)
-}
-
 /// 下载 + 校验 + 解包 + 写换包脚本并退出应用。
 ///
 /// 换包必须离开本进程做：正在运行的 .app 不能自己替换自己。
@@ -571,12 +604,19 @@ pub fn install(
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let zip = tmp.join("app.zip");
 
-    // manifest 在这里只用来拿 mirrors 与 sha256；拿不到就全靠各源的 `.sha256`（老规矩）。
-    let manifest = fetch_manifest().ok();
-    let mirrors: &[String] = match manifest.as_ref().filter(|m| m.tag == tag) {
-        Some(m) => &m.mirrors,
-        None => &[],
-    };
+    // P0-5：签名清单（含 sig）是安装的必要条件，拿不到就不装（fail-closed）。
+    // 以前这里 `.ok()` 吞掉失败、退回 `.sha256`：没有签名锚点时「装不装」就只剩
+    // 「包和 .sha256 是否一致」——而两者都在同一个桶里，等于没校验。
+    let manifest = fetch_manifest().map_err(|e| {
+        format!("无法获取更新签名清单（latest.json）：{e}。已拒绝安装，可到 Releases 手动下载")
+    })?;
+    if manifest.tag != tag {
+        return Err(format!(
+            "更新清单版本（{}）与请求安装的版本（{tag}）不一致，已拒绝安装",
+            manifest.tag
+        ));
+    }
+    let mirrors: &[String] = &manifest.mirrors;
     let candidates = update_candidates(variant(), &tag, zip_url, mirrors);
     let agent = download_agent();
 
@@ -592,14 +632,8 @@ pub fn install(
             last_err = format!("{url}：{e}");
             continue;
         }
-        // 校验：manifest / .sha256 拿不到就拒绝（fail-closed）
-        let expected = match expected_sha256(url, manifest.as_ref(), &tag) {
-            Ok(s) => s,
-            Err(e) => {
-                last_err = format!("{url}：{e}");
-                continue;
-            }
-        };
+        // 校验：sha256（完整性）+ Ed25519 签名（来源）两道都过才算数
+        let expected = manifest.sha256.clone();
         let actual = sha256_of(&zip)?;
         if expected != actual {
             last_err = format!(
@@ -609,11 +643,17 @@ pub fn install(
             );
             continue;
         }
+        // P0-5：用内嵌公钥离线验签（对 zip 原始字节）
+        let bytes = std::fs::read(&zip).map_err(|e| format!("读取安装包失败：{e}"))?;
+        if let Err(e) = verify_package_signature(&bytes, &manifest.sig, UPDATE_PUBKEY_HEX) {
+            last_err = format!("{url}：{e}");
+            continue;
+        }
         verified = true;
         break;
     }
     if !verified {
-        return Err(format!("安装包下载失败（仅阿里云 OSS 源）：{last_err}"));
+        return Err(format!("安装包下载或验签失败（仅阿里云 OSS 源）：{last_err}"));
     }
 
     on_progress("unzip", 0, -1);
@@ -692,13 +732,21 @@ fn swap_script(cur: &Path, new: &Path) -> String {
     let cur = cur.display();
     let new = new.display();
     let dest = dest.display();
-    // 等待 → 备份 → 换入 → 重启；任一步失败就回滚，绝不留一个半换的包。
+    // 等待 → 备份 → 换入 → 拉起 → **等健康标记**（P0-5）→ 失败自动回滚。
+    //
+    // 为什么要等健康标记而不是 `open` 完就算成功：新包可能一启动就崩（缺动态库、
+    // 架构不对、启动期 panic）。以前那种情况脚本已经退出了，留下的是一台打不开的
+    // 应用 + 一份永远用不上的 `app-backup.app`。现在新包启动后必须由**页面真的跑起来**
+    // （垫片打到 /__shell 信标 → main.rs 写 `update-healthy`）才算成功；
+    // 45 秒内没等到就杀掉新进程、找回旧包、重新打开。
     format!(
         r#"#!/bin/sh
 set -e
 PID={pid}
 while kill -0 "$PID" 2>/dev/null; do sleep 0.2; done
-BACKUP="$HOME/Library/Application Support/top.wusi321.nemo/app-backup.app"
+DATA="$HOME/Library/Application Support/top.wusi321.nemo"
+BACKUP="$DATA/app-backup.app"
+HEALTHY="$DATA/update-healthy"
 mkdir -p "$(dirname "$BACKUP")"
 rm -rf "$BACKUP"
 if [ -d "{cur}" ]; then mv "{cur}" "$BACKUP"; fi
@@ -708,7 +756,21 @@ if ! cp -R "{new}" "{dest}"; then
   exit 1
 fi
 xattr -dr com.apple.quarantine "{dest}" 2>/dev/null || true
+rm -f "$HEALTHY"
 open "{dest}"
+# 健康检查（P0-5）：新包 45 秒内没写出 update-healthy → 判启动失败，回滚旧包
+i=0
+while [ $i -lt 90 ]; do
+  if [ -f "$HEALTHY" ]; then rm -f "$HEALTHY"; exit 0; fi
+  sleep 0.5
+  i=$((i + 1))
+done
+pkill -f "{dest}/Contents/MacOS/" 2>/dev/null || true
+sleep 1
+rm -rf "{dest}"
+if [ -d "$BACKUP" ]; then mv "$BACKUP" "{cur}"; fi
+open "{cur}"
+exit 1
 "#,
         pid = std::process::id(),
         cur = cur,
@@ -734,8 +796,15 @@ mod tests {
             s.contains("cp -R \"/tmp/nemo-update-v2.1.0/小丑鱼.app\" \"/Applications/小丑鱼.app\""),
             "{s}"
         );
-        assert!(s.contains("open \"/Applications/小丑鱼.app\""), "{s}");
-        assert!(!s.contains("open \"/Applications/摸鱼台.app\""), "{s}");
+        // 主路径：新包换到新名字并拉起
+        let open_new = s.find("open \"/Applications/小丑鱼.app\"").expect("应拉起新包");
+        // P0-5：回滚路径重新打开旧名（必须排在新包之后 —— 是新包健康检查失败才走）
+        let open_old = s.find("open \"/Applications/摸鱼台.app\"").expect("回滚应重开旧包");
+        assert!(open_new < open_old, "拉起新包必须在回滚之前：{s}");
+        // 健康等待 + 回滚三件套都在
+        assert!(s.contains("update-healthy"), "{s}");
+        assert!(s.contains("pkill -f"), "{s}");
+        assert!(s.contains("if [ -d \"$BACKUP\" ]; then mv \"$BACKUP\" \"/Applications/摸鱼台.app\"; fi"), "{s}");
 
         let same = swap_script(
             Path::new("/Applications/小丑鱼.app"),
@@ -747,6 +816,38 @@ mod tests {
         );
     }
 
+    /// P0-5：内嵌公钥本身格式合法；验签正例（现场生成密钥对）/ 反例（改字节、改签名、换钥匙）。
+    #[test]
+    fn signature_verify_roundtrip_and_reject_tamper() {
+        // 内嵌公钥必须是 32 字节 hex
+        let embedded = hex_decode(UPDATE_PUBKEY_HEX).expect("内嵌公钥应为合法 hex");
+        assert_eq!(embedded.len(), 32);
+
+        // ring 现场生成一对 Ed25519 钥匙（测试专用，与内嵌公钥无关）
+        use ring::signature::KeyPair;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pk_hex: String = kp.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let msg = b"nemo update payload v2.2.0";
+        let sig_hex: String = kp.sign(msg).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sig_hex.len(), 128);
+
+        assert!(verify_package_signature(msg, &sig_hex, &pk_hex).is_ok());
+        // 内容被改 → 拒
+        assert!(verify_package_signature(b"nemo update payload v2.2.1", &sig_hex, &pk_hex).is_err());
+        // 签名被改 → 拒
+        let mut bad = sig_hex.clone();
+        let flipped = if bad.starts_with('0') { '1' } else { '0' };
+        bad.replace_range(0..1, &flipped.to_string());
+        assert!(verify_package_signature(msg, &bad, &pk_hex).is_err());
+        // 换成另一把钥匙的公钥（内嵌公钥）→ 拒
+        assert!(verify_package_signature(msg, &sig_hex, UPDATE_PUBKEY_HEX).is_err());
+        // 畸形输入不 panic
+        assert!(verify_package_signature(msg, "zz", &pk_hex).is_err());
+        assert!(verify_package_signature(msg, &sig_hex, "00").is_err());
+    }
+
     #[test]
     fn version_compare() {
         assert!(is_newer("v1.9.11", "1.9.10"));
@@ -755,6 +856,18 @@ mod tests {
         // 本地自建版本更高时不能判成需要更新（否则会降级覆盖）
         assert!(!is_newer("v1.9.9", "1.9.10"));
         assert!(!is_newer("v1.9", "1.9.0"));
+    }
+
+    /// 真实发布私钥（与内嵌公钥配对、openssl 生成的 Ed25519）对固定消息的签名必须被内嵌公钥接受
+    /// —— 证明「外部工具签名 → 客户端内嵌公钥验签」这条链是通的（Ed25519 是确定性签名，
+    /// 发布脚本用 Python cryptography 签出的也是同一套 RFC 8032 字节）。
+    #[test]
+    fn embedded_pubkey_accepts_real_release_signature() {
+        let msg = b"nemo-update-signing-selftest-v1";
+        let sig = "26ec33c241f9555effe50527a5846c6fc3b0a04962e13c9dcb00e3b5f206b5e8\
+                   74879ef450ef0279eede928ad7c34a1f073810ee1993e5abb85d68d3e4838d0f";
+        assert!(verify_package_signature(msg, sig, UPDATE_PUBKEY_HEX).is_ok());
+        assert!(verify_package_signature(b"tampered", sig, UPDATE_PUBKEY_HEX).is_err());
     }
 
     /// 网页真正发过来的三种写法都必须落得下去 —— 这是用户点「添加源」时走的那条路。
@@ -815,10 +928,11 @@ mod tests {
     #[test]
     fn manifest_parse_is_strict() {
         let sha = "a".repeat(64);
+        let sig = "c".repeat(128);
         let oss_base = "https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com";
         let good = format!(
             r#"{{
-              "tag": "v2.2.0", "version": "2.2.0", "sha256": "{sha}", "size": 123,
+              "tag": "v2.2.0", "version": "2.2.0", "sha256": "{sha}", "sig": "{sig}", "size": 123,
               "url": "{oss_base}/releases/v2.2.0/nemo-full-arm64.zip",
               "mirrors": ["https://github.com/XiaoluD/Nemo/releases/download/v2.2.0/nemo-full-arm64.zip", "{oss_base}/releases/v2.2.0/nemo-full-arm64.zip", "http://insecure.example/x.zip"]
             }}"#
@@ -826,6 +940,7 @@ mod tests {
         let m = parse_manifest(&good).expect("合法 manifest 必须能解析");
         assert_eq!(m.tag, "v2.2.0");
         assert_eq!(m.sha256, sha);
+        assert_eq!(m.sig, sig);
         assert!(m.url.contains("/releases/v2.2.0/nemo-full-arm64.zip"));
         // mirrors 只留阿里云 OSS 域名下的 https（GitHub / http 一律丢掉）
         assert_eq!(
@@ -849,6 +964,10 @@ mod tests {
             ("url 是 GitHub", good.replace(&format!("{oss_base}/releases/v2.2.0/nemo-full-arm64.zip\",\n              \"mirrors"), "https://github.com/XiaoluD/Nemo/releases/download/v2.2.0/nemo-full-arm64.zip\",\n              \"mirrors")),
             ("url 是 OSS 前缀伪装域", good.replace(&format!("{oss_base}/releases/v2.2.0/nemo-full-arm64.zip\",\n              \"mirrors"), "https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com.evil.example/releases/v2.2.0/nemo-full-arm64.zip\",\n              \"mirrors")),
             ("缺 url", good.replace(&format!("\"url\": \"{oss_base}/releases/v2.2.0/nemo-full-arm64.zip\","), "")),
+            // P0-5：缺签名 / 签名长度不对 / 非 hex 一律当清单不成立
+            ("缺 sig", good.replace(&format!("\"sig\": \"{sig}\", "), "")),
+            ("sig 截短", good.replace(&sig, &sig[..64])),
+            ("sig 非 hex", good.replace(&sig, &"z".repeat(128))),
         ] {
             assert!(parse_manifest(&bad).is_none(), "{why} 的 manifest 不该被接受");
         }
@@ -882,21 +1001,6 @@ mod tests {
         for u in update_candidates("full", "v2.2.0", &gh, &mirrors) {
             assert!(is_oss_asset_url(&u), "混进了非 OSS 源：{u}");
         }
-    }
-
-    /// manifest 的 tag 对得上就直接用它的 sha256（不再多打一次 `.sha256` 请求）；
-    /// tag 对不上才走下载——这里只验证前者（纯函数，不碰网）。
-    #[test]
-    fn expected_sha_uses_manifest_when_tag_matches() {
-        let sha = "b".repeat(64);
-        let m = Manifest {
-            tag: "v2.2.0".into(),
-            sha256: sha.clone(),
-            url: format!("{OSS_BASE}/releases/v2.2.0/nemo-full-arm64.zip"),
-            mirrors: vec![],
-        };
-        let got = expected_sha256(&m.url, Some(&m), "v2.2.0").unwrap();
-        assert_eq!(got, sha);
     }
 
     /// 哈希计算的路径污染回归：路径里带一堆 hex 字符（abcdef0123456789）不能影响结果。
