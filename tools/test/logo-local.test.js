@@ -2,7 +2,7 @@
 /* 台标本地化契约测试（2026-12-15）
  *
  * 钉死四件事，任何一件悄悄退化都会让频道列表「整列没图标」：
- *   ① 随包台标准确 89 张，web/logo/tv（暗色）与 web/logo/ink（浅色墨色版）文件名一一对应；
+ *   ① 随包台标准确 90 张，web/logo/tv（暗色）与 web/logo/ink（浅色墨色版）文件名一一对应；
  *   ② fanmingming 形态的远程地址（/tv/<名>.png，含 %2B、中文百分号编码）能改写到随包文件；
  *   ③ 认不出 URL 时按频道名兜底（WUSI321 源那种 logo-cache/<hash>.png —— 远程主机 TLS 都
  *      握不上手），且带 4K/高清 等后缀要能归一；白名单外的名字必须返回空串（不瞎猜）；
@@ -33,10 +33,10 @@ function loadInk() {
 const ink = loadInk();
 const decode = (p) => decodeURIComponent(p);
 
-test('随包台标：tv/ink 各 89 张且文件名集合与白名单一致', () => {
+test('随包台标：tv/ink 各 90 张且文件名集合与白名单一致', () => {
   const tv = fs.readdirSync(TV_DIR).filter((f) => f.endsWith('.png')).map((f) => f.replace(/\.png$/, ''));
   const ik = fs.readdirSync(INK_DIR).filter((f) => f.endsWith('.png')).map((f) => f.replace(/\.png$/, ''));
-  assert.strictEqual(ink.BUNDLED.size, 89, '白名单必须是 89 个（2026-12-23：58 + 地方 3 + 地方 5；2026-12-24 凌晨再 +19 个 1080p 地方/城市台，再 +4 个湖北地市台（荆州/鄂州/孝感/黄冈 新闻综合））');
+  assert.strictEqual(ink.BUNDLED.size, 90, '白名单必须是 90 个（2026-12-23：58 + 地方 3 + 地方 5；2026-12-24 凌晨再 +19 个 1080p 地方/城市台，再 +4 个湖北地市台（荆州/鄂州/孝感/黄冈 新闻综合），再 +1 荆州垄上）');
   assert.deepStrictEqual([...tv].sort(), [...ink.BUNDLED].sort(), 'web/logo/tv 与白名单必须一一对应');
   assert.deepStrictEqual([...ik].sort(), [...ink.BUNDLED].sort(), 'web/logo/ink 与白名单必须一一对应');
 });
@@ -67,7 +67,7 @@ test('台标素材：卫视去文字 256 方形；央视频/剧场/国学保持�
   assert.strictEqual(origCount, 25, '原版整幅应为 25 个：央视频 21 + 3 剧场 + 国学频道');
 });
 
-test('内置清单 96 个频道全部能落到随包台标（按 URL 或按频道名）', () => {
+test('内置清单 97 个频道全部能落到随包台标（按 URL 或按频道名）', () => {
   const m3u = fs.readFileSync(path.join(ROOT, 'web', 'playlists', 'nemo.m3u'), 'utf8');
   const entries = m3u.split(/\r?\n/).filter((l) => l.startsWith('#EXTINF'))
     .map((l) => ({
@@ -75,7 +75,7 @@ test('内置清单 96 个频道全部能落到随包台标（按 URL 或按频�
       name: l.slice(l.lastIndexOf(',') + 1).trim(),
     }))
     .filter((e) => e.name);
-  assert.strictEqual(entries.length, 132, 'nemo.m3u 应有 132 条（96 个频道：海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 35 + 地方台 31；额外线路：卫视直连/备用 6 + 央视频投屏 24）');
+  assert.strictEqual(entries.length, 132, 'nemo.m3u 应有 132 条（97 个频道：海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 35 + 地方台 32；不含已删除的东方卫视测试信号线路 155）');
   for (const e of entries) {
     const loc = (e.logo && ink.localLogo(e.logo)) || ink.localLogoForName(e.name);
     assert.match(loc, /^\.\/logo\/tv\//, `${e.name} 没有随包台标（logo=${e.logo || '无'}）`);
