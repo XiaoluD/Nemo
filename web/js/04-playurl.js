@@ -47,7 +47,13 @@ function premiumLogo(name) {
    浏览器/PWA 没有播放内核，<video> 解不了 FLV 直播流——默认线路优先挑 HLS/MP4 */
 function pickDefaultItem(agg) {
   const enabled = agg.items.filter((it) => it.src.enabled !== false);
-  const pool = enabled.length ? enabled : agg.items;
+  let pool = enabled.length ? enabled : agg.items;
+  // 浏览器播放（无内嵌内核）先把 App 专属线路挑出去：投屏 /cast/ 是内置 worker 路由、
+  // 央视频 /ysp/ 是本地中继路由（网页版要配远程中继地址才有映射），喂给 <video> 必挂。
+  if (!hasEmbeddedPlayer) {
+    const web = pool.filter((it) => !routeNeedsEmbedded(it.ch.url));
+    if (web.length) pool = web;
+  }
   const def = pool.find((it) => it.src.default || it.src.name === '默认' || it.src.id === 'self-iptv-api');
   if (def) return def;
   if (!hasEmbeddedPlayer) {
@@ -104,6 +110,10 @@ function resolvePlayUrl(url) {
     const relay = ENDPOINTS.get('yspRelay');
     return relay ? relay + '/ysp-' + wm[1] + '.m3u8' : url;
   }
+  /* 内置「投屏」worker 线路（/cast/<台>.m3u8，见 src-tauri/src/cast.rs）：相对地址要补成
+   * 绝对地址 mpv 才认；静态服务回 302 到 worker 的回环端口，清单里的分片地址由 worker
+   * 自己写成绝对地址，播放器直接去取。网页/PWA 没这条路由，上面 if 已返回原样。 */
+  if (/^\/cast\/[a-z0-9]+\.m3u8$/.test(path)) return location.origin + path;
   if (!yspIds) return url;
   let m = /^\/ysp\/([a-z0-9]+)\.m3u8$/.exec(path);
   if (m && yspIds.has(m[1])) return location.origin + path;
@@ -113,6 +123,19 @@ function resolvePlayUrl(url) {
   try { sameOrigin = new URL(url, location.href).origin === location.origin; } catch (e) { sameOrigin = false; }
   if (!sameOrigin) return url;
   return location.origin + '/ysp/' + m[1] + '.m3u8';
+}
+
+/* 线路是否只有 App 内嵌内核（libmpv）才播得了（2026-12-24）：
+ *   · `/cast/<台>.m3u8` —— 内置「投屏」worker 专属路由，静态服务 302 到回环端口，浏览器打不开；
+ *   · `/ysp/<台>.m3u8`  —— 内置央视频中继路由；网页版只有配了远程中继（ENDPOINTS.yspRelay）
+ *     才会被 resolvePlayUrl 改写成可播地址，没配同样必挂。
+ * 纯网页（<video>/hls.js）播放时这类线路要藏起来也不参与「失败自动换线」：否则一点投屏
+ * 立刻失败 → 自动换线下一条（央视频）→ 用户看到的就是「点了投屏秒切央视频」。 */
+function routeNeedsEmbedded(url) {
+  const s = String(url || '').split('?')[0];
+  if (/^\/cast\/[a-z0-9]+\.m3u8$/i.test(s)) return true;
+  if (/^\/ysp\/[a-z0-9]+\.m3u8$/i.test(s)) return !ENDPOINTS.get('yspRelay');
+  return false;
 }
 
 /* 播放地址是否已经指向央视频本地中继（resolvePlayUrl 改写后的形态）。

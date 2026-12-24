@@ -80,12 +80,13 @@ check('A3', '许可证文件存在且为 NNCL-1.0（非商业），随包第三�
   must(/GNU GENERAL PUBLIC LICENSE/.test(gpl) && /Version 2/.test(gpl), 'licenses/GPL-2.0.txt 不是 GPL-2.0 原文');
   return 'NNCL-1.0（自有代码）+ GPL-2.0（随包第三方）';
 });
-check('A4', '发版工作流资产口径（nemo + 旧名兼容 + sha256 自检）', () => {
+check('A4', '发版工作流资产口径（nemo 主资产 + sha256 自检）', () => {
   const yml = read('.github/workflows/release.yml');
-  for (const key of ['nemo-full-arm64.zip', 'moyutai-full-arm64.zip', 'kaitai-full-arm64.zip', '.sha256', '出厂自检']) {
+  for (const key of ['nemo-full-arm64.zip', '.sha256', '出厂自检']) {
     must(yml.includes(key), `release.yml 缺 ${key}`);
   }
-  return '主资产 + 旧名副本 + 哈希出厂自检';
+  must(!yml.includes('moyutai-full-arm64') && !yml.includes('kaitai-full-arm64'), 'release.yml 不应再含旧名兼容副本');
+  return '主资产 + 哈希出厂自检';
 });
 
 /* ══════════════ B. 前端完整性 ══════════════ */
@@ -176,13 +177,13 @@ check('C3', 'AI 服务商预设 6 项（含自定义）', () => {
 check('C4', 'EPG 兜底源与内置清单头（三源）', () => {
   const epg = read('web/js/33-epg-domain.js');
   must(epg.includes('EPG_FALLBACK_URL') && epg.includes('fanmingming/live'), '缺 fanmingming 兜底');
-  const m3u = read('web/playlists/cctv.m3u');
+  const m3u = read('web/playlists/nemo.m3u');
   const head = m3u.split('\n')[0];
   const urls = (head.match(/https?:\/\/[^\s"]+/g) || []);
   must(urls.length === 3, `清单头 EPG 地址 ${urls.length} 条，应为 3`);
   const n = (m3u.match(/^#EXTINF/gm) || []).length;
-  must(n === 62, `内置央视源 ${n} 台，应为 62`);
-  return `3 源 EPG · 内置源 ${n} 台`;
+  must(n === 132, `内置默认源 ${n} 行，应为 132（96 个频道：海外 6（CGTN 六语 + 纪录，与央视频合并）+ 央视频 24 + 卫视 35 + 地方台 31 → 96；卫视直连/备用 6 + 央视频投屏 24）`);
+  return `3 源 EPG · 内置源 ${n} 行`;
 });
 check('C5', '默认设置关键值（README/手册口径）', () => {
   const s = read('web/js/01-settings.js');
@@ -309,12 +310,14 @@ check('E4', 'CHANGELOG 顶层版本 = 当前版本', () => {
   must(m[1] === conf.version, `CHANGELOG 顶层 v${m[1]} ≠ tauri.conf v${conf.version}`);
   return `v${m[1]}`;
 });
-check('E5', 'README 关键信息（改名 / 首次打开 Gatekeeper / 测试入口）', () => {
+check('E5', 'README 关键信息（应用名 / 配置口径）', () => {
+  // 2026-12-17：README 精简为面向使用者的功能导览（删去安装、构建发版、测试入口等开发向章节），
+  // 这里只保留仍应出现在 README 的两个对外口径词；测试入口等改由 docs/nemo-test-cases.md 承载。
   const md = read('README.md');
-  for (const s of ['小丑鱼', 'xattr -dr com.apple.quarantine', 'tools/smoke/run-all.sh', 'tools/test/run.sh', 'user-prefs.json']) {
+  for (const s of ['小丑鱼', 'user-prefs.json']) {
     must(md.includes(s), `README 缺「${s}」`);
   }
-  return '改名声明 + 首次打开说明 + 三层测试命令';
+  return '应用名 + 配置口径';
 });
 check('E6', '.changes 交付记录格式样例存在', () => {
   const dir = join(REPO, '.changes');

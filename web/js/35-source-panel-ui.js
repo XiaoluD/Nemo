@@ -190,9 +190,32 @@ function bindSourceManager(syncers) {
  * 原因：App 自己发的 http:// 请求会被 ATS 拦（-1022），而 WebKit 加载 http 媒体流是放行的；
  * 且 video 反映的是真实解码能力，比 HTTP 探活准（FLV 能返回 200 但播不了）。
  */
+/* 一键更新源的核心动作（2026-12-23 抽出成全局函数）：
+   设置面板的「立即更新」和隐藏 #update 按钮共用同一条链路，进度写进调用方给的
+   状态节点 stEl；所以调用方必须传一个**页面上看得见**的元素 —— 之前状态写到
+   已删除的 #updStatus（离屏 span），用户点完什么都看不到，还以为没反应。 */
+async function runSourceUpdate(remote, stEl) {
+  const st = stEl || document.createElement('span');
+  if (!remote || !remote.length) { st.textContent = '没有可更新的远程源'; return; }
+  const started = Date.now();
+  try {
+    await (nativeBridge ? runUpdate(remote, st) : runUpdateWeb(remote, st));
+    st.textContent += ' · 用时 ' + Math.round((Date.now() - started) / 1000) + ' 秒';
+    // 清单文件被覆盖了，聚合结果整份作废——原先走 selectSource 只重读当前源，
+    // 而列表早就不看 state.channels 了，结果是「更新成功但界面还是旧频道」
+    await refreshAfterSourceChange();
+  } catch (e) {
+    st.textContent = '更新失败：' + ((e && e.message) || e);
+    // 契约 §6：界面文案给用户看，jslog 给排查用——静默失败时这是唯一线索
+    try {
+      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'runSourceUpdate: ' + ((e && e.message) || e) });
+    } catch (_) {}
+  }
+}
+
 function setupUpdateButton() {
   /* 2026-12-17：行头「频道 + 源更新键 + 状态字」已按用户要求删除（Sidebar.vue）。
-     run 里仍会往 st 写进度文案 —— 节点不在时给一个离屏 span 兜底，不让桥接/日志链路抛错。 */
+     节点不在时给一个离屏 span 兜底，不让桥接/日志链路抛错；可见的进度在设置面板。 */
   const st = $('updStatus') || document.createElement('span');
   // 自建源现在也带 url（服务端精选清单），一并纳入更新范围——原先按 local 排除，
   // 导致「服务端补了 CCTV-5/6，App 里永远看不到」，这是 11-24 那次事故的根因
@@ -203,21 +226,7 @@ function setupUpdateButton() {
     const btnEl = ev && ev.currentTarget;
     if (btnEl) { btnEl.disabled = true; btnEl.classList.add('spin'); }
     try {
-      if (!remote.length) { st.textContent = '没有可更新的远程源'; return; }
-      const started = Date.now();
-      try {
-        await (nativeBridge ? runUpdate(remote, st) : runUpdateWeb(remote, st));
-        st.textContent += ' · 用时 ' + Math.round((Date.now() - started) / 1000) + ' 秒';
-        // 清单文件被覆盖了，聚合结果整份作废——原先走 selectSource 只重读当前源，
-        // 而列表早就不看 state.channels 了，结果是「更新成功但界面还是旧频道」
-        await refreshAfterSourceChange();
-      } catch (e) {
-        st.textContent = '更新失败：' + ((e && e.message) || e);
-        // 契约 §6：界面文案给用户看，jslog 给排查用——静默失败时这是唯一线索
-        try {
-          if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupUpdateButton: ' + ((e && e.message) || e) });
-        } catch (_) {}
-      }
+      await runSourceUpdate(remote, st);
     } finally {
       /* finally 而不是每条 return 前各收一次（2026-12-12 十改）：这颗键从页脚搬到
          「频道」行头后只剩图标，转圈成了唯一的「我点到了」反馈 —— 漏收一次的后果

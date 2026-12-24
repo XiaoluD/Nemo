@@ -4,9 +4,11 @@ name: release
 # runner 是原生 arm64 macOS，Homebrew 安装 mpv 走正常流程（无本机沙箱问题）。
 #
 # 打包的全部步骤都在 scripts/package-macos.sh 里（构建 → 收拢 libmpv 与依赖链 → 拷 web 资源
-# → 签名 → 公证/装订 → 自检 → dist/nemo-full-arm64.zip + .sha256；同内容另附两份旧名兼容副本
-# （dist/moyutai-full-arm64.zip、dist/kaitai-full-arm64.zip + .sha256）兼容还没升级的旧客户端）。本地 scripts/release.sh
+# → 签名 → 公证/装订 → 自检 → dist/nemo-full-arm64.zip + .sha256）。本地 scripts/release.sh
 # 调的也是它 —— 两条路同一份代码，别在这里内联打包逻辑。
+#
+# 发布正文由 tools/release/build-notes.mjs 从 .changes/ 汇总生成（与 CHANGELOG 同源），
+# 不再用 GitHub 自动生成的 “What's Changed / Full Changelog”。
 #
 # v2.0.0 起对外发版的壳是 **Tauri 2**（src-tauri/）；旧 Swift 壳（mac-app/）已于 2026-12-16 移除。
 #
@@ -18,6 +20,12 @@ name: release
 #   NOTARY_APPLE_ID      公证用的 Apple ID
 #   NOTARY_TEAM_ID       团队 ID
 #   NOTARY_PASSWORD      App 专用密码（appleid.apple.com 生成，不是账号密码）
+#
+# 国内更新主源（阿里云 OSS，见 src-tauri/src/updater.rs 的 OSS_BASE）需要：
+#   ALIYUN_OSS_AK / ALIYUN_OSS_SK  RAM 用户 xiaochouyu 的 AccessKey（自定义策略 NemoOssUpload，
+#                                  只授 xiaochouyu-nemo 桶的 Get/Put/List）
+#   这两项缺失或上传失败会让 job 标红（不是跳过）：latest.json 不更新，已升级客户端会永远
+#   显示「已是最新」。上传脚本 tools/release/upload-oss.py 与本地补传是同一份。
 
 on:
   push:
@@ -118,19 +126,38 @@ jobs:
           WANT=$(cat dist/nemo-full-arm64.zip.sha256)
           HAVE=$(shasum -a 256 dist/nemo-full-arm64.zip | awk '{print $1}')
           [ "$WANT" = "$HAVE" ] || { echo "::error::nemo .sha256 与 zip 不一致"; exit 1; }
-          # 旧名兼容副本：moyutai-（上一代摸鱼台）与 kaitai-（更早的 KaiTai）都必须存在、
-          # 与主资产逐字节同内容、自带 .sha256 也一致 —— 旧客户端按旧名检查更新，少一份就 404
-          for LA in moyutai-full-arm64 kaitai-full-arm64; do
-            OLD=$(shasum -a 256 "dist/$LA.zip" | awk '{print $1}')
-            [ "$OLD" = "$HAVE" ] || { echo "::error::旧名兼容副本 $LA.zip 与主资产不一致"; exit 1; }
-            [ "$(cat "dist/$LA.zip.sha256")" = "$OLD" ] || { echo "::error::旧名 $LA .sha256 与 zip 不一致"; exit 1; }
-          done
-          echo "资产与 tag 一致：v$VER · $(wc -c < dist/nemo-full-arm64.zip) B · sha256 ${HAVE:0:16}…（另附同内容 moyutai-full-arm64.zip、kaitai-full-arm64.zip 兼容旧客户端）"
+          echo "资产与 tag 一致：v$VER · $(wc -c < dist/nemo-full-arm64.zip) B · sha256 ${HAVE:0:16}…"
+
+      # 发布正文取自 .changes/（与 CHANGELOG 同源）。build-notes 先往 stdout 打两行提示，
+      # 正文在 "---- GitHub Release 正文 ----" 分隔线之后。
+      - name: 生成 Release 正文
+        run: |
+          set -euo pipefail
+          node tools/release/build-notes.mjs "${GITHUB_REF_NAME}" > "$RUNNER_TEMP/notes.raw"
+          sed '1,/^---- GitHub Release 正文 ----$/d' "$RUNNER_TEMP/notes.raw" > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.zip
-            dist/*.sha256
-          generate_release_notes: true
+            dist/nemo-full-arm64.zip
+            dist/nemo-full-arm64.zip.sha256
+          body_path: ${{ runner.temp }}/notes.md
+
+      # ---- 国内更新主源：阿里云 OSS ----
+      # 排在 Release 之后：GitHub 兜底链路先落地；只传 dist/nemo-full-arm64.zip 与 .sha256，
+      # 顺序由脚本保证（包 → .sha256 → 最后 latest.json）。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 oss2
+        run: python3 -m pip install --quiet 'oss2==2.19.1'
+
+      - name: 上传到 OSS（国内更新主源）
+        env:
+          ALIYUN_OSS_AK: ${{ secrets.ALIYUN_OSS_AK }}
+          ALIYUN_OSS_SK: ${{ secrets.ALIYUN_OSS_SK }}
+        run: python3 tools/release/upload-oss.py "${GITHUB_REF_NAME}"

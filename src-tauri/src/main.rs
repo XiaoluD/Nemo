@@ -17,6 +17,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod cast;
 mod bridge;
 #[cfg(target_os = "macos")]
 mod dock;
@@ -547,6 +548,8 @@ fn main() {
             // 中继的日志要进同一份 tick.log：GUI 进程的 stderr 是黑洞，
             // 而「切台耗时花在中继的哪一段」只能靠真机操作时的读数（见 relay::note）。
             relay::attach_log(handle.clone());
+            // 投屏 worker 预热：后台懒起（不阻塞窗口），失败静默、用时再按需重拉（见 cast.rs）。
+            cast::warmup(root.clone(), paths::data_root(&handle));
             let server = static_server::start(root.clone(), overlay.clone(), handle.clone())?;
             let host = if server.host.contains(':') { format!("[{}]", server.host) } else { server.host.clone() };
             let url = format!("http://{host}:{}/index.html", server.port);

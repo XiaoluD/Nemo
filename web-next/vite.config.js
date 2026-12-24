@@ -6,7 +6,7 @@ import vue from '@vitejs/plugin-vue'
 
 /* B 版（Vite + Vue 3 + Tailwind v4 + shadcn-vue）的**开发期数据通道**。
    正式迁移期间 web/ 仍是线上唯一产物，这里把 web/ 以只读方式挂到 /legacy：
-   - /legacy/playlists/cctv.m3u  真实频道清单（与旧前端同一份文件，不复制不漂移）
+   - /legacy/playlists/nemo.m3u  真实频道清单（与旧前端同一份文件，不复制不漂移）
    - /legacy/icons/*             台标与 App 图标
    MIME 只认这几种，遇到别的扩展名直接 404，别让开发服务器变成任意文件读取。 */
 const MIME = {

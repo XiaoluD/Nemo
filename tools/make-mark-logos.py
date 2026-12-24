@@ -10,7 +10,7 @@
 
 ## 输入 / 输出
 
-输入  tools/logo-src/*.png   带中文台名的原始台标（52 张，fanmingming 系原图留档）
+输入  tools/logo-src/*.png   原始台标（61 张：fanmingming 系 58 + 2026-12-23 地方 3）
 输出  web/logo/tv/<名>.png   原色图形（深色主题：白 + 品牌色）
       web/logo/ink/<名>.png  浅色主题：**全彩墨化** —— 白/浅灰 → INK #181A1F，
                              品牌色（橙/蓝/红/绿…）原样保留。
@@ -66,14 +66,32 @@ RECT = {
     '山西卫视': (0, 133, None, None),  # 图形纯白，空隙 133..135
     '陕西卫视': (0, 108, None, None),  # 白字与图形白边粘连；x≥108 全是白字
     '北京卫视': (0, 134, None, None),  # 整块一个连通域：x 5..133 是红底+BRTV 图形，之后是白字
+    # 2026-12-23 补：延边卫视的白字「延边卫视」本身带蓝色（彩色占比≈1.00），连通域的
+    # 「白字不含彩色」规则失效；图形在上（y 8..129）、文字在下（y 138..188），按行切。
+    '延边卫视': (None, None, 0, 134),
 }
 # 只留最大连通域（文字带彩色，彩色筛选无效）
 KEEP_LARGEST = {'广西卫视'}
+# 整个透明台标都是白色图形（连通域不含彩色 → 彩色筛选会把图形丢掉），原样保留整幅再收 bbox
+KEEP_WHOLE = {'浙江钱江都市'}
 
 # 官方原版整幅（不裁切、不缩放）：央视频 21 个 + 3 个剧场台 + 国学频道。
 # 判定按前缀/名单，与 ink.js 的 BUNDLED 是同一批（卫视走下面的图形规则）。
 CCTV_PREFIX = 'CCTV'
 ORIGINAL_EXTRA = {'CGTN', 'CETV1', '国学频道'}
+
+# 2026-12-23 新增内置频道（地方台）：
+#   · SQUARE_TILE：自带不透明底色的官方方形/矩形图（地方台白底或蓝底
+#     的整幅台标），不裁不改色，直接放进 256×256 透明画布居中（最长边 224 或原比例缩放）。
+#   · 广州综合 / 浙江国际：fanmingming 透明底「彩色图形 + 白字」横向组合标
+#     （2026-12-23 晚新补，同卫视），走默认连通域去文字规则。
+#   （海外 ABC News Live / BFM TV 已于当晚上线后撤下：国内直连带宽不足，台标同步移除。）
+SQUARE_TILE = {'赤峰新闻综合', '荆门新闻综合', '兰州新闻综合',
+               '宜昌三峡综合', '宜昌三峡文旅生活', '兰州文旅',
+               # 2026-12-24 再补 7 个地方/城市台：官方整幅图（白底/深底不透明）
+               '浙江经视', '天津滨海新闻综合', '广安公共', '邯郸新闻综合',
+               '邯郸公共频道', '邯郸科技教育', '天门综合'}
+NEW_FULL = SQUARE_TILE
 
 SQ_CANVAS = 256
 SQ_CONTENT = 224
@@ -185,6 +203,10 @@ def extract(im, name, check=False):
         # 原版整幅：不做任何裁切（带下部频道名标识）
         if check:
             print('    [原版整幅]')
+        return im.copy()
+    if name in KEEP_WHOLE:
+        if check:
+            print('    [整幅保留]')
         return im.copy()
     if name in RECT:
         x0, x1, y0, y1 = RECT[name]
@@ -300,6 +322,15 @@ def main():
         im = Image.open(os.path.join(SRC, name + '.png')).convert('RGBA')
         if check:
             print(f'== {name} {im.size}')
+        if name in NEW_FULL:
+            # 地方台：不裁内容，自带底色的整幅图 → 直接居中放进 256 方形画布（两版同图）。
+            tv = ink = fit_square(im)
+            if check:
+                print(f'    [地方台整幅] -> {tv.size}')
+            else:
+                tv.save(os.path.join(OUT_TV, name + '.png'), optimize=True)
+                ink.save(os.path.join(OUT_INK, name + '.png'), optimize=True)
+            continue
         if is_original(name):
             # 原版整幅：**原文件逐字节拷过去**（尺寸/构图/配色一律不动；CCTV 640×320、
             # CGTN 512×137、CETV1 300×180、国学频道 300×180），只做浅色版：

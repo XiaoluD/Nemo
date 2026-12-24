@@ -1,0 +1,282 @@
+#EXTM3U x-tvg-url="https://fastly.jsdelivr.net/gh/fanmingming/live@master/e.xml http://epg.51zmt.top:8000/e.xml https://peterhchina.github.io/iptv/EPG.xml"
+# 小丑鱼 · 精选默认源（96 个频道 / 132 条线路）
+# 2026-12-24 凌晨（二）：①海外频道再挪入 CGTN / CGTN纪录：补官方直连 1080p（english-livebkali.cgtn.com，实测 1920×1080 4.5Mbps），
+#   原央视频的 /cast 投屏 + /ysp 中继两行保留作备用线，同名自动合并到「海外频道」；
+#   ②地方台首位新增荆州新闻综合（长江云官方签名 720p，与荆州新闻网电视直播同源），末尾补 鄂州/孝感/黄冈 新闻综合（1080p，长江云官方签名）；
+#   这四条 cjyun.org 线路的清单与分片都有 Referer ACL（不带 Referer 回 403），由 App 原生侧按主机下发 Referer 头播放；
+# 2026-12-24 凌晨：地方台分区再补 19 条官方直连 1080p——浙江地面 7 套（钱江都市/经济生活/教科/民生休闲/公共新闻/经视/新闻频道，cztv 官方 CDN）、
+#   广西国际、南国都市（广州台）、天津滨海新闻综合、广安公共、来宾综合、邯郸新闻综合/公共频道/科技教育（冀云）、梨园（河南台）、湖北仙桃综合频道/天门综合/随州综合（长江云签名直连）；
+#   随州 1080p 但码率约 0.27Mbps 画质偏低，按用户要求一并收录；
+# 2026-12-23 晚（二）：地方台分区再补 5 条官方直连——兰州文旅 1080p（与兰州新闻同域）、宜昌三峡综合 / 宜昌三峡文旅生活 1080p、
+#   广州综合 720p、浙江国际 1080p（均去代理真直连实测：码率 1–2Mbps、速度 3–162Mbps 可播）；
+# 2026-12-23 晚：①新增「海外频道」分区并放文件最前：CGTN 阿拉伯语/法语/俄语/西班牙语（官方直连 1080p，与央视频同名频道自动合并，
+#   默认线路＝直连、/cast 投屏与 /ysp 中继留作备用线）；ABC News Live / BFM TV 实测国内直连带宽不足（需 6–8Mbps，实测 1–2Mbps）已撤下；
+# ②新增「地方台」分区（文件最末）：赤峰新闻综合 / 荆门新闻综合 / 兰州新闻综合（均直连 1080p）；
+# ③「默认源」更名「小丑鱼精选」、文件 cctv.m3u → nemo.m3u（内容早已不止央视）；
+# ④央视频分区同前：CCTV1-17（CCTV6 除外）/ CCTV4K / CGTN 六套共 24 台首选 App 内置「投屏」worker（/cast/<台>.m3u8，冷启动约 15 秒），
+#   /ysp/<台>.m3u8 中继作第二线路；卫视分区有官方直连的频道排前、其余按热门排序；同一台多条线路时第一行是默认线路
+# 网页版需自建中继网关路由 /ysp/* 后才可播 | 10 个会员剧场台匿名接口不可播，未收录
+#EXTINF:-1 tvg-id="CGTN阿拉伯语" tvg-name="CGTN阿拉伯语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN阿拉伯语
+https://arabic-liveali.cgtn.com/hls/LSveq57bErWLinBnxosqjisZ220802LSTefTAS9zc9mpU08y3np9TH220802cd/playlist.m3u8
+#EXTINF:-1 tvg-id="CGTN法语" tvg-name="CGTN法语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN法语
+https://francais-liveali.cgtn.com/hls/LSvev95OuFZtKLc6CeKEFYXj220802LSTeV6PO0Ut9r71Uq3k5goCA220802cd/playlist.m3u8
+#EXTINF:-1 tvg-id="CGTN俄语" tvg-name="CGTN俄语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN俄语
+https://russian-liveali.cgtn.com/hls/LSvexABhNipibK5KRuUkvHZ7220802LSTeze9o8tdFXMHsb1VosgoT220802cd/playlist.m3u8
+#EXTINF:-1 tvg-id="CGTN西班牙语" tvg-name="CGTN西班牙语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN西班牙语
+https://espanol-liveali.cgtn.com/hls/LSveOGBaBw41Ea7ukkVAUdKQ220802LSTexu6xAuFH8VZNBLE1ZNEa220802cd/playlist.m3u8
+#EXTINF:-1 tvg-id="CGTN英语" tvg-name="CGTN英语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN
+https://english-livebkali.cgtn.com/live/encgtn.m3u8
+#EXTINF:-1 tvg-name="CGTN纪录" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="海外频道",CGTN纪录
+https://english-livebkali.cgtn.com/live/doccgtn.m3u8
+#EXTINF:-1 tvg-id="CCTV1" tvg-name="CCTV1" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV1.png" group-title="央视频",CCTV1综合
+/cast/cctv1.m3u8
+#EXTINF:-1 tvg-id="CCTV1" tvg-name="CCTV1" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV1.png" group-title="央视频",CCTV1综合
+/ysp/cctv1.m3u8
+#EXTINF:-1 tvg-id="CCTV2" tvg-name="CCTV2" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV2.png" group-title="央视频",CCTV2财经
+/cast/cctv2.m3u8
+#EXTINF:-1 tvg-id="CCTV2" tvg-name="CCTV2" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV2.png" group-title="央视频",CCTV2财经
+/ysp/cctv2.m3u8
+#EXTINF:-1 tvg-id="CCTV3" tvg-name="CCTV3" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV3.png" group-title="央视频",CCTV3综艺
+/cast/cctv3.m3u8
+#EXTINF:-1 tvg-id="CCTV3" tvg-name="CCTV3" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV3.png" group-title="央视频",CCTV3综艺
+/ysp/cctv3.m3u8
+#EXTINF:-1 tvg-id="CCTV4" tvg-name="CCTV4" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV4.png" group-title="央视频",CCTV4中文国际
+/cast/cctv4.m3u8
+#EXTINF:-1 tvg-id="CCTV4" tvg-name="CCTV4" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV4.png" group-title="央视频",CCTV4中文国际
+/ysp/cctv4.m3u8
+#EXTINF:-1 tvg-id="CCTV5" tvg-name="CCTV5" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV5.png" group-title="央视频",CCTV5体育
+/cast/cctv5.m3u8
+#EXTINF:-1 tvg-id="CCTV5" tvg-name="CCTV5" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV5.png" group-title="央视频",CCTV5体育
+/ysp/cctv5.m3u8
+#EXTINF:-1 tvg-id="CCTV5+" tvg-name="CCTV5+" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV5%2B.png" group-title="央视频",CCTV5+体育赛事
+/cast/cctv5p.m3u8
+#EXTINF:-1 tvg-id="CCTV5+" tvg-name="CCTV5+" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV5%2B.png" group-title="央视频",CCTV5+体育赛事
+/ysp/cctv5p.m3u8
+#EXTINF:-1 tvg-id="CCTV6" tvg-name="CCTV6" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV6.png" group-title="央视频",CCTV6电影
+/ysp/cctv6.m3u8
+#EXTINF:-1 tvg-id="CCTV7" tvg-name="CCTV7" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV7.png" group-title="央视频",CCTV7国防军事
+/cast/cctv7.m3u8
+#EXTINF:-1 tvg-id="CCTV7" tvg-name="CCTV7" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV7.png" group-title="央视频",CCTV7国防军事
+/ysp/cctv7.m3u8
+#EXTINF:-1 tvg-id="CCTV8" tvg-name="CCTV8" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV8.png" group-title="央视频",CCTV8电视剧
+/cast/cctv8.m3u8
+#EXTINF:-1 tvg-id="CCTV8" tvg-name="CCTV8" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV8.png" group-title="央视频",CCTV8电视剧
+/ysp/cctv8.m3u8
+#EXTINF:-1 tvg-id="CCTV9" tvg-name="CCTV9" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV9.png" group-title="央视频",CCTV9纪录
+/cast/cctv9.m3u8
+#EXTINF:-1 tvg-id="CCTV9" tvg-name="CCTV9" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV9.png" group-title="央视频",CCTV9纪录
+/ysp/cctv9.m3u8
+#EXTINF:-1 tvg-id="CCTV10" tvg-name="CCTV10" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV10.png" group-title="央视频",CCTV10科教
+/cast/cctv10.m3u8
+#EXTINF:-1 tvg-id="CCTV10" tvg-name="CCTV10" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV10.png" group-title="央视频",CCTV10科教
+/ysp/cctv10.m3u8
+#EXTINF:-1 tvg-id="CCTV11" tvg-name="CCTV11" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV11.png" group-title="央视频",CCTV11戏曲
+/cast/cctv11.m3u8
+#EXTINF:-1 tvg-id="CCTV11" tvg-name="CCTV11" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV11.png" group-title="央视频",CCTV11戏曲
+/ysp/cctv11.m3u8
+#EXTINF:-1 tvg-id="CCTV12" tvg-name="CCTV12" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV12.png" group-title="央视频",CCTV12社会与法
+/cast/cctv12.m3u8
+#EXTINF:-1 tvg-id="CCTV12" tvg-name="CCTV12" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV12.png" group-title="央视频",CCTV12社会与法
+/ysp/cctv12.m3u8
+#EXTINF:-1 tvg-id="CCTV13" tvg-name="CCTV13" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV13.png" group-title="央视频",CCTV13新闻
+/cast/cctv13.m3u8
+#EXTINF:-1 tvg-id="CCTV13" tvg-name="CCTV13" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV13.png" group-title="央视频",CCTV13新闻
+/ysp/cctv13.m3u8
+#EXTINF:-1 tvg-id="CCTV14" tvg-name="CCTV14" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV14.png" group-title="央视频",CCTV14少儿
+/cast/cctv14.m3u8
+#EXTINF:-1 tvg-id="CCTV14" tvg-name="CCTV14" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV14.png" group-title="央视频",CCTV14少儿
+/ysp/cctv14.m3u8
+#EXTINF:-1 tvg-id="CCTV15" tvg-name="CCTV15" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV15.png" group-title="央视频",CCTV15音乐
+/cast/cctv15.m3u8
+#EXTINF:-1 tvg-id="CCTV15" tvg-name="CCTV15" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV15.png" group-title="央视频",CCTV15音乐
+/ysp/cctv15.m3u8
+#EXTINF:-1 tvg-id="CCTV16" tvg-name="CCTV16" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV16.png" group-title="央视频",CCTV16奥林匹克
+/cast/cctv16.m3u8
+#EXTINF:-1 tvg-id="CCTV16" tvg-name="CCTV16" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV16.png" group-title="央视频",CCTV16奥林匹克
+/ysp/cctv16.m3u8
+#EXTINF:-1 tvg-id="CCTV17" tvg-name="CCTV17" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV17.png" group-title="央视频",CCTV17农业农村
+/cast/cctv17.m3u8
+#EXTINF:-1 tvg-id="CCTV17" tvg-name="CCTV17" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV17.png" group-title="央视频",CCTV17农业农村
+/ysp/cctv17.m3u8
+#EXTINF:-1 tvg-id="CCTV4K" tvg-name="CCTV4K" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV4K.png" group-title="央视频",CCTV4K超高清
+/cast/cctv4k.m3u8
+#EXTINF:-1 tvg-id="CCTV4K" tvg-name="CCTV4K" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CCTV4K.png" group-title="央视频",CCTV4K超高清
+/ysp/cctv4k.m3u8
+#EXTINF:-1 tvg-id="CGTN英语" tvg-name="CGTN英语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN
+/cast/cgtn.m3u8
+#EXTINF:-1 tvg-id="CGTN英语" tvg-name="CGTN英语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN
+/ysp/cgtn.m3u8
+#EXTINF:-1 tvg-id="CGTN法语" tvg-name="CGTN法语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN法语
+/cast/cgtnfr.m3u8
+#EXTINF:-1 tvg-id="CGTN法语" tvg-name="CGTN法语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN法语
+/ysp/cgtnfy.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN俄语
+/cast/cgtnru.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN俄语
+/ysp/cgtney.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN阿拉伯语
+/cast/cgtnar.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN阿拉伯语
+/ysp/cgtnalby.m3u8
+#EXTINF:-1 tvg-id="CGTN西班牙语" tvg-name="CGTN西班牙语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN西班牙语
+/cast/cgtnes.m3u8
+#EXTINF:-1 tvg-id="CGTN西班牙语" tvg-name="CGTN西班牙语" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN西班牙语
+/ysp/cgtnxby.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN纪录
+/cast/cgtndoc.m3u8
+#EXTINF:-1 catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CGTN.png" group-title="央视频",CGTN纪录
+/ysp/cgtnwyjl.m3u8
+#EXTINF:-1 catchup="none" group-title="央视频",CCTV风云剧场
+/ysp/cctvfyjc.m3u8
+#EXTINF:-1 catchup="none" group-title="央视频",CCTV第一剧场
+/ysp/cctvdyjc.m3u8
+#EXTINF:-1 catchup="none" group-title="央视频",CCTV怀旧剧场
+/ysp/cctvhjjc.m3u8
+#EXTINF:-1 tvg-id="CETV1" tvg-name="CETV1" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/CETV1.png" group-title="央视频",CETV1
+/ysp/cetv1.m3u8
+#EXTINF:-1 catchup="none" group-title="央视频",国学频道
+/ysp/gxpd.m3u8
+#EXTINF:-1 tvg-id="湖南卫视" tvg-name="湖南卫视" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B9%96%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",湖南卫视4K
+http://hlsal-ldvt.qing.mgtv.com/nn_live/nn_x64/Y2RuZXhfaWQ9YWxfaGxzX2xkdnQmZT02OTE0NjA0JnY9MSZpZD1ITldTWkdTVCZzPTcwN2RiYTc2YzJjNmJmMTQ4MmUyZGYzOWU2NWM3YWFi/HNWSZGST.m3u8
+#EXTINF:-1 tvg-id="浙江卫视" tvg-name="浙江卫视" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B5%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",浙江卫视4K
+http://ali-xwl.cztv.com/live/channel4k2160p.m3u8
+#EXTINF:-1 tvg-id="浙江卫视" tvg-name="浙江卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B5%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",浙江卫视
+https://ali-m-l.cztv.com/channels/lantian/channel001/1080p.m3u8
+#EXTINF:-1 tvg-id="浙江卫视" tvg-name="浙江卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B5%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",浙江卫视
+https://ali-xwl.cztv.com/live/channel011080Plxw.m3u8
+#EXTINF:-1 tvg-id="浙江卫视" tvg-name="浙江卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B5%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",浙江卫视
+/ysp/zjws.m3u8
+#EXTINF:-1 tvg-id="东方卫视" tvg-name="东方卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E4%B8%9C%E6%96%B9%E5%8D%AB%E8%A7%86.png" group-title="卫视",东方卫视
+http://bp-resource-dfl.bestv.cn/155/3/video.m3u8
+#EXTINF:-1 tvg-id="东方卫视" tvg-name="东方卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E4%B8%9C%E6%96%B9%E5%8D%AB%E8%A7%86.png" group-title="卫视",东方卫视
+http://bp-resource-dfl.bestv.cn/148/3/video.m3u8
+#EXTINF:-1 tvg-id="东方卫视" tvg-name="东方卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E4%B8%9C%E6%96%B9%E5%8D%AB%E8%A7%86.png" group-title="卫视",东方卫视
+/ysp/dfws.m3u8
+#EXTINF:-1 tvg-id="黑龙江卫视" tvg-name="黑龙江卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E9%BB%91%E9%BE%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",黑龙江卫视
+https://idclive.hljtv.com:4430/live/hljws_own.m3u8
+#EXTINF:-1 tvg-id="黑龙江卫视" tvg-name="黑龙江卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E9%BB%91%E9%BE%99%E6%B1%9F%E5%8D%AB%E8%A7%86.png" group-title="卫视",黑龙江卫视
+/ysp/hljws.m3u8
+#EXTINF:-1 tvg-id="西藏卫视" tvg-name="西藏卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E8%A5%BF%E8%97%8F%E5%8D%AB%E8%A7%86.png" group-title="卫视",西藏卫视
+https://pili-live-hls-zdzz-tv.zzxwcm.cn/zdzz-tv/nqzh.m3u8
+#EXTINF:-1 tvg-id="西藏卫视" tvg-name="西藏卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E8%A5%BF%E8%97%8F%E5%8D%AB%E8%A7%86.png" group-title="卫视",西藏卫视
+/ysp/xzws.m3u8
+#EXTINF:-1 tvg-id="延边卫视" tvg-name="延边卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%BB%B6%E8%BE%B9%E5%8D%AB%E8%A7%86.png" group-title="卫视",延边卫视
+https://srs.iybtv.cn/video/YBTV11/index.m3u8
+#EXTINF:-1 tvg-id="西藏藏语卫视" tvg-name="西藏藏语卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E8%A5%BF%E8%97%8F%E8%97%8F%E8%AF%AD%E5%8D%AB%E8%A7%86.png" group-title="卫视",西藏藏语卫视
+https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8
+#EXTINF:-1 tvg-id="湖南卫视" tvg-name="湖南卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B9%96%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",湖南卫视
+/ysp/hnws.m3u8
+#EXTINF:-1 tvg-id="江苏卫视" tvg-name="江苏卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B1%9F%E8%8B%8F%E5%8D%AB%E8%A7%86.png" group-title="卫视",江苏卫视
+/ysp/jsws.m3u8
+#EXTINF:-1 tvg-id="北京卫视" tvg-name="北京卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%8C%97%E4%BA%AC%E5%8D%AB%E8%A7%86.png" group-title="卫视",北京卫视
+/ysp/bjws.m3u8
+#EXTINF:-1 tvg-id="安徽卫视" tvg-name="安徽卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%AE%89%E5%BE%BD%E5%8D%AB%E8%A7%86.png" group-title="卫视",安徽卫视
+/ysp/ahws.m3u8
+#EXTINF:-1 tvg-id="广东卫视" tvg-name="广东卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%B9%BF%E4%B8%9C%E5%8D%AB%E8%A7%86.png" group-title="卫视",广东卫视
+/ysp/gdws.m3u8
+#EXTINF:-1 tvg-id="湖北卫视" tvg-name="湖北卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B9%96%E5%8C%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",湖北卫视
+/ysp/hbws.m3u8
+#EXTINF:-1 tvg-id="深圳卫视" tvg-name="深圳卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B7%B1%E5%9C%B3%E5%8D%AB%E8%A7%86.png" group-title="卫视",深圳卫视
+/ysp/szws.m3u8
+#EXTINF:-1 tvg-id="河南卫视" tvg-name="河南卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B2%B3%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",河南卫视
+/ysp/henanws.m3u8
+#EXTINF:-1 tvg-id="辽宁卫视" tvg-name="辽宁卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E8%BE%BD%E5%AE%81%E5%8D%AB%E8%A7%86.png" group-title="卫视",辽宁卫视
+/ysp/lnws.m3u8
+#EXTINF:-1 tvg-id="山东卫视" tvg-name="山东卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%B1%B1%E4%B8%9C%E5%8D%AB%E8%A7%86.png" group-title="卫视",山东卫视
+/ysp/sdws.m3u8
+#EXTINF:-1 tvg-id="四川卫视" tvg-name="四川卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%9B%9B%E5%B7%9D%E5%8D%AB%E8%A7%86.png" group-title="卫视",四川卫视
+/ysp/scws.m3u8
+#EXTINF:-1 tvg-id="河北卫视" tvg-name="河北卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B2%B3%E5%8C%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",河北卫视
+/ysp/hbws2.m3u8
+#EXTINF:-1 tvg-id="江西卫视" tvg-name="江西卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B1%9F%E8%A5%BF%E5%8D%AB%E8%A7%86.png" group-title="卫视",江西卫视
+/ysp/jxws.m3u8
+#EXTINF:-1 tvg-id="东南卫视" tvg-name="东南卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E4%B8%9C%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",东南卫视
+/ysp/fjdnhz.m3u8
+#EXTINF:-1 tvg-id="广西卫视" tvg-name="广西卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%B9%BF%E8%A5%BF%E5%8D%AB%E8%A7%86.png" group-title="卫视",广西卫视
+/ysp/gxws.m3u8
+#EXTINF:-1 tvg-id="云南卫视" tvg-name="云南卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E4%BA%91%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",云南卫视
+/ysp/ynws.m3u8
+#EXTINF:-1 tvg-id="贵州卫视" tvg-name="贵州卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E8%B4%B5%E5%B7%9E%E5%8D%AB%E8%A7%86.png" group-title="卫视",贵州卫视
+/ysp/gzhws.m3u8
+#EXTINF:-1 tvg-id="重庆卫视" tvg-name="重庆卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E9%87%8D%E5%BA%86%E5%8D%AB%E8%A7%86.png" group-title="卫视",重庆卫视
+/ysp/cqws.m3u8
+#EXTINF:-1 tvg-id="天津卫视" tvg-name="天津卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%A4%A9%E6%B4%A5%E5%8D%AB%E8%A7%86.png" group-title="卫视",天津卫视
+/ysp/tjws.m3u8
+#EXTINF:-1 tvg-id="吉林卫视" tvg-name="吉林卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%90%89%E6%9E%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",吉林卫视
+/ysp/jlws.m3u8
+#EXTINF:-1 tvg-id="陕西卫视" tvg-name="陕西卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E9%99%95%E8%A5%BF%E5%8D%AB%E8%A7%86.png" group-title="卫视",陕西卫视
+/ysp/shanxiws.m3u8
+#EXTINF:-1 tvg-id="山西卫视" tvg-name="山西卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%B1%B1%E8%A5%BF%E5%8D%AB%E8%A7%86.png" group-title="卫视",山西卫视
+/ysp/shanxiws2.m3u8
+#EXTINF:-1 tvg-id="内蒙古卫视" tvg-name="内蒙古卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%86%85%E8%92%99%E5%8F%A4%E5%8D%AB%E8%A7%86.png" group-title="卫视",内蒙古卫视
+/ysp/nmgws.m3u8
+#EXTINF:-1 tvg-id="新疆卫视" tvg-name="新疆卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%96%B0%E7%96%86%E5%8D%AB%E8%A7%86.png" group-title="卫视",新疆卫视
+/ysp/xjws.m3u8
+#EXTINF:-1 tvg-id="青海卫视" tvg-name="青海卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E9%9D%92%E6%B5%B7%E5%8D%AB%E8%A7%86.png" group-title="卫视",青海卫视
+/ysp/qhws.m3u8
+#EXTINF:-1 tvg-id="海南卫视" tvg-name="海南卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E6%B5%B7%E5%8D%97%E5%8D%AB%E8%A7%86.png" group-title="卫视",海南卫视
+/ysp/hnws2.m3u8
+#EXTINF:-1 tvg-id="宁夏卫视" tvg-name="宁夏卫视" catchup="none" tvg-logo="https://fastly.jsdelivr.net/gh/fanmingming/live@master/tv/%E5%AE%81%E5%A4%8F%E5%8D%AB%E8%A7%86.png" group-title="卫视",宁夏卫视
+/ysp/nxws.m3u8
+#EXTINF:-1 tvg-id="JingzhouComprehensiveChannel.cn" tvg-name="荆州新闻综合" catchup="none" tvg-logo="./logo/tv/%E8%8D%86%E5%B7%9E%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",荆州新闻综合
+https://jingzhou-live21.cjyun.org/10085/s10085-jingzhou-tv01.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-4002f71e0ef95a4231b29a60189d0cdc
+#EXTINF:-1 tvg-id="ChifengComprehensiveNewsChanel.cn" tvg-name="赤峰新闻综合" catchup="none" tvg-logo="./logo/tv/%E8%B5%A4%E5%B3%B0%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",赤峰新闻综合
+http://play1-qk.nmtv.cn/live/1735546697341033.m3u8
+#EXTINF:-1 tvg-id="JingmenComprehensiveNewsChannel.cn" tvg-name="荆门新闻综合" catchup="none" tvg-logo="./logo/tv/%E8%8D%86%E9%97%A8%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",荆门新闻综合
+https://stream.jmtv.com.cn/xwzh/sd/live.m3u8?_upt=341f4b8e1791883036
+#EXTINF:-1 tvg-id="LanzhouComprehensiveNewsChannel.cn" tvg-name="兰州新闻综合" catchup="none" tvg-logo="./logo/tv/%E5%85%B0%E5%B7%9E%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",兰州新闻综合
+https://liveplus.lzr.com.cn/xwzh/HD/live.m3u8
+#EXTINF:-1 tvg-id="LanzhouCultureTourismChannel.cn" tvg-name="兰州文旅" catchup="none" tvg-logo="./logo/tv/%E5%85%B0%E5%B7%9E%E6%96%87%E6%97%85.png" group-title="地方台",兰州文旅
+https://liveplus.lzr.com.cn/wlpd/HD/live.m3u8
+#EXTINF:-1 tvg-id="YichangSanxiaGeneralChannel.cn" tvg-name="宜昌三峡综合" catchup="none" tvg-logo="./logo/tv/%E5%AE%9C%E6%98%8C%E4%B8%89%E5%B3%A1%E7%BB%BC%E5%90%88.png" group-title="地方台",宜昌三峡综合
+https://liveplay.ycrmt.cn/sxgd/zhpd.m3u8
+#EXTINF:-1 tvg-id="YichangSanxiaTravelLifeChannel.cn" tvg-name="宜昌三峡文旅生活" catchup="none" tvg-logo="./logo/tv/%E5%AE%9C%E6%98%8C%E4%B8%89%E5%B3%A1%E6%96%87%E6%97%85%E7%94%9F%E6%B4%BB.png" group-title="地方台",宜昌三峡文旅生活
+https://liveplay.ycrmt.cn/sxgd/lysh.m3u8
+#EXTINF:-1 tvg-id="GuangzhouTV.cn" tvg-name="广州综合" catchup="none" tvg-logo="./logo/tv/%E5%B9%BF%E5%B7%9E%E7%BB%BC%E5%90%88.png" group-title="地方台",广州综合
+https://tencentplaybusiness.gztv.com/live/zonghes.m3u8
+#EXTINF:-1 tvg-id="ZhejiangInternationalChannel.cn" tvg-name="浙江国际" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E5%9B%BD%E9%99%85.png" group-title="地方台",浙江国际
+https://ali-m-l.cztv.com/channels/lantian/channel10/1080p.m3u8
+#EXTINF:-1 tvg-id="QianjiangChannel.cn" tvg-name="浙江钱江都市" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E9%92%B1%E6%B1%9F%E9%83%BD%E5%B8%82.png" group-title="地方台",浙江钱江都市
+https://ali-m-l.cztv.com/channels/lantian/channel002/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangEconomicChannel.cn" tvg-name="浙江经济生活" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E7%BB%8F%E6%B5%8E%E7%94%9F%E6%B4%BB.png" group-title="地方台",浙江经济生活
+https://ali-m-l.cztv.com/channels/lantian/channel03/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangEducationTechnologyChannel.cn" tvg-name="浙江教科" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E6%95%99%E7%A7%91.png" group-title="地方台",浙江教科
+https://ali-m-l.cztv.com/channels/lantian/channel004/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangMinshengLeisure.cn" tvg-name="浙江民生休闲" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E6%B0%91%E7%94%9F%E4%BC%91%E9%97%B2.png" group-title="地方台",浙江民生休闲
+https://ali-m-l.cztv.com/channels/lantian/channel006/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangPublicNewsChannel.cn" tvg-name="浙江公共新闻" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E5%85%AC%E5%85%B1%E6%96%B0%E9%97%BB.png" group-title="地方台",浙江公共新闻
+https://ali-m-l.cztv.com/channels/lantian/channel07/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangJingShiChannel.cn" tvg-name="浙江经视" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E7%BB%8F%E8%A7%86.png" group-title="地方台",浙江经视
+https://ali-m-l.cztv.com/channels/lantian/channel003/1080p.m3u8
+#EXTINF:-1 tvg-id="ZhejiangNewsChannel.cn" tvg-name="浙江新闻频道" catchup="none" tvg-logo="./logo/tv/%E6%B5%99%E6%B1%9F%E6%96%B0%E9%97%BB%E9%A2%91%E9%81%93.png" group-title="地方台",浙江新闻频道
+https://ali-m-l.cztv.com/channels/lantian/channel007/1080p.m3u8
+#EXTINF:-1 tvg-id="GuangxiInternationalChannel.cn" tvg-name="广西国际" catchup="none" tvg-logo="./logo/tv/%E5%B9%BF%E8%A5%BF%E5%9B%BD%E9%99%85.png" group-title="地方台",广西国际
+https://hlscdn.liangtv.cn/live/0234c48e0bc24fe1b41b9999a253e581/1075ee38e04f490690f6a36a16e09c79.m3u8
+#EXTINF:-1 tvg-id="GuangzhouNanguoMetroChannel.cn" tvg-name="南国都市" catchup="none" tvg-logo="./logo/tv/%E5%8D%97%E5%9B%BD%E9%83%BD%E5%B8%82.png" group-title="地方台",南国都市
+http://tencentplay.gztv.com/live/nanguodushi.m3u8?txSecret=140110ae3d6c936a77f94c4f4d85b0d3&txTime=18d57929bd4
+#EXTINF:-1 tvg-id="TianjinBinhaiNewsChannel.cn" tvg-name="天津滨海新闻综合" catchup="none" tvg-logo="./logo/tv/%E5%A4%A9%E6%B4%A5%E6%BB%A8%E6%B5%B7%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",天津滨海新闻综合
+http://traffic.jbh.tjbh.com/live/bhtv10/playlist.m3u8
+#EXTINF:-1 tvg-id="GuanganPublicChannel.cn" tvg-name="广安公共" catchup="none" tvg-logo="./logo/tv/%E5%B9%BF%E5%AE%89%E5%85%AC%E5%85%B1.png" group-title="地方台",广安公共
+http://live1.gatv.com.cn:85/live/GGPD.m3u8
+#EXTINF:-1 tvg-id="LaibinComprehensiveChannel.cn" tvg-name="来宾综合" catchup="none" tvg-logo="./logo/tv/%E6%9D%A5%E5%AE%BE%E7%BB%BC%E5%90%88.png" group-title="地方台",来宾综合
+http://zb.gxlbamc.com:1935/live/lbzh.stream/playlist.m3u8
+#EXTINF:-1 tvg-id="HandanComprehensiveNewsChannel.cn" tvg-name="邯郸新闻综合" catchup="none" tvg-logo="./logo/tv/%E9%82%AF%E9%83%B8%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",邯郸新闻综合
+https://jwcdnqx.hebyun.com.cn/live/hdxwzh/1500k/tzwj_video.m3u8
+#EXTINF:-1 tvg-id="HandanPublicChannel.cn" tvg-name="邯郸公共频道" catchup="none" tvg-logo="./logo/tv/%E9%82%AF%E9%83%B8%E5%85%AC%E5%85%B1%E9%A2%91%E9%81%93.png" group-title="地方台",邯郸公共频道
+https://jwcdnqx.hebyun.com.cn/live/hdgg/1500k/tzwj_video.m3u8
+#EXTINF:-1 tvg-id="HandanSciTechEducationChannel.cn" tvg-name="邯郸科技教育" catchup="none" tvg-logo="./logo/tv/%E9%82%AF%E9%83%B8%E7%A7%91%E6%8A%80%E6%95%99%E8%82%B2.png" group-title="地方台",邯郸科技教育
+https://jwcdnqx.hebyun.com.cn/live/hdkj/1500k/tzwj_video.m3u8
+#EXTINF:-1 tvg-id="LiyuanTV.cn" tvg-name="梨园" catchup="none" tvg-logo="./logo/tv/%E6%A2%A8%E5%9B%AD.png" group-title="地方台",梨园
+https://dxtx.hntv.tv/live/lypd.m3u8?txSecret=10c771842a0be59e8b575d765173ec96&txTime=7B923E0A&wsSecret=41543190cdf375f1c73207222bb96542&wsTime=1769313549
+#EXTINF:-1 tvg-id="XiantaoComprehensiveChannel.cn" tvg-name="仙桃综合频道" catchup="none" tvg-logo="./logo/tv/%E4%BB%99%E6%A1%83%E7%BB%BC%E5%90%88%E9%A2%91%E9%81%93.png" group-title="地方台",仙桃综合频道
+https://xiaotao-live21.cjyun.org/10141/s10141-xtzh.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-4981b852885b19c11bd660dd997508da
+#EXTINF:-1 tvg-id="TianmenComprehensiveChannel.cn" tvg-name="天门综合" catchup="none" tvg-logo="./logo/tv/%E5%A4%A9%E9%97%A8%E7%BB%BC%E5%90%88.png" group-title="地方台",天门综合
+https://tianmen-live21.cjyun.org/10143/s10143-tmtv-1.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-457e4cbc244f8ce7abcbc47e34deffd8
+#EXTINF:-1 tvg-id="SuizhouComprehensiveChannel.cn" tvg-name="随州综合" catchup="none" tvg-logo="./logo/tv/%E9%9A%8F%E5%B7%9E%E7%BB%BC%E5%90%88.png" group-title="地方台",随州综合
+https://34766.hlsplay.aodianyun.com/guangdianyun_34766/tv_channel_304.m3u8?auth_key=3310690002-0-0-69359891f94bfd0e3e6d2541e2a80fc7&extra_key=_qUVTAPD1tI-hvUSfBtLziY427LayaTJ7inqZUfn4LaqqCyG5opIe56u1KyFPFgJ-63WD9E0TpYOOsA10lEf7bwEFrLUVY4MuLpwtS7VwoHqLBwL2Ow-Z679uT3V2hP5OrxJ5p1LPEOURTdZZP_pAUY7SP2rQLFZdQqKSci5IS0
+#EXTINF:-1 tvg-id="EzhouComprehensiveNewsChannel.cn" tvg-name="鄂州新闻综合" catchup="none" tvg-logo="./logo/tv/%E9%84%82%E5%B7%9E%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",鄂州新闻综合
+https://ezhou-live21.cjyun.org/10098/s10098-EZ1T.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-21f70eec3fd2647acfbe903ec08c3219
+#EXTINF:-1 tvg-id="XiaoganComprehensiveNewsChannel.cn" tvg-name="孝感新闻综合" catchup="none" tvg-logo="./logo/tv/%E5%AD%9D%E6%84%9F%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",孝感新闻综合
+https://xiaogan-live21.cjyun.org/10139/s10139-xg.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-e3349acd6c535f63c7af9ff2773f75d8
+#EXTINF:-1 tvg-id="HuanggangComprehensiveNewsChannel.cn" tvg-name="黄冈新闻综合" catchup="none" tvg-logo="./logo/tv/%E9%BB%84%E5%86%88%E6%96%B0%E9%97%BB%E7%BB%BC%E5%90%88.png" group-title="地方台",黄冈新闻综合
+https://huanggang-live21.cjyun.org/10210/s10210-xwzh.m3u8?auth_key=1830268799-ced13be0a8ae11efa7dfa7dfd677b8f3-0-ca45ce9b35d5dc95c513183d5af71af5

@@ -5,6 +5,9 @@
  * （规范 4 档）、styles.css 区外 40 处裸 hex、未定义 token 渲染 unset、动效超 180ms。
  * 这些都不报错、只是"不像一个 app"，测试网兜不住，只能靠静态比对。
  *
+ * 2026-12-20 第 7 条（offGridSpace）：间距 2px 网格入闸门（棘轮）。此前间距只有文档约定，
+ * 实测 515 条 padding/margin/gap 声明里 30 条离网（13 条 7/9/11/13 + 17 条 3/5）。
+ *
  * Ratchet（棘轮）模式：每类违规数与内嵌 BASELINE 比，**只许少、不许多**——
  * 步3 逐处归位后把基线数字改小（清零后本文件可收紧为硬卡 0）。
  * 新增一处违规 → FAIL 并列出行号；减少 → OK 并提示可下调基线。
@@ -41,6 +44,9 @@ const BASELINE = {
   offScaleRadius: 0, // 步3 已清零：圆角只许 10/14/16/999
   overlongDur: 0,    // 步3 已清零：过渡 >180ms 违规（infinite 循环动画豁免）
   offCurve: 0,       // 2026-12-11 新卡：曲线只许 ease-out（linear 仅进度条），时长只许三档 token
+  // 2026-12-20 新卡（棘轮，非硬卡）：离网间距 = padding/margin/gap 里奇数 ≥ 3 的 px 字面量。
+  // 现有 30 条先记基线，只许少不许多：改一处少一处就把基线调小，归零后收紧成硬卡 0。
+  offGridSpace: 30,
 };
 
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
@@ -158,6 +164,38 @@ for (const { file, line, text } of lines) {
   }
 }
 
+/* ---- 7) 离网间距：2px 网格（2026-12-20 新卡，棘轮模式） ----
+ *
+ * 规范 DESIGN.md §Geometry：间距一律落在 2px 网格 —— 偶数在网、1px 仅限视觉微调、
+ * 奇数 ≥ 3（3/5/7/9/11/13）离网。为什么值得当闸门：间距的 1px 偏差单看一处谁都看不出，
+ * 累积起来就是「哪里都差一点」的松散感；而且「分组靠空白（区块 24 > 行内 14）」这层对比
+ * 的前提是同一张网格 —— 一旦 7/9/13 混进来，节奏就散了。
+ *
+ * 口径（与规范报告 reports/spacing-audit.md 同源，只读 theme.css）：
+ *   · 只看 padding / margin 家族 + gap / row-gap / column-gap 的 px 字面量；
+ *   · 一条声明里只要有一个奇数 ≥ 3 就记 1 条（`padding: 10px 11px 9px` 记 1 条，不是 2 条）；
+ *   · var() / calc() / 百分比 / 0 / 1px / 偶数 / 负号（margin: -8px 走绝对值）都不算。
+ * 棘轮：命中数 > BASELINE 即 FAIL（新增离网值）；少于基线提示可下调。 */
+const SPACE_PROP = '(?:padding|margin)(?:-(?:top|right|bottom|left|inline|inline-start|inline-end|block))?|row-gap|column-gap|gap';
+// 分隔符用零宽后行断言（(?<=[;{])）而不是把它吃掉：同一行里 `gap: 10px; padding: 7px 0;`
+// 这种连着写两条的规则，吃掉分号会让第二条匹配不到（实测少算 2 条 → 与报告对不上）。
+const SPACE_DECL = new RegExp('(?:^|(?<=[;{]))\\s*(' + SPACE_PROP + ')\\s*:\\s*([^;{}]+);', 'g');
+const PX_LITERAL = /(?<![\w.])(\d+(?:\.\d+)?)px/g;
+const offSpace = [];
+for (const { file, line, text } of lines) {
+  for (const d of text.matchAll(SPACE_DECL)) {
+    const vals = [...d[2].matchAll(PX_LITERAL)].map((m) => Number(m[1]));
+    const bad = vals.filter((v) => v !== 0 && v !== 1 && v % 2 !== 0);
+    if (bad.length) {
+      offSpace.push({
+        where: `${file}:${line}`,
+        val: `${d[1]}: ${d[2].trim()} → 离网 ${[...new Set(bad)].join('/')}px`,
+        src: text.trim().slice(0, 90),
+      });
+    }
+  }
+}
+
 /* ---- 汇总比对 ---- */
 const checks = [
   ['undefinedVar', '未定义 var(--x)（P0 硬卡）', undefVar],
@@ -166,6 +204,7 @@ const checks = [
   ['offScaleRadius', '档外 border-radius（规范 10/14/16）', offRadius],
   ['overlongDur', '超限动效（>180ms）', overDur],
   ['offCurve', '过渡曲线/时长不合规（只许 ease-out；linear 仅进度条）', offCurve],
+  ['offGridSpace', '离网间距（2px 网格外：padding/margin/gap 的奇数≥3，棘轮）', offSpace],
 ];
 
 console.log('== 词汇表静态闸门（ratchet：每类只许少、不许多）');

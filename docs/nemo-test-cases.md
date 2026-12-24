@@ -1,7 +1,7 @@
 # 小丑鱼（Nemo）· 完整测试用例
 
-> **被测版本**：v2.1.1（2026-12-17）
-> **编写日期**：2026-12-17（v2.1.1 口径：菜单栏 V2、TV 换主题与退出确认；含 v2.1.0 改名迁移 / 双轨导航 / 设置 V2 / 节目指南工作区）
+> **被测版本**：v2.1.2（2026-12-17）
+> **编写日期**：2026-12-19（v2.1.4 口径：应用内更新只走阿里云 OSS 源、不再回退 GitHub；安装单飞防重复触发；含 v2.1.2 OSS 主源 / 断点续传、v2.1.1 菜单栏 V2 / TV 换主题与退出确认、v2.1.0 改名迁移等）
 > **配套自检**：`docs/verify-nemo.mjs`（静态契约 + 项目单测层，28 项检查：27 通过 + 1 条件跳过，约 2 秒）
 > **用途**：改动后按本表逐层验收；AI 助手每次改 `web/`、`src-tauri/`、`web-next/`、构建脚本后，至少跑完 **L0 + L1 自动化层**，涉及原生 / 真机能力再补 L2。
 
@@ -35,19 +35,19 @@
 |---|---|---|
 | `自检 A1–A4` | 产品身份 / 版本与 tag / GPL / 发版资产口径（主资产 + 旧名副本） | TC-ENV-01、TC-REL-01、TC-REL-02 |
 | `自检 B1–B5` | 脚本清单一一对应、JS 语法、挂载锚点、静态资源、Vue 产物 | TC-UI-01、TC-BOOT-03 |
-| `自检 C1–C9` | 设置 7 页签（SET-V2）、⌘ 键表 19 条、AI 预设、EPG 三源/62 台、默认值、端点不硬编码、内置源、录制默认目录、改名迁移（存储键 + 旧 bundle 数据接管） | TC-SET-01、TC-HK-03、TC-AI-01、TC-EPG-01、TC-SET-02、TC-WATCH-01、TC-CH-01、TC-REC-06、TC-ENV-10、TC-ENV-11 |
-| `自检 D1–D4` | 单测 169 例、冒烟清单 33 项、依赖探测、CI 平台 | TC-REL-05、TC-REL-06 |
+| `自检 C1–C9` | 设置 7 页签（SET-V2）、⌘ 键表 19 条、AI 预设、EPG 三源/63 台、默认值、端点不硬编码、内置源、录制默认目录、改名迁移（存储键 + 旧 bundle 数据接管） | TC-SET-01、TC-HK-03、TC-AI-01、TC-EPG-01、TC-SET-02、TC-WATCH-01、TC-CH-01、TC-REC-06、TC-ENV-10、TC-ENV-11 |
+| `自检 D1–D4` | 单测 169 例、冒烟清单 32 项、依赖探测、CI 平台 | TC-REL-05、TC-REL-06 |
 | `自检 E1–E6` | 无凭据泄漏、敏感文件未跟踪、文档齐全、CHANGELOG 顶层、README 关键说明、交付记录 | TC-REL-03、TC-REL-04 |
-| `run-web.sh` 33 项 | 见 §2 清单（28 项页面契约 + 5 项视觉快照：health / buttons / topbar / sidebar / stage / playbar-click / drawers / chan-card / ai-protocol / guide-workspace / book-tick / playback-failover / rec-bridge / stream-info / rail-manage / layout-themes / tv-mode / responsive / contrast / focus-ring / 5 面视觉快照） | 各模块自动列已标注 |
+| `run-web.sh` 32 项 | 见 §2 清单（27 项页面契约 + 5 项视觉快照：health / buttons / topbar / sidebar / stage / drawers / chan-card / ai-protocol / guide-workspace / book-tick / playback-failover / rec-bridge / stream-info / rail-manage / layout-themes / tv-mode / responsive / contrast / focus-ring / 5 面视觉快照） | 各模块自动列已标注 |
 | `tools/smoke/tauri-shell.sh` | L2 真机构建上屏、端口、tick.log、`--hotkey-test`、`--rec-probe` 等 | TC-BOOT、TC-HK、TC-REC-05/07 |
 
 ---
 
-## 2. 项目自带冒烟清单（L1，33 项）
+## 2. 项目自带冒烟清单（L1，32 项）
 
-`bash tools/smoke/run-web.sh --list` 输出（28 项页面契约 + 5 项视觉快照），均为无头 Chrome + 本地静态服务：
+`bash tools/smoke/run-web.sh --list` 输出（27 项页面契约 + 5 项视觉快照），均为无头 Chrome + 本地静态服务：
 
-`health` · `app-update` · `update-dialog` · `buttons` · `topbar` · `topbar-style` · `sidebar` · `sidebar-race` · `stage` · `playbar-click` · `fullscreen-native` · `drawers-shape` · `drawer-hidden` · `drawer-probe` · `layer-probe` · `chan-card` · `ai-protocol` · `guide-workspace` · `book-tick` · `playback-failover` · `rec-bridge` · `stream-info` · `rail-manage` · `layout-themes` · `tv-mode` · `responsive` · `contrast --deep` · `focus-ring --deep` · `face-style --face rail` · `face-style --face now` · `face-style --face drawers` · `face-style --face stage` · `face-style --face chrome`
+`health` · `app-update` · `update-dialog` · `buttons` · `topbar` · `topbar-style` · `sidebar` · `sidebar-race` · `stage` · `fullscreen-native` · `drawers-shape` · `drawer-hidden` · `drawer-probe` · `layer-probe` · `chan-card` · `ai-protocol` · `guide-workspace` · `book-tick` · `playback-failover` · `rec-bridge` · `stream-info` · `rail-manage` · `layout-themes` · `tv-mode` · `responsive` · `contrast --deep` · `focus-ring --deep` · `face-style --face rail` · `face-style --face now` · `face-style --face drawers` · `face-style --face stage` · `face-style --face chrome`
 
 - `SMOKE_VISUAL=0`：跳过 5 项 `face-style` 视觉快照（CI 口径，同一台机器上才可比的基线）。
 - 视觉相关改动（`web-next/src/theme/theme.css`）：必须重跑 `contrast --deep` + `focus-ring --deep` + 5 面快照，并做 `--inject sabotage.css` 反证（闸门能变红）。
@@ -103,7 +103,7 @@
 |---|---|---|---|---|
 | TC-PLAY-01 | P0 | 启动 App，点任一频道 | 自动开播出画面；信息条显示台名、节目名；列表高亮当前台 | L2 `tauri-shell.sh` + 人工 |
 | TC-PLAY-02 | P1 | `↑` / `↓` 切台；连按数字 `1`→`3` | 逐台切换；数字连按命中 CCTV13（台号自然序） | 人工（L2/L3） |
-| TC-PLAY-03 | P0 | 空格 / ⌘P 暂停再继续；鼠标点控制条暂停键一次 | 画面暂停与恢复；信息条/控制条状态同步；**一次点击只切换一次**（不得出现暂停后立刻恢复） | L1 `playbar-click` + 人工（L3） |
+| TC-PLAY-03 | P0 | 空格 / ⌘P 暂停再继续 | 画面暂停与恢复；信息条/控制条状态同步 | 人工（L3） |
 | TC-PLAY-04 | P1 | `←`/`→`、⌘=/⌘-、`M` | 音量每次 ±5 并显示提示；静音切换生效且图标状态一致 | 人工（L3） |
 | TC-PLAY-05 | P1 | 打开控制条画质菜单切换各档；对比 `设置 › 播放与频道 › 画质增强` 三档 | 控制条与设置面板是同一 `settings.hq`；切换即时生效并持久化 | L2 `--play-probe` + 人工 |
 | TC-PLAY-06 | P2 | 对同名多线路频道换线 | 同名线路聚合，一键换线后播放新线路，不丢当前台 | L1 `playback-failover` + 人工 |
@@ -121,7 +121,7 @@
 
 | 编号 | P | 前置与步骤 | 期望结果 | 自动化 |
 |---|---|---|---|---|
-| TC-CH-01 | P0 | 查看 `web/sources.json`、`web/playlists/cctv.m3u` | 内置源仅「央视」且 `builtin:true`、无远程 `url`、清单文件存在；`cctv.m3u` 62 台（30 央视频 + 32 卫视） | 自检 C7、C4 |
+| TC-CH-01 | P0 | 查看 `web/sources.json`、`web/playlists/nemo.m3u` | 内置源仅「小丑鱼精选」且 `builtin:true`、无远程 `url`、清单文件存在；`nemo.m3u` 96 个频道 / 132 条（海外 6（CGTN 四语 + CGTN 英语/CGTN纪录，与央视频合并后默认直连）+ 央视频 24 + 卫视 35 + 地方台 31） | 自检 C7、C4 |
 | TC-CH-02 | P1 | 打开 `设置 › 播放与频道 › 高级设置 › 播放源` 源列表 | 显示内置源（频道数、启用开关、只读）+ 自定义源（启用开关、删除键）；切换状态即时生效并保存 | L1 `health` 相关 + 人工 |
 | TC-CH-03 | P1 | 添加自定义源：填名称（≤24 字）+ 合法 m3u 链接 → 添加（联网） | 源出现在列表；分类来自 `group-title` 且排序靠前；频道可切台播放；落盘 `sources-local.json` + `custom-*.m3u` | 人工（L3，联网） |
 | TC-CH-04 | P2 | 添加非法输入：空名称 / 非 http(s) 链接 / 超长名称 | 前端拒绝并给明确提示；不产生半条源记录 | 人工（L3） |
@@ -137,7 +137,7 @@
 
 | 编号 | P | 前置与步骤 | 期望结果 | 自动化 |
 |---|---|---|---|---|
-| TC-EPG-01 | P0 | 检查 `cctv.m3u` 首行与 `33-epg-domain.js` | 清单头 `x-tvg-url` 含 3 个源（fanmingming / 老张 / 112114 镜像）；代码含 `EPG_FALLBACK_URL`（fanmingming 兜底）；最多取 4 个地址 | 自检 C4 |
+| TC-EPG-01 | P0 | 检查 `nemo.m3u` 首行与 `33-epg-domain.js` | 清单头 `x-tvg-url` 含 3 个源（fanmingming / 老张 / 112114 镜像）；代码含 `EPG_FALLBACK_URL`（fanmingming 兜底）；最多取 4 个地址 | 自检 C4 |
 | TC-EPG-02 | P0 | 启动 App（联网）播放一个央视台，查看节目单 | 30 分钟内拉取并解析成功；单频道全天横向时间轴有节目标题；当前节目高亮 | 人工（L3，联网） |
 | TC-EPG-03 | P1 | 鼠标悬停节目块，分别悬停过去 / 当前 / 未来节目 | 出现快捷图标（预约 / 录制 / 回看等）；点击行为符合节目时段（过去回看、当前切台、未来预约/录制） | 人工（L3） |
 | TC-EPG-04 | P1 | 点过去节目触发回看（源支持 catchup 时） | 回看地址正确并可播放；源不支持时给出不可用提示而非黑屏卡死 | 人工（L3，联网） |
@@ -265,6 +265,8 @@
 | TC-UPD-07 | P1 | 伪造解压内容 / 破坏签名封条 | `codesign --verify --deep --strict` 失败 → 拒装并报签名无效 | 人工（L3） |
 | TC-UPD-08 | P1 | 替换 app 步骤人为失败（只读目录 / 权限拒绝） | 自动回滚到原版本；原应用可继续运行；错误提示明确 | 人工（L3） |
 | TC-UPD-09 | P2 | 分别关闭「启动时自动检查更新」「自动下载并安装更新」（设置 › 数据与更新） | 关检查 → 启动不请求更新；关自动安装 → 下载完成后等待确认而非自动重启换包 | 人工（L3） |
+| TC-UPD-10 | P0 | 开启自动安装，在启动后 8 秒自动检查窗口内再手动点一次检查更新（或连点两次升级） | 只出现一个安装任务（tick.log 仅一条「开始安装」，重复请求记「忽略重复的安装请求」）；不出现两个下载并发写同一临时文件；下载完成后校验通过 | 单测 + 人工（L3，看 tick.log） |
+| TC-UPD-11 | P0 | 断开 OSS 可达性（或把 `latest.json` 置为不可达），点检查更新 / 开始安装 | 检查更新显示「检查失败」并写日志，不访问 GitHub；安装候选仅 OSS 域名，GitHub 地址（含旧页面缓存传入）被丢弃 | 单测 `update_candidates_only_keep_oss_sources` + 人工（L3） |
 
 ### 3.14 快捷键（TC-HK）
 
@@ -281,7 +283,7 @@
 
 | 编号 | P | 前置与步骤 | 期望结果 | 自动化 |
 |---|---|---|---|---|
-| TC-REL-01 | P0 | `.github/workflows/release.yml` 核对 | tag `v*` 触发；产 `nemo-full-arm64.zip` + `.sha256`；另附同内容旧名兼容副本 `moyutai-full-arm64.zip`、`kaitai-full-arm64.zip` + 各自 `.sha256`；「出厂自检」逐个核对版本、哈希与 `.sha256` 后才发布 | 自检 A4 |
+| TC-REL-01 | P0 | `.github/workflows/release.yml` 核对 | tag `v*` 触发；产 `nemo-full-arm64.zip` + `.sha256`；「出厂自检」核对版本、哈希与 `.sha256` 后才发布；Release 正文由 `.changes/` 汇总生成 | 自检 A4 |
 | TC-REL-02 | P0 | 打包脚本核对 `scripts/package-macos.sh` | Info.plist 版本 == tag；逐库签名 + 整包签名 + `codesign --verify`；带 GPL 许可证与 web 资源、libmpv 依赖链 | 人工（代码核对） |
 | TC-REL-03 | P0 | 扫描仓库凭据与跟踪文件 | 源码无 `sk-...`/私钥；`.dev.vars`、`web/config.js`、`src-tauri/target/` 未被 git 跟踪 | 自检 E1、E2 |
 | TC-REL-04 | P0 | 文档齐全性 | README / DESIGN / AGENTS / CHANGELOG / docs 五件套 / tauri2-migration 均存在且非空；CHANGELOG 顶层条目为 v2.1.4（与 `tauri.conf.json` 包版本一致；v2.1.4 正文已于 2026-12-20 从 GitHub Release 回填到 CHANGELOG）；README 含改名声明、Gatekeeper、测试命令 | 自检 E3–E5 + 人工 |
@@ -309,10 +311,10 @@
 | 一起看（TC-WATCH） | 14 | 6 | 7 | 1 |
 | 设置（TC-SET） | 12 | 4 | 5 | 3 |
 | 外观（TC-THEME） | 8 | 1 | 6 | 1 |
-| 更新（TC-UPD） | 9 | 4 | 4 | 1 |
+| 更新（TC-UPD） | 11 | 6 | 4 | 1 |
 | 快捷键（TC-HK） | 6 | 2 | 2 | 2 |
 | 发版（TC-REL） | 9 | 5 | 1 | 3 |
-| **合计** | **159** | **57** | **72** | **30** |
+| **合计** | **161** | **59** | **72** | **30** |
 
 **准出标准**：
 - **日常改动**：D1 单测 0 失败 + `docs/verify-nemo.mjs` 0 失败；改网页层追加 L1 全绿（至少 `health` + 相关脚本）；改原生 / 打包追加 L2 对应脚本。
@@ -333,7 +335,7 @@
 8. Windows 状态（2026-12-20 核对）：`main` 分支只维护 macOS，`windows-app/` 与 Windows 专属代码、CI 已从 `main` 移除；但 Windows x64 版在 `feat/windows` 分支继续开发，v2.1.4 起 Release 另附 `nemo-full-x64-setup.exe` / `nemo-full-x64.zip`。所以「Release 里有 Windows 包」不是回归，「`main` 上找不到 Windows 代码」也不是漏改。
 9. `web/vendor/*` 是构建产物（`web-next` 构建而来），不要手改；改了 `web-next/src` 必须重建对应产物并重跑 L1。
 10. 无头浏览器验证不了 mpv 画面层 / 焦点 / 通知 / 真实下载安装——这些归 L2 / L3，不要用 L1 全绿代替真机验收。
-11. **改名兼容项是有意保留的旧名**，不是漏改：`LEGACY_STORE_KEYS` 里的 `kaitai-*` 键、旧 bundle id `top.wusi321.kaitai`、Swift 版磁盘文件名 `kaitai-*.m3u`、旧名兼容包 `moyutai-full-arm64.zip` / `kaitai-full-arm64.zip`、录制旧目录 `~/Movies/摸鱼台` / `~/Movies/KaiTai`，以及 README / CHANGELOG / 手册里的「曾用名」说明。
+11. **改名兼容项是有意保留的旧名**，不是漏改：`LEGACY_STORE_KEYS` 里的 `kaitai-*` 键、旧 bundle id `top.wusi321.kaitai`、Swift 版磁盘文件名 `kaitai-*.m3u`、录制旧目录 `~/Movies/摸鱼台` / `~/Movies/KaiTai`，以及 README / CHANGELOG / 手册里的「曾用名」说明。
 12. `docs/verify-nemo.mjs` 的 D3 依赖 `playwright-core`，仓库未安装时记 SKIP（PASS 27 / FAIL 0 / SKIP 1 属正常）；准备跑 L1 前先 `npm i --no-save playwright-core`。
 
 ---

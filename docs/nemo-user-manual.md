@@ -38,7 +38,7 @@
 | macOS（Apple Silicon，arm64） | `nemo-full-arm64.zip` | `nemo-full-arm64.zip.sha256` |
 | Windows（x64，`feat/windows` 分支构建，v2.1.4 起随 Release 提供） | `nemo-full-x64-setup.exe`（安装版）/ `nemo-full-x64.zip`（应用内更新包） | 同名 `.sha256` |
 
-- 新旧名压缩包逐字节同内容；旧名副本供尚未升级的旧客户端自更新或旧下载链接兜底；应用内标识为 `top.wusi321.nemo`（旧名时期是 `top.wusi321.kaitai`）。
+- 旧名兼容副本（`moyutai-full-arm64.zip`、`kaitai-full-arm64.zip`）自 v2.1.3 起不再随 Release 提供；应用内标识为 `top.wusi321.nemo`（旧名时期是 `top.wusi321.kaitai`）。
 - 改名后首次启动会把旧标识名下的应用数据与 WebView 存储**只拷不删**复制到新目录（详见 §14.1），收藏、设置、观看记录、预约、AI 配置、自定义源原样沿用。
 - 解压即用（绿色版）；应用内「设置 › 数据与更新」支持检查更新与静默升级。
 
@@ -157,7 +157,7 @@
 
 ### 5.1 内置源与自定义源
 
-- **内置源（随包、只读、离线）**：`web/sources.json` 登记，默认内置「央视」源 `web/playlists/cctv.m3u`（**62 台**：央视频公开频道 30 台 + 全国卫视 32 台；湖南卫视走央视频 1080p 线路，原 mgtv「湖南卫视4K」是约 0.6 Mbps 的低码率假 4K，已移除），带全网台标与三源 EPG。
+- **内置源（随包、只读、离线）**：`web/sources.json` 登记，默认内置「小丑鱼精选」 `web/playlists/nemo.m3u`（**96 个频道 / 132 条线路**：海外频道 6 台（CGTN 四语 + CGTN 英语/CGTN纪录）+ 央视频公开频道 24 台 + 全国卫视 35 台 + 地方台 31 台），带全网台标与三源 EPG。
 - **自定义源**：`设置 › 播放与频道 › 高级设置 › 播放源` →「＋ 添加自定义源」→ 填名称（≤24 字）与 m3u 链接（`http://` 或 `https://` 开头）→ 添加。分类按清单里的 `group-title` 走，排序靠前；可启用 / 停用 / 删除（删除需两次点击确认）。
 - **更新播放源**：同一折叠里的「立即更新」或侧栏频道行刷新键 —— 重新拉取频道清单并实测，剔除播不了的频道，进度显示在侧栏底部状态区。
 - 用户自定义源落盘为 `playlists/sources-local.json` 与 `playlists/custom-*.m3u`。
@@ -376,9 +376,10 @@
 
 1. **进度可见**：对话框显示百分比、已下载 / 总大小、速度；可点「在后台继续」收起为**窗口顶部进度条**（`#updStrip`，不在顶栏内），状态依次切到「下载中 42%」→「正在解压…」→「即将重启…」。
 2. **下载**：边下边写盘（不整包读进内存）；失败显示原因并把按钮还原（重试 / 关闭）。
-3. **安装闸门**（`updater.rs::install` 顺序固定）：
+3. **单一更新源（v2.1.4 起，仅阿里云 OSS）**：查版本只读阿里云 OSS（上海）的 `latest.json`（`https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com/latest.json`，几百字节，8 秒超时）；读不到 / 解析不了就显示「检查失败」，**不再回退 GitHub**。下载候选也只保留 OSS 域名下的地址（manifest 或旧页面传入的 GitHub 地址一律丢弃），候选之间只在 OSS 内切换。下载不设总超时（连接 10 秒 + 空闲读 30 秒），同一源内断线自动 `Range` 续传（最多 3 次）。v2.1.2–v2.1.3 曾把 GitHub 当兜底源（`OSS → GitHub Releases`），因国内直连 GitHub 常年只有几十 KB/s、落到兜底等于卡死，v2.1.4 起移除。GitHub Release 仍照常发布，仅供手动下载 / 留档。
+4. **安装闸门**（`updater.rs::install` 顺序固定）：
    - 版本比较：只升不降（本地自构建版本若低于线上，App 启动后的自动更新会把它换回线上版本——本地验证时请用高于线上的版本号，或临时关掉「自动下载并安装更新」）；
-   - 包体哈希：下载 zip 与 `<zip>.sha256` 比对（缺失或非法 → **fail-closed 拒装**）；
+   - 包体哈希：优先取 `latest.json` 的 `sha256`，取不到才拉 `<zip>.sha256`；缺失或格式非法 → **fail-closed 拒装**；
    - 解压用 `ditto -x -k`（不用 `unzip`，避免 AppleDouble `._*` 文件破坏签名封条）；
    - 签名完整性：`codesign --verify --deep --strict`（失败即拒装并清掉临时目录）；替换前 `mv` 备份，换包失败**自动回滚**原版本；
    - 改名兼容：旧名时期安装的应用升级时，换包脚本会把新包落到「小丑鱼.app」并清理旧名 `.app`（备份目录在新数据目录下）。
@@ -467,7 +468,7 @@
 | `docs/ui-contract.md` | UI 契约：抽屉、主题、图标表、更新进度、对比度基线 |
 | `docs/validation-map.md` | 验证地图：改动 → 必跑对照表、冒烟用例清单、已知坑位 |
 | `docs/tauri2-migration.md` | Tauri 2 迁移记录（v2.0.0 外壳） |
-| `docs/nemo-test-cases.md` | 测试用例集（v2.1.1 口径） |
+| `docs/nemo-test-cases.md` | 测试用例集（v2.1.2 口径） |
 | `docs/verify-nemo.mjs` | 静态契约 + 单测层自检脚本（约 2 秒） |
 | `CHANGELOG.md` | 逐版更新日志（面向使用者） |
 | `AGENTS.md` | AI / 协作者改动前必读入口与交付纪律 |
@@ -480,7 +481,7 @@ bash tools/test/run.sh                      # 当前 169 例全绿
 
 # L1 页面契约冒烟（无头 Chrome + 本地静态服务；约 4 分钟）
 npm i --no-save playwright-core             # 仅首次
-bash tools/smoke/run-web.sh                 # 33 项 = 28 项页面契约 + 5 项视觉快照（CI 用 SMOKE_VISUAL=0 跳过 5 项视觉快照）
+bash tools/smoke/run-web.sh                 # 32 项 = 27 项页面契约 + 5 项视觉快照（CI 用 SMOKE_VISUAL=0 跳过 5 项视觉快照）
 bash tools/smoke/run-web.sh --list          # 只看清单
 
 # L2 真机壳冒烟（Tauri 2 debug 包上屏，判据取自进程外：端口 / tick.log / 连接表）
@@ -490,7 +491,7 @@ bash tools/smoke/tauri-shell.sh --rec-probe     # 追加真录 6 秒并验 .ts �
 
 # 构建与发版（v2.0.0 起 macOS 发版唯一路径是 Tauri 2 打包脚本）
 cargo tauri build                           # 开发用空包（不含 libmpv/web 资源）
-bash scripts/package-macos.sh 2.1.1         # 发版包：nemo-full-arm64.zip + 旧名副本 + .sha256
+bash scripts/package-macos.sh 2.1.2         # 发版包：nemo-full-arm64.zip + 旧名副本 + .sha256
 ```
 
 > 说明：`README.md` 原 `./mac-app/build.sh` / `APP_VERSION=9.9.9` 属 Swift 壳时期写法，已于 2026-12-16 随 GitHub 仓库提交 `470d106` 更新为 Tauri 2 发版口径并重拍全部截图；v2.0.0 起 Swift 壳（`mac-app/`）不再随 Release 分发，只留作历史参考。
@@ -498,7 +499,7 @@ bash scripts/package-macos.sh 2.1.1         # 发版包：nemo-full-arm64.zip + 
 
 ### 17.3 v2.1.0 变更要点（摘要）
 
-- **更名「小丑鱼 / Nemo」**（曾用名：摸鱼台 MoYuTai、开台直播 KaiTai）：bundle id `top.wusi321.kaitai` → `top.wusi321.nemo`，首次启动自动复制旧版应用数据与 WebView 存储（只拷不删）；localStorage 键 `kaitai-*` → `nemo-*` 一次性迁移；录制默认 `~/Movies/小丑鱼`（旧目录存在则沿用）；主资产 `nemo-full-arm64.zip`，另附同内容旧名兼容包 `moyutai-full-arm64.zip`、`kaitai-full-arm64.zip`；「关于」徽记「摸」→「鱼」。
+- **更名「小丑鱼 / Nemo」**（曾用名：摸鱼台 MoYuTai、开台直播 KaiTai）：bundle id `top.wusi321.kaitai` → `top.wusi321.nemo`，首次启动自动复制旧版应用数据与 WebView 存储（只拷不删）；localStorage 键 `kaitai-*` → `nemo-*` 一次性迁移；录制默认 `~/Movies/小丑鱼`（旧目录存在则沿用）；主资产 `nemo-full-arm64.zip`（v2.1.0 时另附旧名兼容包 `moyutai-full-arm64.zip`、`kaitai-full-arm64.zip`，v2.1.3 起已停发）；「关于」徽记「摸」→「鱼」。
 - **双轨导航**：日常布局新增 64px 图标轨（频道库 ｜ 收藏 · 最近 ｜ 指南 · 一起看 · 提醒 + 设置沉底）；频道栏顶部改为「钉住」图钉键。
 - **主题四档**：原生 / 深色 / 影院 / TV（移除沉浸、卡片；旧配置自动落回原生）；五套原生配色全量校色（石墨改冷钢青强调色、宣纸补赭红渐变、青瓷 / 靛蓝浅色补白字等）。
 - **TV 模式（十尺）**：外观 › 主题新增「TV」——首页大预览台（左列频道卡 + 右预览窗，↑↓ 选台画面即时跟着切；按 ← 弹分组浮层换分组，→ 焦点进预览窗、预览窗里 ← 同样弹分组浮层、Esc 回左列），播放中（全屏）↑↓ 直接切上一台 / 下一台（不弹换台界面），回车或 ←→ 呼出左侧毛玻璃换台抽屉、抽屉里按 ← 弹分组浮层，按 M 弹四档主题面板随时切主题，首页 Esc 弹确认框再退出；3.2 秒无操作控制信息自动淡出；强制深色、隐藏顶栏与侧栏。
@@ -509,6 +510,17 @@ bash scripts/package-macos.sh 2.1.1         # 发版包：nemo-full-arm64.zip + 
 
 - **原生菜单栏 V2**：macOS 顶部菜单按设置七类重排为 **小丑鱼 / 播放 / 任务 / 外观 / 高级 / 关于** —— 外观（主题四档、配色五套、明暗、频道列表密度、重新载入、全屏）、播放（原「播放」「频道」合并，含画质增强、硬件解码、按名称排序、睡眠定时等）、任务（我的任务、新建预约、录制默认时长、开播前提醒、打开录制文件夹）、高级（AI 节目管家、节目指南、一起看）、关于（关于小丑鱼、检查更新、键盘快捷键）；当前档位带 ✓ 并与设置页即时同步；每个菜单尾部「…设置…」直达设置对应分类；「关于小丑鱼」弹窗显示小丑鱼图标；数据与更新（导入配置、恢复全部默认）不进菜单。
 - **TV 模式键位补全**：任意态按 `M` 弹四档主题面板（原生 / 深色 / 影院 / TV）随时切；首页 `Esc` 先弹「退出 TV 模式？」确认框（默认「否」防误退，`←→` 选、回车确认、`Esc` 留下），选「是」才退回进入前主题；全屏 `↑` / `↓` 直接切上一台 / 下一台，首页左列与预览窗按 `←` 弹分组浮层（预览窗回左列改 `Esc`）；原生壳下 TV 画面被不透明底色盖住、裸键 `Esc` 在 TV 里失效两处真机问题一并修复。
+
+### 17.5 v2.1.2 变更要点（摘要）
+
+- **更新源改走国内（阿里云 OSS），GitHub 兜底**：检查更新先读 OSS `latest.json`（毫秒级）；安装包优先从 OSS 下载，拿不到或校验不过自动回落 GitHub Releases；下载由 300 秒总超时改为「连接 10 秒 + 空闲读 30 秒」，断线 `Range` 续传（同一源最多 3 次）。校验底线不变（版本号只升不降、`sha256` 缺失或非法拒装、`codesign` 自检、失败回滚）；双源只对 v2.1.2 及以后客户端生效。
+
+### 17.6 v2.1.4 变更要点（摘要）
+
+- **应用内更新只走阿里云 OSS**：检查更新与下载安装包都只访问阿里云 OSS，不再回退 GitHub（GitHub Release 仅保留供手动下载）；OSS 不可用时如实显示「检查失败」，不再悄悄切到几十 KB/s 的慢源。
+- **修复重复安装竞态**：启动自动检查与手动检查同时命中新版本时，不再并发启动两个安装线程互相删半包（表现为更新极慢、最后校验失败）；同一时间只允许一次安装，重复请求直接忽略。
+- **修复更新包校验值被路径干扰**：校验值只取 `shasum` 输出的第一列（64 位哈希），不再把临时目录路径里的 hex 字符混入；此前下载正确也会报「校验值不一致」。
+- 版本文案同步：关于页的版本详情改为「更新源：阿里云 OSS」。
 
 ---
 
