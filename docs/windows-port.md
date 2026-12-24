@@ -1075,7 +1075,7 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 
 **现象**：用户装完「所有用户共用」版 2.1.4 打开，窗口永远停在启动动画（截图：三竖条 + 「正在摸鱼」）。第一反应「是不是卸载残留修复搞坏的」。
 
-**取证**（排除了代码回退）：`C://Program Files\NemoTV` 存在，`web/` 194 个文件与仓库逐文件 sha256 一致（不是装坏文件）；`nemo.exe` 16:43 启动的实例日志里 `[http] 静态服务 127.0.0.1:39107`、**一条 `[JS]` 都没有**（`[selftest] tauri ipc ok` 没来、`boot[now]` 没来），也没有「回环自检不过」行 —— 说明这次自检全过、留在 127.0.0.1，页面脚本加载被本机回环干扰打挂，`99-boot.js` 没跑、遮罩无人摘。杀掉后用测试方式（#37 的 `--no-sandbox` 环境变量）从同目录启动：日志 `127.0.0.1:39107 回环自检不过…改用 127.0.0.2:39107` → 页面完全正常（`[selftest] tauri ipc ok`、`boot[now]`、`boot[splash] 摘除`、`[upd] 已是最新 2.1.4`），连启 6 次均正常。裸 socket 再测：127.0.0.1 失效率 14/120、20/120、14/90、16/60；127.0.0.2 全 0；24 次一批 ×20 批**全过 0/20** —— 说明 24 轮自检的「全过」在数学上仍有 ~0.5%（0.8^24），只是这次偏偏发生。
+**取证**（排除了代码回退）：`C:\Program Files\NemoTV` 存在，`web/` 194 个文件与仓库逐文件 sha256 一致（不是装坏文件）；`nemo.exe` 16:43 启动的实例日志里 `[http] 静态服务 127.0.0.1:39107`、**一条 `[JS]` 都没有**（`[selftest] tauri ipc ok` 没来、`boot[now]` 没来），也没有「回环自检不过」行 —— 说明这次自检全过、留在 127.0.0.1，页面脚本加载被本机回环干扰打挂，`99-boot.js` 没跑、遮罩无人摘。杀掉后用测试方式（#37 的 `--no-sandbox` 环境变量）从同目录启动：日志 `127.0.0.1:39107 回环自检不过…改用 127.0.0.2:39107` → 页面完全正常（`[selftest] tauri ipc ok`、`boot[now]`、`boot[splash] 摘除`、`[upd] 已是最新 2.1.4`），连启 6 次均正常。裸 socket 再测：127.0.0.1 失效率 14/120、20/120、14/90、16/60；127.0.0.2 全 0；24 次一批 ×20 批**全过 0/20** —— 说明 24 轮自检的「全过」在数学上仍有 ~0.5%（0.8^24），只是这次偏偏发生。
 
 **修复**（`src-tauri/src/static_server.rs`、`main.rs`、`bridge.rs`、`web/index.html`）：
 - 自检轮数 24 → 64（0.8^64≈6e-7；0.15 失效率下 3e-5）；accept 轮询 sleep 3ms → 1ms。
@@ -1173,4 +1173,49 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 播放：启动自动续播的 CCTV2（央视频本地中继）本次两路 CDN 均 HTTP 403 → 中继 502「央视频线路暂时打不开」，属上游风控（央视频线路本就不用于真机验证）；切「卫视 · 31」→ 浙江卫视4K：`loadfile http://ali-xwl.cztv.com/live/channel4k2160p.m3u8` → `首帧 3840x2160（wid 自渲染）loadfile 后 6522ms · hwdec=d3d11va`，画面正常（`V11_group_click.png` 分组浮层、`V12_group_weishi.png` 卫视列表、`V13_zhejiang4k.png`、`V18_back_playback.png`）。
 - 设置界面：`Ctrl+,` 进设置 → 智能 → 展开「高级设置 · 一起看与中继地址」，main 新增的「一起看服务地址 / 一起看网页地址（`watch.example.com` 占位提示）/ 央视频中继地址（`relay.example.com/akira/relay` 占位提示）」三个输入框与说明文案在 Windows 正常渲染（`V14_settings.png`、`V15_settings_ai.png`、`V16_settings_adv.png`、`V17_settings_adv2.png`）。
 - 桌面/测试副本刷新：`桌面\小丑鱼_2.1.4_x64-setup.exe`、`OneDrive\桌面\小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `32ad3c42…` 48,025,293 B。
-- **小遗留**：覆盖安装不会清掉上一版留在安装根目录的旧 `LICENSE-GPL-2.0.txt`（NSIS 只写新文件、不删旧清单外文件；应用内 zip 更新同）；本机已手删。若要彻底消除，可在 `src-tauri/nsis/installer.nsi` 的安装段加一行删除旧文件（下次动安装器时补）。`C://Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员卸载）。
+- **小遗留**：覆盖安装不会清掉上一版留在安装根目录的旧 `LICENSE-GPL-2.0.txt`（NSIS 只写新文件、不删旧清单外文件；应用内 zip 更新同）；本机已手删。若要彻底消除，可在 `src-tauri/nsis/installer.nsi` 的安装段加一行删除旧文件（下次动安装器时补）。`C:\Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员卸载）。
+
+### 9.24 第二次同步 main：内置源更名「小丑鱼精选」+ 央视频投屏 worker + 海外/湖北直连（2026-12-24 00:35–09:15，`feat/windows`）
+
+**背景**：`main` 新增 1 个提交 `7d04ae80`（2026-12-24T00:33:29Z，152 个文件变更）：内置源 `cctv.m3u`（62 台）→ `nemo.m3u`「小丑鱼精选」（96 频道 / 132 条：海外 6 + 央视频 24 + 卫视 35 + 地方台 31）；新增央视频「投屏」python worker（`web/cast/` + `src-tauri/src/cast.rs`，26 台白名单，`/cast/<台>.m3u8` 302 到 worker 回环端口）；mpv 原生按主机下发 Referer（仅 `cjyun.org` 及子域，湖北四台）；`/cast/` 线路首帧超时放宽到 40s；web-next 主题/台标/品牌色更新（新增 30+ 地方台台标 PNG）；`release.yml` 跟到 main 当前版（build-notes + OSS 上传、去掉旧名兼容副本）；新增 `docs/THREAT-MODEL.md` 与 11 条 `.changes/`。版本仍是 2.1.4，本轮同步进 `feat/windows` 并重发 Windows 2.1.4。
+
+**同步方式**：`sync24.py`（同 `sync23.py` 套路：REST 树 + raw 下载 + git blob sha1 校验，`fetch` 152 文件 / 184 blob / 0 fail；`merge` 逐文件 `git merge-file`）。结果：自动合并 6（`AGENTS.md`、`mpv/mod.rs`、`static_server.rs`、`theme.css`、`04-playurl.js`、`40-playback.js`），冲突 10，新增/直取 135。`gh_push.py` 本轮补两处：`git diff --name-only` 加 `-c core.quotepath=false`（中文台标文件名被引号转义成 `\344…` 导致 tree 422）、二进制新增文件改为先 `POST /git/blobs`（base64）再引用 sha（新增 PNG 在远端不存在，直接引用本地 sha 会 `BadObjectState`）。
+
+**冲突/取舍**：
+
+| 文件 | 取舍 | 理由 |
+|---|---|---|
+| `src-tauri/src/main.rs` | 保留 feat/windows 启动段（`static_server::start(root.clone(), overlay.clone(), …)` + host 格式化），只插入 `cast::warmup(root.clone(), paths::data_root(&handle));`（`mod cast;` 已自动合入） | 本地有 `StaticServer{port,host}` / 双地址回环逻辑，main 侧是 `127.0.0.1` 单地址 |
+| `src-tauri/src/static_server.rs` | 自动合并（`/cast/` 路由块 + `respond_redirect` + 302/503 状态码）；**另修**：main 的 302 头串里 `Access-Control-Allow-Origin` / `Cache-Control` 前各混了 9 个空格（折行续行会变成 `Location` 的值），去掉空格为规范头 | 本地 `handle()` 结构未变，自动合并位置正确；头串属 main 侧笔误，Windows 侧首次改用规范形态 |
+| `src-tauri/src/cast.rs`（新） | 取 main + Windows 适配（见下） | — |
+| `web/playlists/cctv.m3u` | 删除；保留新 `nemo.m3u` | main 改名，本地旧文件无独立价值 |
+| `docs/nemo-test-cases.md`、`docs/nemo-user-manual.md`、`docs/verify-nemo.mjs`、`tools/test/logo-local.test.js`、`web/sources.json`、`tools/test/fixtures/face-style-rail.json` | 全部取 main（132 行 / 96 台、小丑鱼精选、新快照） | 文档里 Windows 口径（§2.3、TC-REL-08）main 与本地一致，无本地独有内容 |
+| `.github/workflows/release.yml` | 取 main 当前版（`verify-nemo` A4 要求不含旧名副本） | 本地是旧版（仍带旧名兼容副本循环）；Windows 构建由 `windows.yml` 负责，不依赖它 |
+| `web/vendor/b-manifest.json`、`b-sidebar.js`、`b-theme.css` | 复位后 `cd web-next && npm run build:all` 重建 | 本地组件（`web-next/src/components`）带有 feat/windows 独有属性（`decoding`/`draggable`/`overscroll-behavior` 等），重建产物与 main 提交版不同属预期 |
+
+**cast.rs 的 Windows 适配**（macOS 版只认 `NEMO_CAST_PYTHON` / `/usr/bin/python3` / `python3`）：
+- `python_bin()` 改为 `Option<(String, Vec<&'static str>)>`：env `NEMO_CAST_PYTHON` 优先；`#[cfg(windows)]` 按 `py -3` → `python` → `python3` 逐个跑 `--version` 探测（Store 占位 `python.exe` 会非 0 退出，被排除），结果 `OnceLock` 缓存；一个都没有 → 503「未找到 Python 3」。
+- spawn 加 `creation_flags(CREATE_NO_WINDOW)`：GUI 进程拉控制台程序不弹黑框（真机验证：`py.exe`、`python.exe` 的 `MainWindowHandle` 均为 0）。
+- 等首行的循环改 `recv_timeout(250ms)` + `try_wait()`：worker 提前退出立即失败（原版死等 25s 超时），超时仍 25s。
+- 资源：`tauri.windows.conf.json` 的 `"../web/" → "web/"` 已递归包含 `web/cast/*.py`，无需改打包脚本；数据目录 `%APPDATA%\top.wusi321.nemo\cast-device`。
+- 真机实测（`py -3` = Python 3.9.13）：`worker.py` 0.9s 打出 `{"kind":"listening","port":…}`、17.7s `/health` ready（与 macOS ~18s 一致）。
+
+**闸门**：`bash tools/test/run.sh` → **188 pass / 0 fail**；`node docs/verify-nemo.mjs` → **PASS 28 / FAIL 0**。CI：run `51475858953`（workflow_dispatch `publish_tag=v2.1.4`，head `8b010219`，00:44:48Z→00:55:07Z 约 10 分钟，步骤 1–17 全绿；`cargo check --all-targets` 与 `cargo test` 通过 = cast.rs 含 Windows 分支与两条单测已编译跑过）。本地提交 `5a39689` → 远端 `8b010219`，逐 blob 核对 888/888 一致。
+
+**新 2.1.4 产物**（`latest-win.json` `pub_date 2026-12-24T00:51:43Z`；GitHub Release `v2.1.4` x64 资产 00:51Z 更新）：
+
+| 资产 | 大小 (B) | sha256 |
+|---|---|---|
+| `nemo-full-x64-setup.exe` | 51,636,206 | `400adf7b95a6cb3720c9de3fa9474a918facdd05146a11dec0e2b03dd5e79484` |
+| `nemo-full-x64.zip` | 63,171,585 | `89cf4009182049b966584ce6a372f3c6c2fd33bc77955c16e049579fce60486c` |
+
+（上一版 12-23：setup 48,025,293 `32ad3c42…`、zip 59,182,351 `c9276d84…`；体积 +3.6MB / +4.0MB 来自 30+ 台标 PNG 与 `web/cast/`。）
+
+**本机更新与验收**（OSS 下载 sha/大小一致；`/S` 静默覆盖 rc 0 / 10.1 s）：
+- `%LOCALAPPDATA%\小丑鱼\nemo.exe` 14,290,944 B sha `cd9f171a861496d5220effce9b5c21404536b7fa80ed9801ac785f5b9f7eae75`（构建 08:49:48）；HKCU/HKLM `DisplayVersion=2.1.4`；许可两件在位。
+- 启动日志：`[boot] 站点根目录 …\AppData\Local\小丑鱼\web`、`[http] 沿用上次定下的回环地址 127.0.0.2:39107`、`[cast] 投屏 worker 就绪 · 端口 9359 · 设备初始化 16349ms`（预热成功，`netstat` 见 python 监听 `127.0.0.1:9359`）；`[upd] 检查完成 已是最新 current=2.1.4`。
+- 端点实测（`127.0.0.2:39107`）：`/sources.json` → `小丑鱼精选 / playlists/nemo.m3u`；`/cast/index.json` → 26 台、`ready:true, starting:false, port:9359`；`/cast/cctv1.m3u8` → `302 Location: http://127.0.0.1:9359/cctv1.m3u8`（带 `Access-Control-Allow-Origin: *`、`Cache-Control: no-store`），跟随得 200 清单（分片地址为 `http://127.0.0.1:9359/proxy.ts?=…`）；`/cast/cctv6.m3u8`、`/cast/cctv99.m3u8` → 404。
+- 界面：首页（`V21_sync_main2_home.png`）频道分组「央视频 · 24」正常，播放信息条换线按钮显示「小丑鱼精选 · 投屏」「小丑鱼精选 · 央视频」（同源多线路带线路标签）。
+- 点「投屏」线路（`V23_cast_play.png`）：`[mpv] loadfile http://127.0.0.2:39107/cast/cctv1.m3u8` → `file-loaded +15387ms` → `首帧 1920x1080（wid 自渲染），loadfile 后 15788ms · hwdec=d3d11va`，画面正常（录像经 worker 回环端口，不弹黑框）。
+- 桌面/测试副本刷新：`桌面\小丑鱼_2.1.4_x64-setup.exe`、`OneDrive\桌面\小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `400adf7b…` 51,636,206 B。
+- **说明**：投屏线路（央视频分区默认线路）依赖本机 Python 3（`py -3` / `python` / `python3`，或 `NEMO_CAST_PYTHON`）；没装 Python 的机器该线路会 503 并回退到同台 `/ysp/` 中继（清单里排第二）。本机已装可用。`C:\Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员卸载）。
