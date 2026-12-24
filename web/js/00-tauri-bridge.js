@@ -209,7 +209,10 @@
     if (typeof listen === 'function') {
       listen('mpv', function (e) {
         var p = e.payload || [];
-        if (typeof window.__mpv === 'function') window.__mpv(p[0], p[1]);
+        // 第三参是错误码（2026-12-24 日志体系 P1 #7：mpv 侧 emit("fail", msg, code)）。
+        // 照旧透传：__mpv 只读前两参的老实现拿第三个参数也不受影响（它按 kind 分支），
+        // 所以这一行对「不传第三参」的事件同样成立。kind 的取值集合不许在这里改。
+        if (typeof window.__mpv === 'function') window.__mpv(p[0], p[1], p[2]);
       });
       listen('upd', function (e) {
         var p = e.payload || {};

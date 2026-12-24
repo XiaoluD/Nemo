@@ -160,12 +160,12 @@ pub fn to_mp4(
     log: &dyn Fn(&str),
 ) -> Result<&'static str, String> {
     if !load_framework() {
-        return Err("AVFoundation 不可用".into());
+        return Err("NEMO-REC-409 AVFoundation 不可用".into());
     }
     let src = ts.to_string_lossy().to_string();
     let dst = mp4.to_string_lossy().to_string();
     if !ts.is_file() {
-        return Err(format!("源文件不存在：{src}"));
+        return Err(format!("NEMO-REC-409 源文件不存在：{src}"));
     }
 
     // 用户勾了压缩时，先把"他明确要的那个结果"放第一档；否则无损优先。
@@ -176,6 +176,8 @@ pub fn to_mp4(
     };
 
     let mut errs: Vec<String> = Vec::new();
+    // 至少有一档「导出成功但产物自检不过」→ 最终报 NEMO-REC-412（产物校验）而不是 REC-409
+    let mut verify_failed = false;
     for (i, step) in chain.iter().enumerate() {
         if i > 0 {
             // 半截产物必须先清掉，否则下一次导出会撞上已存在的输出
@@ -195,10 +197,25 @@ pub fn to_mp4(
                 Step::FfmpegCopy => ffmpeg_copy(ts, mp4, log),
             };
             match r {
-                Ok(()) => {
-                    done = true;
-                    break;
-                }
+                // P1 自检（NEMO-REC-412）：导出命令说成功不算数 —— 产物必须是能打开的
+                // mp4（开头 ftyp box + 至少一条视频轨）。判据与单测 `probe_remux_avf` 同源，
+                // 但这里不锁具体编码（avc1 / hvc1 / hev1 / … 都算），只拒「打不开的 mp4」。
+                // 自检不过按这一档失败处理：换下一档再试（ffmpeg 往往能救回来）。
+                Ok(()) => match verify_mp4(mp4) {
+                    Ok(()) => {
+                        done = true;
+                        break;
+                    }
+                    Err(why) => {
+                        verify_failed = true;
+                        last = format!("产物自检未通过：{why}");
+                        log(&format!("[remux] 「{}」{last}", step.label()));
+                        let _ = std::fs::remove_file(mp4);
+                        if a < attempts {
+                            continue;
+                        }
+                    }
+                },
                 Err(e) => {
                     last = e;
                     if a < attempts {
@@ -214,7 +231,47 @@ pub fn to_mp4(
         errs.push(format!("{}：{last}", step.label()));
     }
     let _ = std::fs::remove_file(mp4);
-    Err(errs.join("；"))
+    let joined = errs.join("；");
+    if verify_failed {
+        // 产物校验失败：码表 REC-412（ERROR）—— 上层保留 .ts，把原因写进任务 error
+        crate::log::error("NEMO-REC-412", "remux.verify.failed", joined.clone())
+            .subsystem(crate::log::Subsystem::Remux)
+            .emit();
+        return Err(format!("NEMO-REC-412 转封装产物校验不通过（已保留 .ts）：{joined}"));
+    }
+    crate::log::error("NEMO-REC-409", "remux.failed", joined.clone())
+        .subsystem(crate::log::Subsystem::Remux)
+        .emit();
+    Err(format!("NEMO-REC-409 {joined}"))
+}
+
+/// 产物自检（P1 · 设计 §6「判据」）：读回刚导出的 mp4，必须满足
+///   ① 开头第 4..8 字节是 `ftyp` box（不是 mp4 就一定没有）；
+///   ② 能搜到一条视频 sample entry（avc1 / hvc1 / hev1 / mp4v / av01 / vp09）。
+/// 只认「能不能打开」，不判画质/编码选择 —— 那由调用方的 `mode` 与单测锁。
+fn verify_mp4(path: &Path) -> Result<(), String> {
+    // 失败原因只写「哪里不对」—— 码是调用方固定的 NEMO-REC-412（见 `to_mp4`）
+    fn vfail(why: impl Into<String>) -> Result<(), String> {
+        Err(why.into())
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("读不到产物：{e}"))?;
+    if bytes.len() < 12 {
+        return vfail(format!("产物太小（{} 字节）", bytes.len()));
+    }
+    if &bytes[4..8] != b"ftyp" {
+        return vfail("开头不是 ftyp box");
+    }
+    let mut found = false;
+    for pat in [b"avc1".as_slice(), b"hvc1", b"hev1", b"mp4v", b"av01", b"vp09"] {
+        if bytes.windows(pat.len()).any(|w| w == pat) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return vfail("找不到视频轨（没有 avc1/hvc1/hev1/mp4v/av01/vp09 sample entry）");
+    }
+    Ok(())
 }
 
 /// 外部 ffmpeg 的 `-c copy`：容器换掉，码流一字节不动。
@@ -244,7 +301,11 @@ fn ffmpeg_bin() -> Option<std::path::PathBuf> {
 
 fn ffmpeg_copy(ts: &Path, mp4: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
     let Some(bin) = ffmpeg_bin() else {
-        return Err("找不到 ffmpeg（试过 homebrew/usr/local 的标准路径）".into());
+        let msg = "找不到 ffmpeg（试过 homebrew/usr/local 的标准路径）";
+        crate::log::warn_code("NEMO-REC-410", "remux.ffmpeg.missing", msg)
+            .subsystem(crate::log::Subsystem::Remux)
+            .emit();
+        return Err(msg.into());
     };
     // -movflags +faststart：把 moov 挪到文件头，预览/拖动秒开（等价于 shouldOptimizeForNetworkUse）
     let out = std::process::Command::new(&bin)
@@ -254,14 +315,19 @@ fn ffmpeg_copy(ts: &Path, mp4: &Path, log: &dyn Fn(&str)) -> Result<(), String> 
         .args(["-c", "copy", "-movflags", "+faststart"])
         .arg(mp4)
         .output()
-        .map_err(|e| format!("ffmpeg 起不来（{}）：{e}", bin.display()))?;
+        .map_err(|e| format!("NEMO-REC-409 ffmpeg 起不来（{}）：{e}", bin.display()))?;
     if out.status.success() && mp4.is_file() {
         log(&format!("[remux] ffmpeg -c copy 完成（{}）", bin.display()));
         return Ok(());
     }
     let err = String::from_utf8_lossy(&out.stderr);
     let tail: String = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" / ");
-    Err(format!("ffmpeg 退出码 {:?}：{}", out.status.code(), tail.trim()))
+    let msg = format!("ffmpeg 退出码 {:?}：{}", out.status.code(), tail.trim());
+    crate::log::error("NEMO-REC-409", "remux.failed", msg.clone())
+        .subsystem(crate::log::Subsystem::Remux)
+        .field("stage", "ffmpeg_copy")
+        .emit();
+    Err(msg)
 }
 
 /// 跑一次 AVAssetExportSession 并等它落地。
@@ -279,7 +345,7 @@ fn export(src: &str, dst: &str, preset: &str, log: &dyn Fn(&str)) -> Result<(), 
             nsstr(src),
         );
         if src_url.is_null() {
-            return Err("构造源 URL 失败".into());
+            return Err("NEMO-REC-409 构造源 URL 失败".into());
         }
         let asset: *mut c_void = call2(
             cls("AVURLAsset"),
@@ -288,7 +354,7 @@ fn export(src: &str, dst: &str, preset: &str, log: &dyn Fn(&str)) -> Result<(), 
             std::ptr::null_mut::<c_void>(),
         );
         if asset.is_null() {
-            return Err("AVURLAsset 创建失败".into());
+            return Err("NEMO-REC-409 AVURLAsset 创建失败".into());
         }
         // 先把 asset 的轨道信息逼它解析出来，再建导出会话。
         //
@@ -301,7 +367,7 @@ fn export(src: &str, dst: &str, preset: &str, log: &dyn Fn(&str)) -> Result<(), 
         let n_tracks: usize = if tracks.is_null() { 0 } else { call0(tracks, sel("count")) };
         log(&format!("[remux] 源轨道数={n_tracks}"));
         if n_tracks == 0 {
-            return Err("源里没有可识别的轨道（扫描失败）".into());
+            return Err("NEMO-REC-409 源里没有可识别的轨道（扫描失败）".into());
         }
         // 必须 **先 alloc 再 init**：直接在类对象上发 `initWithAsset:presetName:`
         // 会抛 NSException（doesNotRecognizeSelector），而 ObjC 异常穿过 Rust 栈帧
@@ -314,7 +380,7 @@ fn export(src: &str, dst: &str, preset: &str, log: &dyn Fn(&str)) -> Result<(), 
             nsstr(preset),
         );
         if session.is_null() {
-            return Err(format!("导出器不支持该预设（{preset}）"));
+            return Err(format!("NEMO-REC-409 导出器不支持该预设（{preset}）"));
         }
         let out_url: *mut c_void = call1(cls("NSURL"), ns_url_file, nsstr(dst));
         let _: () = call1(session, sel("setOutputURL:"), out_url);
@@ -371,7 +437,12 @@ fn export(src: &str, dst: &str, preset: &str, log: &dyn Fn(&str)) -> Result<(), 
             }
             if start.elapsed() > TIMEOUT {
                 let _: () = call0(session, sel("cancelExport"));
-                return Err(format!("转封装超时（{} 分钟），保留 .ts", TIMEOUT.as_secs() / 60));
+                let msg = format!("NEMO-REC-411 转封装超时（{} 分钟），保留 .ts", TIMEOUT.as_secs() / 60);
+                crate::log::error("NEMO-REC-411", "remux.timeout", msg.clone())
+                    .subsystem(crate::log::Subsystem::Remux)
+                    .field("timeout_secs", TIMEOUT.as_secs())
+                    .emit();
+                return Err(msg);
             }
             std::thread::sleep(Duration::from_millis(200));
         }

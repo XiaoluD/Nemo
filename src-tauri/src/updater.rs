@@ -112,7 +112,18 @@ pub fn download_text(url: &str, limit: usize) -> Result<String, String> {
         Ok(t) => Ok(t),
         Err(e) if e.retry_other_scheme => match flip_scheme(url) {
             Some(alt) => match fetch_text(&alt, limit) {
-                Ok(t) => Ok(t),
+                Ok(t) => {
+                    // 换协议成功也要留痕：否则「为什么这个地址突然通了」只能靠猜
+                    crate::log::warn_code(
+                        "NEMO-UPD-501",
+                        "upd.check.flipped",
+                        "原协议连接失败，已换协议重试成功",
+                    )
+                    .subsystem(crate::log::Subsystem::Upd)
+                    .field("switched", true)
+                    .emit();
+                    Ok(t)
+                }
                 Err(_) => Err(e.readable(url)),
             },
             None => Err(e.readable(url)),
@@ -235,11 +246,12 @@ pub fn save(file: &str, content: &str, playlists_dir: &Path) -> Result<String, S
     // 两种分隔符都算：Windows 侧同一个入口也会被调到
     let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     if name.is_empty() || name == "." || name == ".." {
-        return Err("文件名非法".into());
+        return Err("NEMO-SYS-001 文件名非法".into());
     }
-    std::fs::create_dir_all(playlists_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(playlists_dir)
+        .map_err(|e| format!("NEMO-SYS-011 建订阅源目录失败：{e}"))?;
     let path = playlists_dir.join(name);
-    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    std::fs::write(&path, content).map_err(|e| format!("NEMO-SYS-011 写入订阅源失败：{e}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -348,9 +360,11 @@ fn fetch_manifest() -> Result<Manifest, String> {
         .timeout(Duration::from_secs(8))
         .set("User-Agent", &user_agent())
         .call()
-        .map_err(|e| e.to_string())?;
-    let text = resp.into_string().map_err(|e| e.to_string())?;
-    parse_manifest(&text).ok_or_else(|| "latest.json 内容不完整".to_string())
+        .map_err(|e| format!("NEMO-UPD-501 拉取清单失败：{e}"))?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("NEMO-UPD-501 读清单响应失败：{e}"))?;
+    parse_manifest(&text).ok_or_else(|| "NEMO-UPD-502 latest.json 内容不完整".to_string())
 }
 
 fn oss_zip_url(variant: &str, tag: &str) -> String {
@@ -380,7 +394,17 @@ fn update_candidates(variant: &str, tag: &str, primary: &str, mirrors: &[String]
 /// **只读阿里云 OSS 的 `latest.json`**：读不到 / 解析不了就返回 Err（界面显示「检查失败」），
 /// 不再回退 GitHub HEAD / api.github.com。manifest 能解析就以它为准（说没更新就是 None）。
 pub fn check(local_version: &str) -> Result<Option<serde_json::Value>, String> {
-    let m = fetch_manifest().map_err(|e| format!("更新源（阿里云 OSS）不可用：{e}"))?;
+    let m = fetch_manifest().map_err(|e| {
+        let (code, event) = if e.contains("latest.json") {
+            ("NEMO-UPD-502", "upd.manifest.invalid")
+        } else {
+            ("NEMO-UPD-501", "upd.check.failed")
+        };
+        crate::log::warn_code(code, event, format!("检查更新失败：{e}"))
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        format!("更新源（阿里云 OSS）不可用：{e}")
+    })?;
     if !is_newer(&m.tag, local_version) {
         return Ok(None);
     }
@@ -403,7 +427,13 @@ fn verify_signature(app: &Path) -> Result<(), String> {
         .args(["--verify", "--deep", "--strict"])
         .arg(app)
         .output()
-        .map_err(|_| "无法调用 codesign，已中止安装。".to_string())?;
+        .map_err(|_| {
+            let msg = "无法调用 codesign，已中止安装。".to_string();
+            crate::log::error("NEMO-UPD-505", "upd.signature.invalid", msg.clone())
+                .subsystem(crate::log::Subsystem::Upd)
+                .emit();
+            msg
+        })?;
     if out.status.success() {
         return Ok(());
     }
@@ -414,9 +444,13 @@ fn verify_signature(app: &Path) -> Result<(), String> {
         .find(|l| !l.trim().is_empty())
         .map(|l| l.trim().to_string())
         .unwrap_or_else(|| format!("codesign 退出码 {}", out.status.code().unwrap_or(-1)));
-    Err(format!(
+    let msg = format!(
         "安装包签名校验未通过，已中止安装（{detail}）。请到 Releases 页面手动下载安装包"
-    ))
+    );
+    crate::log::error("NEMO-UPD-505", "upd.signature.invalid", msg.clone())
+        .subsystem(crate::log::Subsystem::Upd)
+        .emit();
+    Err(msg)
 }
 
 /// 非 macOS：没有 codesign，签名为空操作（当前只有 macOS 发版）。
@@ -431,9 +465,9 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         .args(["-a", "256"])
         .arg(path)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("NEMO-UPD-504 无法计算校验值：{e}"))?;
     if !out.status.success() {
-        return Err("无法计算校验值（shasum 执行失败）".into());
+        return Err("NEMO-UPD-504 无法计算校验值（shasum 执行失败）".into());
     }
 
     // **只取第一列**（64 位哈希）。绝不能对整个输出过滤 hex 字符再取末 64 位：
@@ -443,7 +477,7 @@ fn sha256_of(path: &Path) -> Result<String, String> {
     let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
     let first = text.split_whitespace().next().unwrap_or("");
     if first.len() != 64 || !first.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("无法计算校验值（shasum 输出异常）".into());
+        return Err("NEMO-UPD-504 无法计算校验值（shasum 输出异常）".into());
     }
     Ok(first.to_string())
 }
@@ -580,7 +614,7 @@ fn download_from_source(
             Err(e) => last = e.msg,
         }
     }
-    Err(format!("{last}（已尝试 {ATTEMPTS_PER_SOURCE} 次）"))
+    Err(format!("NEMO-UPD-503 {last}（已尝试 {ATTEMPTS_PER_SOURCE} 次）"))
 }
 
 /// 下载 + 校验 + 解包 + 写换包脚本并退出应用。
@@ -595,13 +629,25 @@ pub fn install(
     on_progress: impl FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
     let mut on_progress = on_progress;
-    let tag_raw = info.get("tag").and_then(|v| v.as_str()).ok_or("缺少 tag")?;
-    let zip_url = info.get("zipURL").and_then(|v| v.as_str()).ok_or("缺少 zipURL")?;
+    let tag_raw = info.get("tag").and_then(|v| v.as_str()).ok_or_else(|| {
+        let msg = "缺少 tag";
+        crate::log::warn_code("NEMO-UPD-506", "upd.install.missing_info", msg)
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        msg
+    })?;
+    let zip_url = info.get("zipURL").and_then(|v| v.as_str()).ok_or_else(|| {
+        let msg = "缺少 zipURL";
+        crate::log::warn_code("NEMO-UPD-506", "upd.install.missing_info", msg)
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        msg
+    })?;
     let tag = normalize_tag(tag_raw);
 
     let tmp = std::env::temp_dir().join(format!("nemo-update-{tag}"));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("NEMO-SYS-011 建升级临时目录失败：{e}"))?;
     let zip = tmp.join("app.zip");
 
     // P0-5：签名清单（含 sig）是安装的必要条件，拿不到就不装（fail-closed）。
@@ -653,7 +699,11 @@ pub fn install(
         break;
     }
     if !verified {
-        return Err(format!("安装包下载或验签失败（仅阿里云 OSS 源）：{last_err}"));
+        let msg = format!("NEMO-UPD-503 安装包下载或验签失败（仅阿里云 OSS 源）：{last_err}");
+        crate::log::error("NEMO-UPD-503", "upd.download.failed", msg.clone())
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        return Err(msg);
     }
 
     on_progress("unzip", 0, -1);
@@ -662,21 +712,26 @@ pub fn install(
     let status = std::process::Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&tmp).status();
     #[cfg(not(target_os = "macos"))]
     let status = std::process::Command::new("unzip").arg("-q").arg(&zip).arg("-d").arg(&tmp).status();
-    status.map_err(|e| e.to_string())?.success().then_some(()).ok_or("解包失败")?;
+    status
+        .map_err(|e| format!("NEMO-SYS-001 解包命令起不来：{e}"))?
+        .success()
+        .then_some(())
+        .ok_or("NEMO-SYS-001 解包失败")?;
 
-    let new_app = find_app_bundle(&tmp).ok_or("解包后找不到 .app")?;
+    let new_app = find_app_bundle(&tmp).ok_or("NEMO-SYS-001 解包后找不到 .app")?;
     // 解包后、换包前：包体自洽校验（Swift 版在同一步做 codesign --verify）。
     // 失败清掉临时目录——别把未通过校验的解包产物留在盘上。
     if let Err(e) = verify_signature(&new_app) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    let cur = current_app_bundle().ok_or("不在 .app 里运行，无法自更新")?;
+    let cur = current_app_bundle().ok_or("NEMO-SYS-001 不在 .app 里运行，无法自更新")?;
 
     on_progress("swap", 0, -1);
     let script = swap_script(&cur, &new_app);
     let script_path = tmp.join("swap.sh");
-    std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("NEMO-SYS-011 写升级脚本失败：{e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -685,7 +740,7 @@ pub fn install(
     std::process::Command::new("/bin/sh")
         .arg(&script_path)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("NEMO-SYS-001 起升级脚本失败：{e}"))?;
 
     // 交给脚本，进程退出由调用方（main）负责
     Ok(())

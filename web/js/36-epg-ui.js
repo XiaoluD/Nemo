@@ -210,8 +210,8 @@ function setupEpgPanel() {
     apply(open);
   } catch (e) {
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupEpgPanel: ' + e.message });
-    } catch (_) { /* 网页版无桥 */ }
+      webLog('setupEpgPanel: ' + e.message, WEB_SETUP_FAIL);
+    } catch (_) { /* 日志通道自己不许把启动带崩 */ }
   }
 }
 

@@ -12,26 +12,44 @@
 use serde_json::{json, Value};
 use std::time::Duration;
 
+// 归码约定（P1）：错误串**以 `NEMO-AI-6xx` 开头**，本模块不再自己打日志 ——
+// 统一由 `bridge.rs` 的 `report_err` 按码表级别 + event 落一条（一个失败一条日志、
+// 一个 event_id，配 `nemo-err` 报障卡）。原来的 `log::error` 文案与 event 已并进码表。
+
 /// 拼 endpoint。注意「是否已有尾部斜杠」两种都要处理 —— 用户会把
 /// `https://api.xxx.com/v1` 和 `https://api.xxx.com/v1/` 都填进来。
 fn join(base: &str, tail: &str) -> Result<String, String> {
     let b = base.trim();
     if b.is_empty() {
-        return Err("接口地址无效".into());
+        return Err("NEMO-AI-601 接口地址无效".into());
     }
     // 只做字符串拼接，不做 URL 规范化：Swift 版用 URLComponents 会顺手把
     // 查询串丢掉，而有些聚合网关就是靠查询串区分租户的。
     let sep = if b.ends_with('/') { "" } else { "/" };
     let url = format!("{b}{sep}{tail}");
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("接口地址无效".into());
+        return Err("NEMO-AI-601 接口地址无效".into());
     }
     Ok(url)
 }
 
+/// 传输层错误 → 带码错误串：超时 AI-602、其余 AI-603（对齐码表触发条件）。
+fn transport_err(msg: &str) -> String {
+    let low = msg.to_ascii_lowercase();
+    let code = if low.contains("timeout") || low.contains("timed out") {
+        "NEMO-AI-602"
+    } else {
+        "NEMO-AI-603"
+    };
+    format!("{code} {msg}")
+}
+
 pub fn chat(url: &str, api_key: &str, payload: &Value) -> Result<Value, String> {
     let endpoint = join(url, "chat/completions")?;
-    let body = serde_json::to_string(payload).map_err(|_| "payload 序列化失败".to_string())?;
+    let body = match serde_json::to_string(payload) {
+        Ok(b) => b,
+        Err(e) => return Err(format!("NEMO-AI-606 payload 序列化失败：{e}")),
+    };
 
     let mut req = ureq::post(&endpoint)
         .timeout(Duration::from_secs(120))
@@ -41,18 +59,18 @@ pub fn chat(url: &str, api_key: &str, payload: &Value) -> Result<Value, String> 
     }
 
     match req.send_string(&body) {
-        Ok(resp) => {
-            let text = resp.into_string().map_err(|e| e.to_string())?;
-            Ok(json!({ "text": text }))
-        }
+        Ok(resp) => match resp.into_string() {
+            Ok(text) => Ok(json!({ "text": text })),
+            Err(e) => Err(format!("NEMO-AI-604 读取 AI 响应失败：{e}")),
+        },
         // ureq 把 4xx/5xx 当 Err(Status)，这里要还原成 Swift 的
         // 「HTTP <code> <前 500 字节正文>」—— 那句正文通常就是服务端的错误说明。
         Err(ureq::Error::Status(code, resp)) => {
             let raw = resp.into_string().unwrap_or_default();
             let detail: String = raw.chars().take(500).collect();
-            Err(format!("HTTP {code} {detail}"))
+            Err(format!("NEMO-AI-603 HTTP {code} {detail}"))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(transport_err(&e.to_string())),
     }
 }
 
@@ -65,22 +83,30 @@ pub fn models(url: &str, api_key: &str) -> Result<Value, String> {
 
     match req.call() {
         Ok(resp) => {
-            let raw = resp.into_string().map_err(|e| e.to_string())?;
-            let parsed: Value = serde_json::from_str(&raw).map_err(|_| "响应异常".to_string())?;
-            let mut ids: Vec<String> = parsed
-                .get("data")
-                .and_then(|d| d.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|it| it.get("id").and_then(|v| v.as_str()).map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let raw = match resp.into_string() {
+                Ok(r) => r,
+                Err(e) => return Err(format!("NEMO-AI-604 读取 AI 响应失败：{e}")),
+            };
+            let parsed: Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(_) => return Err("NEMO-AI-604 响应异常：不是合法 JSON".into()),
+            };
+            // 缺 `data` 不许再 `.unwrap_or_default()` 静默成空列表（会让用户以为「模型列表为空」，
+            // 其实是服务端返回了错误结构）—— 报码并报错。
+            let Some(arr) = parsed.get("data").and_then(|d| d.as_array()) else {
+                return Err("NEMO-AI-604 响应异常：缺少 data 数组".into());
+            };
+            let mut ids: Vec<String> = arr
+                .iter()
+                .filter_map(|it| it.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                .collect();
             ids.sort();
             Ok(json!({ "models": ids }))
         }
-        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}（检查地址/Key）")),
-        Err(e) => Err(e.to_string()),
+        Err(ureq::Error::Status(code, _)) => {
+            Err(format!("NEMO-AI-603 HTTP {code}（检查地址/Key）"))
+        }
+        Err(e) => Err(transport_err(&e.to_string())),
     }
 }
 
@@ -98,5 +124,11 @@ mod tests {
     fn join_rejects_junk() {
         assert!(join("", "models").is_err());
         assert!(join("ftp://a.com", "models").is_err());
+    }
+
+    #[test]
+    fn join_errors_carry_ai_601_code() {
+        let e = join("", "models").unwrap_err();
+        assert!(e.starts_with("NEMO-AI-601 "), "{e}");
     }
 }

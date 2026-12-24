@@ -959,6 +959,10 @@ function bindSettingsUI() {
   // 配置文件：导出 / 导入 / 显示位置（2026-12-12 十四改）
   bindConfigFileSection();
 
+  /* 日志与诊断（2026-12-24 日志体系 P1 #12）：诊断模式 / 导出诊断包 / 查看日志 / 清空日志。
+     注入的 DOM 必须在 setupSettingSearch / setupSettingResets 之前落地，那两处会走一遍现有行。 */
+  bindDiagSection(syncers);
+
   /* 「打开我的任务 →」（SET-VIEW 2026-12-16，录制页尾；取代原预约页的 #bookOpenList）：
      设置里只放配置，任务清单与新建都在侧栏铃铛「我的任务」面板。先关设置再开浮层 ——
      两个抽屉同时开着时 Esc 关的是 DRAWER_IDS 里靠前的 notifyScrim，设置会留在屏幕上当背景。
@@ -1046,7 +1050,7 @@ function bindConfigFileSection() {
         if (r && r.cancelled) return;
         if (r && r.path && pathEl) pathEl.textContent = r.path;
         toast(r && r.path ? '已导出配置：' + r.path.split('/').pop() : '已导出配置');
-      } catch (e) { toast('导出失败：' + ((e && e.message) || e)); }
+      } catch (e) { toast('导出失败：' + errText(e)); }
     });
   }
 
@@ -1060,7 +1064,7 @@ function bindConfigFileSection() {
         applyConfigFile(data);
         toast('已导入配置');
         if (pathEl) pathEl.textContent = 'user-prefs.json（已导入 ' + (r.path || '').split('/').pop() + '）';
-      } catch (e) { toast('导入失败：' + ((e && e.message) || e)); }
+      } catch (e) { toast('导入失败：' + errText(e)); }
     });
   }
 
@@ -1071,7 +1075,170 @@ function bindConfigFileSection() {
       try {
         const r = await pick({ action: 'config-reveal' });
         if (r && r.path && pathEl) { pathEl.textContent = r.path; pathEl.title = r.path; }
-      } catch (e) { toast('打不开位置：' + ((e && e.message) || e)); }
+      } catch (e) { toast('打不开位置：' + errText(e)); }
+    });
+  }
+}
+
+/* ---------- 「日志与诊断」区块（日志体系 P1 #12） ----------
+ *
+ * 四件东西：诊断模式（下次启动生效）、导出诊断包、查看最近日志、清空日志。
+ *
+ * 为什么是**运行时注入**而不是去改 vue 源：设置面板的标记源是
+ * web-next/src/components/drawers/SettingsDrawer.vue，产物 web/vendor/b-drawers.js
+ * 有 tools/test/b-vendor-fresh.test.js 的 sha256 闸门，而本仓没有 node_modules
+ * （跑不了 `npm run build:all`）。做法与 widenAppearanceUI / bindResetButtons 同款：
+ * **幂等**补齐 —— 已有就跳过，等 .vue 真补上之后这段自动变空操作，不需要谁记得回来删。
+ *
+ * 三条纪律：
+ *   · 诊断模式的**真值在原生侧**（native-prefs.json 的 diagMode，log::config::resolve 读它）
+ *     —— 网页不另存一份。每次打开面板都问一次原生，不给「设置里显示开了、其实没开」留缝。
+ *   · 导出 / 查看 / 清空都只走桥（diag-export / log-tail / log-clear），不认识任何业务模块。
+ *   · 网页版（没有原生桥）四个控件一律灰着 + 一个说明 title —— 灰着比消失诚实
+ *     （与 bindConfigFileSection 同一口径：让用户看出「这是 App 才有的功能」）。
+ * 清空日志进「数据操作」危险区：那里才有 .btn.danger 的红描边与 .armed 二次确认样式。
+ */
+function bindDiagSection(syncers) {
+  const pane = document.querySelector('#settingsScrim .spane[data-spane="data"]');
+  if (!pane) return;
+
+  if (!pane.querySelector('#diagSection')) {
+    const sec = document.createElement('div');
+    sec.className = 'settings-section';
+    sec.id = 'diagSection';
+    /* 日志框的样式走内联：theme.css 是构建产物（改不了），而 .settings-section 里没有
+       「多行文本块」这类；只用了既有 token（--color-line / --surface-2 / --radius-card），
+       没有新颜色，也字面上只影响这一个节点。 */
+    sec.innerHTML = [
+      '<div class="section-label">日志与诊断</div>',
+      '<div class="row">',
+      '  <div class="row-label">诊断模式<em>下次启动生效；把日志级别降到 DEBUG，排查前先开它</em></div>',
+      '  <button class="switch" id="setDiagMode" role="switch" aria-checked="false" aria-label="诊断模式" type="button"><span></span></button>',
+      '</div>',
+      '<div class="row">',
+      '  <div class="row-label">导出诊断包<em>日志与配置概要（不含明文密码、不含上传）打成 zip，报问题时随包发来</em></div>',
+      '  <button class="btn" id="diagExport" type="button">导出诊断包…</button>',
+      '</div>',
+      '<div class="row">',
+      '  <div class="row-label">最近日志<em>tick.log 末尾 50 行，看得到刚才那次失败的前因后果</em></div>',
+      '  <button class="btn" id="logTailBtn" type="button">查看日志</button>',
+      '</div>',
+      '<pre id="diagLogBox" hidden tabindex="0" aria-label="最近日志"',
+      '       style="margin:0 16px 14px;padding:10px 12px;max-height:220px;overflow:auto;',
+      '              border:1px solid var(--color-line);border-radius:var(--radius-card);',
+      '              background:var(--color-surface-2);color:var(--color-ink-2);',
+      '              font-size:var(--text-meta);line-height:1.5;white-space:pre-wrap;word-break:break-all"></pre>',
+    ].join('');
+    const dz = pane.querySelector('.danger-zone');
+    pane.insertBefore(sec, dz || null);
+  }
+
+  /* 清空日志（破坏性）→ 追加到危险区的设置块末尾，继承 .btn.danger / .armed 那一套。
+     textContent 由按钮自己改（二次确认要换文案），所以这里只建节点不写死状态。 */
+  if (!document.getElementById('logClearBtn')) {
+    const dzSec = pane.querySelector('.danger-zone .settings-section');
+    if (dzSec) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = [
+        '<div class="row-label">清空日志<em>删除全部日志文件（含崩溃记录与轮转文件）；不可撤销</em></div>',
+        '<button class="btn danger" id="logClearBtn" type="button">清空日志</button>',
+      ].join('');
+      dzSec.appendChild(row);
+    }
+  }
+
+  const sw = document.getElementById('setDiagMode');
+  const exportBtn = document.getElementById('diagExport');
+  const tailBtn = document.getElementById('logTailBtn');
+  const clearBtn = document.getElementById('logClearBtn');
+  const box = document.getElementById('diagLogBox');
+  const hasBridge = typeof nativeBridge !== 'undefined' && nativeBridge
+    && typeof nativeBridge.postMessage === 'function';
+
+  if (!hasBridge) {
+    [sw, exportBtn, tailBtn, clearBtn].forEach((b) => {
+      if (!b) return;
+      b.disabled = true;
+      if (!b.title) b.title = '仅在桌面 App 内可用（网页版没有本地日志）';
+    });
+    if (sw) sw.style.opacity = '.4';
+    return;
+  }
+
+  /* 诊断模式：开面板就问一次原生（真值在 native-prefs.json），问不到就保持上一次的显示。 */
+  if (sw && !sw._diagBound) {
+    sw._diagBound = true;
+    sw.addEventListener('click', () => {
+      const next = sw.getAttribute('aria-checked') !== 'true';
+      sw.setAttribute('aria-checked', String(next));     // 先给按压反馈，失败再翻回
+      nativeBridge.postMessage({ action: 'diag-mode', on: next }).then((r) => {
+        const on = !!(r && r.on);
+        sw.setAttribute('aria-checked', String(on));
+        toast('诊断模式已' + (on ? '开启' : '关闭') + '，下次启动生效');
+      }).catch((e) => {
+        sw.setAttribute('aria-checked', String(!next));
+        toast('诊断模式设置失败：' + errText(e));
+      });
+    });
+  }
+  if (sw) {
+    const sync = () => {
+      nativeBridge.postMessage({ action: 'diag-mode' }).then((r) => {
+        sw.setAttribute('aria-checked', String(!!(r && r.on)));
+      }).catch(() => {});   // 读不到就保持现状：不该拿一次网络/桥的失败去改界面
+    };
+    sync();
+    if (syncers) syncers.push(sync);
+  }
+
+  if (exportBtn && !exportBtn._diagBound) {
+    exportBtn._diagBound = true;
+    exportBtn.addEventListener('click', () => {
+      exportBtn.disabled = true;       // 打包要读几个文件，防连点
+      const done = () => { exportBtn.disabled = false; }; errExportDiag({ code: null, eventId: null }).then(done, done);
+    });
+  }
+
+  if (tailBtn && !tailBtn._diagBound && box) {
+    tailBtn._diagBound = true;
+    tailBtn.addEventListener('click', () => {
+      nativeBridge.postMessage({ action: 'log-tail', lines: 50 }).then((r) => {
+        box.textContent = (r && r.text) || '（还没有日志）';
+        box.hidden = false;
+        if (box.scrollIntoView) box.scrollIntoView({ block: 'nearest' });
+      }).catch((e) => {
+        box.textContent = '读日志失败：' + errText(e);
+        box.hidden = false;
+      });
+    });
+  }
+
+  if (clearBtn && !clearBtn._diagBound) {
+    clearBtn._diagBound = true;
+    /* 两次点击确认（与 #setResetAll / #resetAllBar 同一套手势）：首次点变「再点一次确认清空」
+       并挂 .armed，3 秒不点自动解除。删除不可撤销，所以不做一步到位。 */
+    let armed = false, timer = 0;
+    const disarm = () => {
+      armed = false;
+      clearTimeout(timer);
+      clearBtn.textContent = '清空日志';
+      clearBtn.classList.remove('armed');
+    };
+    clearBtn.addEventListener('click', () => {
+      if (!armed) {
+        armed = true;
+        clearBtn.textContent = '再点一次确认清空';
+        clearBtn.classList.add('armed');
+        clearTimeout(timer);
+        timer = setTimeout(disarm, 3000);
+        return;
+      }
+      disarm();
+      nativeBridge.postMessage({ action: 'log-clear' }).then(() => {
+        toast('日志已清空');
+        if (box) { box.hidden = true; box.textContent = ''; }
+      }).catch((e) => { toast('清空日志失败：' + errText(e)); });
     });
   }
 }

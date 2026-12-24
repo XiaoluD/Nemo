@@ -41,7 +41,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     // 备份旧文件：只影响恢复质量，失败不阻断本次写入
     if path.is_file() {
-        let _ = fs::copy(path, bak_path(path));
+        let _ = fs::copy(path, bak_path(path)); // log:ok .bak 只是兜底，拷贝失败不阻断本次写入（原子写失败会另行返回 Err）
     }
     let tmp = tmp_path(path);
     {
@@ -50,14 +50,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         f.sync_all()?;
     }
     if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&tmp); // log:ok 清理临时文件失败不改变本次结果：随后已向上返回 rename 的错误
         return Err(e);
     }
     // 目录项落盘（unix）：rename 后在 fsync 目录，崩溃时才不会"文件内容在、名字丢"
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         if let Ok(d) = fs::File::open(dir) {
-            let _ = d.sync_all();
+            let _ = d.sync_all(); // log:ok 目录 fsync 尽力而为：文件内容已 sync，目录项未落盘不影响正确性
         }
     }
     Ok(())
@@ -89,7 +89,7 @@ pub fn finalize_part(part: &Path, final_path: &Path) -> io::Result<u64> {
     #[cfg(unix)]
     if let Some(dir) = final_path.parent() {
         if let Ok(d) = fs::File::open(dir) {
-            let _ = d.sync_all();
+            let _ = d.sync_all(); // log:ok 目录 fsync 尽力而为：文件内容已 sync，目录项未落盘不影响正确性
         }
     }
     Ok(fs::metadata(final_path).map(|m| m.len()).unwrap_or(0))
@@ -126,7 +126,7 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Option<Source>
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let corrupt = sibling(path, &format!(".corrupt-{ts}"));
-        let _ = fs::rename(path, &corrupt);
+        let _ = fs::rename(path, &corrupt); // log:ok 留档失败由调用方按「主文件仍在」判定并走拒绝写入分支
     }
     if let Some(v) = parse::<T>(&bak_path(path)) {
         return (Some(v), Some(Source::Backup));
@@ -141,7 +141,7 @@ mod tests {
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nemo-fsutil-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d); // log:ok 测试清理临时目录
         fs::create_dir_all(&d).unwrap();
         d
     }
@@ -164,7 +164,7 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftover.is_empty(), "残留临时文件：{leftover:?}");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // log:ok 测试清理临时目录
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .collect();
         assert_eq!(corrupt.len(), 1, "应留一份 .corrupt-* 现场");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // log:ok 测试清理临时目录
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
         let (v, src): (Option<Value>, _) = load_json(&p);
         assert!(v.is_none() && src.is_none());
         assert!(bak_path(&p).exists(), ".bak 坏了也要留着");
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // log:ok 测试清理临时目录
     }
 
     #[test]
@@ -213,7 +213,7 @@ mod tests {
         let (v, src): (Option<Value>, _) = load_json(&p);
         assert_eq!(v.unwrap(), json!({"ok": true}));
         assert_eq!(src, Some(Source::Primary));
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // log:ok 测试清理临时目录
     }
 
     /// P1-4：`.part` 收口 = fsync + rename；重入安全；两边都没有如实报 NotFound。
@@ -237,6 +237,6 @@ mod tests {
         // 两边都没有 → NotFound（finish 靠它区分「空手失败」）
         let e = finalize_part(&dir.join("none.part"), &dir.join("none.ts")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // log:ok 测试清理临时目录
     }
 }

@@ -87,8 +87,8 @@ fn release() {
     #[cfg(target_os = "macos")]
     {
         if let Some(mut child) = CAFFEINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = child.kill(); // log:ok 停 caffeinate 子进程：失败时它已退出或随父进程结束，无可补救
+            let _ = child.wait(); // log:ok 回收子进程：失败只是留僵尸，不阻断释放电源断言
             note("录制结束：已释放休眠阻止");
         }
         if let Some(tok) = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -124,7 +124,7 @@ pub fn schedule_wake(unix_secs: f64) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = unix_secs;
+        let _ = unix_secs; // log:ok 非 macOS 分支：平台不支持定时唤醒，合法空操作
         false
     }
 }

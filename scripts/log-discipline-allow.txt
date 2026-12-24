@@ -1,0 +1,173 @@
+# 日志纪律白名单（存量，P1 之前就存在；新代码不许往这里加）
+# 格式：<path>:<line> <原因>   （scripts/check-log-discipline.sh 按 文件:行 精确匹配）
+# 规则：R1 Rust `let _ = <expr>`（无同行 log:: / // log:ok）；R2 JS 同行空 catch（无同行日志调用）
+# 新代码要过扫描：要么真打日志，要么同行写 `// log:ok <为什么安全>`；行号飘了扫描会打 STALE，
+# 那时把该行删掉/更新即可（说明那行已经被改过，值得重新评估）。
+# 2026-12-24：合入 2.1.5 主线后按「旧行内容」重新对齐过飘号条目，并补登 2.1.5 新增的 cast.rs（投屏 worker 11 条）。
+
+# ── Rust：let _ =（121 条）
+src-tauri/src/bridge.rs:292 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/bridge.rs:296 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/bridge.rs:467 建目录失败会由紧随其后的写/打开报错并带码返回
+src-tauri/src/bridge.rs:605 打开访达：起不来时用户可手动前往，不算业务失败
+src-tauri/src/bridge.rs:607 打开访达：起不来时用户可手动前往，不算业务失败
+src-tauri/src/bridge.rs:639 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/bridge.rs:659 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/bridge.rs:897 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:901 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/bridge.rs:1087 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:1088 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:1089 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:1117 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:1118 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/bridge.rs:1307 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/bridge.rs:1387 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/cast.rs:107 建投屏数据目录：失败会由随后起 worker 的报错带出（ensure 返回 Err 给调用方）
+src-tauri/src/cast.rs:133 读线程把 worker 首行发给主线程通道：主线程已超时走开时无人收，失败无害
+src-tauri/src/cast.rs:150 启动失败分支清理子进程：kill 失败说明进程已退出，无补救价值
+src-tauri/src/cast.rs:151 启动失败分支回收子进程：wait 失败(已死/已收)无补救价值
+src-tauri/src/cast.rs:165 worker 输出异常时清理子进程：kill 失败说明进程已退出，无补救价值
+src-tauri/src/cast.rs:166 worker 输出异常时回收子进程：wait 失败无补救价值
+src-tauri/src/cast.rs:174 启动超时时清理子进程：kill 失败说明进程已退出，无补救价值
+src-tauri/src/cast.rs:175 启动超时时回收子进程：wait 失败无补救价值
+src-tauri/src/cast.rs:206 后台预热线程：预热失败静默，首次播放 ensure 会重试并把错误交给调用方
+src-tauri/src/cast.rs:254 后台预热线程 spawn：线程资源不足时只是少一次预热，首次播放会自建
+src-tauri/src/cast.rs:257 预热线程体内 ensure 失败静默：同上，首次播放会重试并报错
+src-tauri/src/hotkeys.rs:262 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/hotkeys.rs:331 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/hotkeys.rs:340 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/hotkeys.rs:352 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/hotkeys.rs:451 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/hotkeys.rs:550 快捷键复原事件投递，失败无害
+src-tauri/src/hotkeys.rs:630 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/log/crash.rs:65 崩溃转储建目录：紧跟的写盘会暴露失败，panic 路径禁止二次 panic
+src-tauri/src/log/crash.rs:69 panic 钩子内尽力落盘，写失败不能二次 panic
+src-tauri/src/log/crash.rs:82 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/log/crash.rs:221 建目录失败会由紧随其后的写/打开报错并带码返回
+src-tauri/src/log/crash.rs:230 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/log/crash.rs:283 建目录失败会由紧随其后的写/打开报错并带码返回
+src-tauri/src/log/crash.rs:302 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/log/crash.rs:409 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/log/crash.rs:418 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/log/mod.rs:755 通道消息：队满/对端已关，由主循环或调用方兜底
+src-tauri/src/log/mod.rs:838 等待 flush 回执超时后照常返回，不视为错误
+src-tauri/src/log/mod.rs:1134 通道消息：队满/对端已关，由主循环或调用方兜底
+src-tauri/src/log/mod.rs:1312 测试夹具初始化，返回值随后重取
+src-tauri/src/log/sink.rs:121 落盘 fsync/轮转重命名尽力而为，下一轮写入自会重建
+src-tauri/src/log/sink.rs:122 落盘 fsync/轮转重命名尽力而为，下一轮写入自会重建
+src-tauri/src/log/sink.rs:218 建目录失败会由紧随其后的写/打开报错并带码返回
+src-tauri/src/log/sink.rs:345 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/log/sink.rs:380 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/log/sink.rs:404 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/log/sink.rs:416 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/main.rs:75 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/main.rs:76 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/main.rs:105 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/main.rs:122 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/main.rs:133 装饰性 UI（交通灯下沉）：纯观感，失败不影响窗口功能
+src-tauri/src/main.rs:221 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/main.rs:242 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/main.rs:243 窗口状态调整：窗口已关/平台不支持时失败无害
+src-tauri/src/main.rs:414 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/main.rs:445 事件广播：无监听方时返回 Err 无副作用，业务状态不依赖它
+src-tauri/src/main.rs:458 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/main.rs:826 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/main.rs:833 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/main.rs:918 冒烟后清理临时录制：删不掉只是多留文件，不影响判定
+src-tauri/src/main.rs:980 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/menu.rs:437 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/menu.rs:460 UI 刷新脚本：失败等价于界面未刷新，用户重试即恢复
+src-tauri/src/menu.rs:497 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/menu.rs:509 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/ffi.rs:584 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/mpv/mod.rs:436 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/mod.rs:853 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/mod.rs:932 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/mod.rs:1214 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/mod.rs:1707 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/mod.rs:1769 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+src-tauri/src/mpv/view.rs:638 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/mpv/view.rs:1415 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/paths.rs:108 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/paths.rs:255 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/paths.rs:292 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/recording.rs:627 定时停止的异步线程：任务已被用户停掉时 stop 失败无害
+src-tauri/src/recording.rs:709 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/recording.rs:874 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/recording.rs:1104 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
+src-tauri/src/relay/mod.rs:35 OnceLock 注册：仅首次生效，无失败语义
+src-tauri/src/relay/ysp.rs:1006 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1034 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1062 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1063 调试探针文件（/tmp/kt-*）：仅开发期诊断，失败不影响功能
+src-tauri/src/relay/ysp.rs:1072 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1331 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1332 调试探针 HTTP 回显，仅诊断用途
+src-tauri/src/relay/ysp.rs:1345 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1365 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1369 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1380 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/remux.rs:184 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/remux.rs:213 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/remux.rs:223 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/remux.rs:233 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/remux.rs:470 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:551 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:649 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:673 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:725 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:738 尽力设可执行位，失败会在执行时带码报错
+src-tauri/src/updater.rs:932 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:942 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:950 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:962 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/updater.rs:1071 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/web_stretch.rs:309 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/web_stretch.rs:401 主线程派发：主线程已退出/队列满时无可补救，失败只影响本次 UI 调整
+
+# ── JS：同行空 catch（45 条）
+web/js/00-tauri-bridge.js:47 Promise 尾部兜底：错误已在内部处理并记录
+web/js/00-tauri-bridge.js:164 给 html 加 native 类：只影响样式标记
+web/js/00-tauri-bridge.js:202 启动时上报壳信息：取不到壳信息就跳过
+web/js/00-tauri-bridge.js:338 错误卡/桥接降级路径：二次失败不再抛（静默降级，已有首错提示）
+web/js/03-bridge.js:45 错误卡/桥接降级路径：二次失败不再抛（静默降级，已有首错提示）
+web/js/03-bridge.js:89 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/05-bus.js:59 可选功能/数据加载失败走空值，界面仍可用
+web/js/10a-video-geometry.js:81 Promise 尾部兜底：错误已在内部处理并记录
+web/js/10a-video-geometry.js:110 释放资源/清理 UI：已释放时抛错无副作用
+web/js/17-settings-ui.js:133 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/17-settings-ui.js:181 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/17-settings-ui.js:248 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/17-settings-ui.js:280 可选功能/数据加载失败走空值，界面仍可用
+web/js/17-settings-ui.js:1265 localStorage 写满/隐私模式：状态降级为仅内存，不阻断操作
+web/js/17-settings-ui.js:1375 可选功能/数据加载失败走空值，界面仍可用
+web/js/18-app-update.js:275 失败后补记 webLog：webLog 自身抛错时忽略（已有 toast 提示）
+web/js/19-railbar.js:255 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/19a-layout-themes.js:139 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/30-sources-domain.js:336 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/32-prefs-domain.js:204 localStorage 写满/隐私模式：状态降级为仅内存，不阻断操作
+web/js/32-prefs-domain.js:216 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/35-source-panel-ui.js:212 失败后补记 webLog：webLog 自身抛错时忽略
+web/js/40-playback.js:390 非法 URL 解析失败走默认值（host 留空）
+web/js/40-playback.js:479 释放资源/清理 UI：已释放时抛错无副作用
+web/js/52-fs.js:79 fs 模式日志：原生桥不存在时忽略
+web/js/60-rec.js:141 tickLog 自身是日志兜底：递归记录会引发风暴
+web/js/62-book.js:54 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/62-book.js:590 预约面板初始化失败后补记 webLog：webLog 自身抛错时忽略
+web/js/70-epg-ai.js:61 可选功能/数据加载失败走空值，界面仍可用
+web/js/80-watch.js:105 存量空 catch：非关键路径兜底，失败不改变用户可见结果
+web/js/81-watch-media.js:61 释放资源/清理 UI：已释放时抛错无副作用
+web/js/81-watch-media.js:64 释放资源/清理 UI：已释放时抛错无副作用
+web/js/81-watch-media.js:304 平台不支持 AirPlay 时静默忽略
+web/js/81-watch-media.js:360 释放资源/清理 UI：已释放时抛错无副作用
+web/js/82-watch-room.js:44 释放资源/清理 UI：已释放时抛错无副作用
+web/js/83-watch-share.js:151 释放资源/清理 UI：已释放时抛错无副作用
+web/js/83-watch-share.js:152 释放资源/清理 UI：已释放时抛错无副作用
+web/js/85-epggrid.js:58 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:320 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:336 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:477 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/87-guide-ai-pane.js:258 可选功能/数据加载失败走空值，界面仍可用
+web/js/87-guide-ai-pane.js:266 可选功能/数据加载失败走空值，界面仍可用
+web/js/88-guide-shell.js:458 释放资源/清理 UI：已释放时抛错无副作用
+web/js/99-boot.js:77 启动时挂 playing 监听：video 元素不存在就跳过

@@ -146,8 +146,61 @@ fn persist(app: &AppHandle) {
     };
     if let Some(s) = text {
         if let Err(e) = crate::fsutil::atomic_write(&persist_path(app), s.as_bytes()) {
+            crate::log::error(
+                "NEMO-REC-413",
+                "rec.dir.unwritable",
+                format!("recordings.json 写入失败：{e}"),
+            )
+            .subsystem(crate::log::Subsystem::Rec)
+            .emit();
             append(app, &format!("[rec] 写 recordings.json 失败：{e}"));
         }
+    }
+}
+
+/// 读回任务列表（`restore` 的纯文件部分，抽出来给单测直接喂路径）。
+///
+/// P1-6 + 日志体系合并：读取走 `fsutil::load_json`（原子写留下的 `.bak` 兜底；
+/// 主文件坏 → 先改名 `recordings.json.corrupt-<ts>` 留档，再退 `.bak`）。
+///   * 返回 `None` = 文件在，但坏到连改名留档都失败（**宁可不写**，绝不覆盖那唯一的坏文件）；
+///   * 返回 `Some(vec![])` = 文件不在（全新安装）/ 坏文件已留档且无可用备份；
+///   * 无论是否从 `.bak` 恢复，损坏都落一条 `NEMO-REC-414`（带 `recovered_from_bak`）。
+fn restore_file(p: &std::path::Path) -> Option<Vec<RecTask>> {
+    let had_primary = p.is_file();
+    let (loaded, src): (Option<Vec<RecTask>>, _) = crate::fsutil::load_json(p);
+    if let Some(tasks) = loaded {
+        if src == Some(crate::fsutil::Source::Backup) {
+            crate::log::error(
+                "NEMO-REC-414",
+                "rec.tasks.corrupt",
+                "recordings.json 解析失败，已从 .bak 恢复（坏文件改名 .corrupt-* 留档）",
+            )
+            .subsystem(crate::log::Subsystem::Rec)
+            .field("backup_ok", true)
+            .field("recovered_from_bak", true)
+            .emit();
+        }
+        return Some(tasks);
+    }
+    if !had_primary {
+        return Some(Vec::new()); // 全新安装 / 还没有任务文件
+    }
+    // 主文件存在但读不出来（坏 JSON / 读不了）。load_json 已经尝试过改名留档：
+    // 原名还在 = 改名失败（权限/文件锁/只读卷），那就宁可不写。
+    let archived = !p.exists();
+    crate::log::error(
+        "NEMO-REC-414",
+        "rec.tasks.corrupt",
+        "recordings.json 解析失败，已留档坏文件（无可用 .bak）",
+    )
+    .subsystem(crate::log::Subsystem::Rec)
+    .field("backup_ok", archived)
+    .field("recovered_from_bak", false)
+    .emit();
+    if archived {
+        Some(Vec::new())
+    } else {
+        None
     }
 }
 
@@ -184,7 +237,7 @@ fn rearm_wake() {
     // 无论成功与否都记下这次目标：没有管理员权限时 IOKit 会一直失败，
     // 不记的话调度器每 5 秒重试一次、日志刷屏
     *last = Some(secs);
-    let _ = crate::power::schedule_wake(secs as f64);
+    let _ = crate::power::schedule_wake(secs as f64); // log:ok IOKit 调度失败（无管理员权限等）只意味着不能定时唤醒；LAST_WAKE 已记账防刷屏
 }
 
 /// 过期未开始的预约标 `missed`（P0-1）。纯函数，返回标了几个。
@@ -205,33 +258,30 @@ fn expire_overdue(tasks: &mut [RecTask], now: f64) -> usize {
 /// 不能让用户以为还在录。
 pub fn restore(app: &AppHandle) {
     let p = persist_path(app);
-    // P1-6：主文件坏了先从 .bak 恢复并把坏文件留档，而不是当空覆盖掉
-    let (loaded, src): (Option<Vec<RecTask>>, _) = crate::fsutil::load_json(&p);
-    if src == Some(crate::fsutil::Source::Backup) {
-        append(app, "[rec] recordings.json 损坏，已从 .bak 恢复（坏文件改名 .corrupt-* 留档）");
-    }
-    if let Some(mut tasks) = loaded {
-        for t in tasks.iter_mut() {
-            if t.status == "recording" || t.status == "remuxing" {
-                // P1-4：录制中只写 .part，中断后半截文件不会再挂最终名 —— 如实告诉用户它在哪
-                let part = if t.file.is_empty() { PathBuf::new() } else { part_of(&t.file) };
-                let half = !part.as_os_str().is_empty() && part.exists();
-                t.status = "interrupted".into();
-                t.error = if half {
-                    let name = part.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    format!("应用重启，任务已中断（已录部分保留在 {name}）")
-                } else {
-                    "应用重启，任务已中断".into()
-                };
-            }
+    let Some(mut tasks) = restore_file(&p) else { return };
+    for t in tasks.iter_mut() {
+        if t.status == "recording" || t.status == "remuxing" {
+            // P1-4：录制中只写 .part，中断后半截文件不会再挂最终名 —— 如实告诉用户它在哪
+            let part = if t.file.is_empty() { PathBuf::new() } else { part_of(&t.file) };
+            let half = !part.as_os_str().is_empty() && part.exists();
+            t.status = "interrupted".into();
+            t.error = if half {
+                let name = part
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                format!("应用重启，任务已中断（已录部分保留在 {name}）")
+            } else {
+                "应用重启，任务已中断".into()
+            };
         }
-        let missed = expire_overdue(&mut tasks, now_ms());
-        if missed > 0 {
-            append(app, &format!("[rec] 启动时发现 {missed} 个预约已过期，标为 missed"));
-        }
-        STATE.lock().unwrap_or_else(|e| e.into_inner()).tasks = tasks;
-        persist(app);
     }
+    let missed = expire_overdue(&mut tasks, now_ms());
+    if missed > 0 {
+        append(app, &format!("[rec] 启动时发现 {missed} 个预约已过期，标为 missed"));
+    }
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).tasks = tasks;
+    persist(app);
     // 调度器、磁盘看护与唤醒申请**无论有没有旧任务都要起**：全新安装第一次启动时 recordings.json
     // 还不存在，以前这里提前 return 会把调度器一起跳过 —— 用户随后新建的「预约录制」
     // 在这一轮进程里永远不会被触发，只有重启才生效。
@@ -300,7 +350,7 @@ fn stop_for_disk(app: &AppHandle, id: &str, free: u64) {
         st.stop_reason.insert(id.to_string(), msg.clone());
     }
     append(app, &format!("[rec] {id} {msg}"));
-    let _ = stop(app, id);
+    let _ = stop(app, id); // log:ok 停录请求失败：磁盘看护下一轮会重试，且 finish 以文件大小为准
 }
 
 /// 定时器：每 5 秒看一次「到点该起的任务」。
@@ -329,11 +379,44 @@ fn schedule(app: AppHandle) {
                 persist(&app);
             }
             for id in due {
-                let _ = start_task(&app, &id);
+                if let Err(e) = start_task(&app, &id) {
+                    // 起不来就把任务置 failed 并写明原因，不再「永远 queued、每 5s 空转」（B-05②）
+                    if mark_start_failed(&id, &e) {
+                        persist(&app);
+                    }
+                }
             }
             rearm_wake();
         })
         .ok();
+}
+
+/// 「预约到点起不来」的统一处置：置 `failed` + 写原因 + 落 `NEMO-REC-415`。
+/// 返回 true = 这一次真的把它从 `queued` 翻成了 `failed`（调用方据此 `persist`）。
+///
+/// 抽成不带 `AppHandle` 的函数：T14 直接调它（`persist` 那半步要 app，单测不验写盘，
+/// 只验「状态翻了 + 有一条 REC-415」）。
+fn mark_start_failed(id: &str, err: &str) -> bool {
+    let marked = {
+        let mut st = STATE.lock().unwrap();
+        match st.tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.status == "queued" => {
+                t.status = "failed".into();
+                t.error = format!("预约到点起不来：{err}");
+                t.ended_at = now_ms();
+                true
+            }
+            _ => false,
+        }
+    };
+    if marked {
+        crate::log::warn_code("NEMO-REC-415", "rec.start.failed", format!("预约任务起不来：{err}"))
+            .subsystem(crate::log::Subsystem::Rec)
+            .field("task_id", id.to_string())
+            .field("err", err.to_string())
+            .emit();
+    }
+    marked
 }
 
 pub fn list() -> Vec<RecTask> {
@@ -405,18 +488,21 @@ pub fn create(
     stop_after: f64,
     compress: bool,
 ) -> Result<String, String> {
+    // 归码放串首（`NEMO-REC-4xx`），由 bridge 的统一出口 `report_err` 落一次日志 + 发 nemo-err
+    // —— 这里不再手工 warn_code，否则一个失败两条日志、两个 event_id。
     if !crate::mpv::available() {
-        return Err("录制仅内嵌版可用".into());
+        return Err("NEMO-REC-401 录制仅内嵌版可用".into());
     }
     {
         let st = STATE.lock().unwrap();
         let active = st.running.len();
         if active >= MAX_CONCURRENT {
-            return Err(format!("已在录制 {active} 路，最多 {MAX_CONCURRENT} 路并发"));
+            return Err(format!("NEMO-REC-402 已在录制 {active} 路，最多 {MAX_CONCURRENT} 路并发"));
         }
     }
-    if free_bytes(&crate::paths::recording_root(app)) < MIN_FREE_BYTES {
-        return Err("磁盘余量不足 10 GB，已拒绝新任务".into());
+    let free = free_bytes(&crate::paths::recording_root(app));
+    if free < MIN_FREE_BYTES {
+        return Err(format!("NEMO-REC-403 磁盘余量不足 10 GB，已拒绝新任务（free_bytes={free}）"));
     }
 
     let id = format!("rec-{}", now_ms() as i64);
@@ -438,13 +524,13 @@ pub fn create(
 }
 
 fn start_task(app: &AppHandle, id: &str) -> Result<(), String> {
-    let lib = ffi::load().ok_or("播放内核不可用")?;
+    let lib = ffi::load().ok_or("NEMO-MPV-104 播放内核不可用")?;
 
     let mut task = {
         let mut st = STATE.lock().unwrap();
         let root = crate::paths::recording_root(app);
         let Some(idx) = st.tasks.iter().position(|t| t.id == id) else {
-            return Err("任务不存在".into());
+            return Err("NEMO-REC-404 任务不存在".into());
         };
         if st.tasks[idx].status != "queued" {
             return Ok(());
@@ -604,10 +690,10 @@ pub fn cancel(app: &AppHandle, id: &str) -> Result<(), String> {
     {
         let mut st = STATE.lock().unwrap();
         let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) else {
-            return Err("任务不存在".into());
+            return Err("NEMO-REC-404 任务不存在".into());
         };
         if t.status != "queued" {
-            return Err("只能取消排队中的任务".into());
+            return Err("NEMO-REC-405 只能取消排队中的任务".into());
         }
         t.status = "done".into();
         t.error = "已取消（尚未开始）".into();
@@ -619,7 +705,7 @@ pub fn cancel(app: &AppHandle, id: &str) -> Result<(), String> {
 }
 
 pub fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
-    let lib = ffi::load().ok_or("播放内核不可用")?;
+    let lib = ffi::load().ok_or("NEMO-MPV-104 播放内核不可用")?;
     let _ = lib;
     // 停止靠 mpv 的 shutdown：事件线程收到 SHUTDOWN 后收口。
     // 这里没有 Player 句柄，用「标记 + command stop」两条腿：先标记，
@@ -627,7 +713,7 @@ pub fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     let (flag, handle) = {
         let mut st = STATE.lock().unwrap();
         let Some(entry) = st.running.iter().position(|(tid, _, _)| tid == id) else {
-            return Err("任务未在录制中".into());
+            return Err("NEMO-REC-406 任务未在录制中".into());
         };
         let (_, handle, flag) = st.running.remove(entry);
         if let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) {
@@ -650,6 +736,10 @@ pub fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
 }
 
 fn fail(app: &AppHandle, id: &str, msg: &str) -> Result<(), String> {
+    crate::log::error("NEMO-REC-407", "rec.failed", msg.to_string())
+        .subsystem(crate::log::Subsystem::Rec)
+        .field("task_id", id)
+        .emit();
     {
         let mut st = STATE.lock().unwrap();
         if let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) {
@@ -717,6 +807,11 @@ fn finish(app: &AppHandle, id: &str, err: Option<String>) {
                 (None, Some(e)) => format!("源没有数据（{e}）"),
                 (None, None) => "源没有数据".into(),
             };
+            crate::log::error("NEMO-REC-407", "rec.failed", t.error.clone())
+                .subsystem(crate::log::Subsystem::Rec)
+                .field("task_id", id)
+                .field("size", t.size)
+                .emit();
             notify_text = "录制失败";
             None
         }
@@ -777,14 +872,23 @@ fn remux_async(app: AppHandle, id: String, ts: PathBuf, mp4: PathBuf, compress: 
             #[cfg(not(target_os = "macos"))]
             let r: Result<&'static str, String> = {
                 let _ = (&ts, &mp4, compress);
-                Err("当前平台不支持 mp4 转封装（仅 macOS 走 AVFoundation）".into())
+                Err("NEMO-REC-409 当前平台不支持 mp4 转封装（仅 macOS 走 AVFoundation）".into())
             };
             let cost = t0.elapsed().as_secs_f32();
             let note = match r {
                 Ok(mode) => {
                     let size = std::fs::metadata(&mp4).map(|m| m.len() as i64).unwrap_or(0);
-                    // 删源放在改状态之前：先确认 mp4 真的在，再动手删
-                    let _ = std::fs::remove_file(&ts);
+                    // 删源放在改状态之前：先确认 mp4 真的在，再动手删（删不掉要留痕：REC-417）
+                    if let Err(e) = std::fs::remove_file(&ts) {
+                        crate::log::warn_code(
+                            "NEMO-REC-417",
+                            "rec.file.remove_failed",
+                            format!("转封装成功但旧 ts 删不掉：{e}"),
+                        )
+                        .subsystem(crate::log::Subsystem::Rec)
+                        .field("kind", "ts_after_remux")
+                        .emit();
+                    }
                     let mut st = STATE.lock().unwrap();
                     if let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) {
                         t.file = mp4.to_string_lossy().into_owned();
@@ -819,14 +923,26 @@ fn remux_async(app: AppHandle, id: String, ts: PathBuf, mp4: PathBuf, compress: 
                     format!("[rec] {id} 转封装完成（{mode}）{cost:.1}s → {size} 字节")
                 }
                 Err(e) => {
+                    // 码在串首：REC-412 = 产物自检不过（已由 to_mp4 报过），其余 = REC-409。
+                    // 这里不重复报码日志，只补一条带 task_id 的上下文？—— 不：to_mp4 已记过
+                    // 一条 ERROR（含原因），再记一条就是「一个故障两条」。tick 行仍然写。
+                    let is_verify = e.starts_with("NEMO-REC-412");
+                    let plain = e
+                        .split_once(' ')
+                        .filter(|(c, _)| c.starts_with("NEMO-"))
+                        .map(|(_, rest)| rest)
+                        .unwrap_or(e.as_str());
                     let mut st = STATE.lock().unwrap();
                     if let Some(t) = st.tasks.iter_mut().find(|t| t.id == id) {
                         // 注意：**不动 t.file** —— 它还是那个 .ts，真能播
                         t.status = "done".into();
-                        t.error = format!("{e}，保留 .ts");
+                        t.error = format!("{plain}，保留 .ts");
                     }
                     drop(st);
-                    format!("[rec] {id} 转封装失败（{e}），保留 .ts")
+                    format!(
+                        "[rec] {id} 转封装失败（{}：{plain}），保留 .ts",
+                        if is_verify { "NEMO-REC-412 产物校验" } else { "NEMO-REC-409" }
+                    )
                 }
             };
             append(&app, &note);
@@ -846,19 +962,34 @@ pub fn remove(app: &AppHandle, id: &str, delete_file: bool) -> Result<(), String
     let file = {
         let mut st = STATE.lock().unwrap();
         let Some(idx) = st.tasks.iter().position(|t| t.id == id) else {
-            return Err("任务不存在".into());
+            return Err("NEMO-REC-404 任务不存在".into());
         };
         if st.running.iter().any(|(tid, _, _)| tid == id) {
-            return Err("任务正在录制，先停止再删".into());
+            return Err("NEMO-REC-405 任务正在录制，先停止再删".into());
         }
         st.stop_reason.remove(id);
         let t = st.tasks.remove(idx);
         t.file
     };
     if delete_file && !file.is_empty() {
-        let _ = std::fs::remove_file(&file);
+        // REC-417：任务已从列表移除，但文件删不掉 —— 用户得知道去哪手动删
+        if std::path::Path::new(&file).exists() {
+            if let Err(e) = std::fs::remove_file(&file) {
+                crate::log::warn_code(
+                    "NEMO-REC-417",
+                    "rec.file.remove_failed",
+                    format!("任务已从列表移除，但录制文件删不掉：{e}"),
+                )
+                .subsystem(crate::log::Subsystem::Rec)
+                .field("path_len", file.chars().count() as u64)
+                .emit();
+            }
+        }
         // P1-4：中断任务的半截文件是 `.part`，一并删掉
-        let _ = std::fs::remove_file(part_of(&file));
+        let part = part_of(&file);
+        if part.exists() {
+            let _ = std::fs::remove_file(&part); // log:ok 清理半截 .part 失败不影响任务已删除这一结果
+        }
     }
     persist(app);
     rearm_wake();
@@ -873,7 +1004,7 @@ pub fn reveal(_app: &AppHandle, id: &str) -> Result<(), String> {
         .iter()
         .find(|t| t.id == id)
         .map(|t| t.file.clone())
-        .ok_or("任务不存在")?;
+        .ok_or("NEMO-REC-404 任务不存在")?;
     // P1-4：中断任务只有 `.part` 没有正式文件 —— 找存在的那个，别让「在访达中显示」落空
     let target = if std::path::Path::new(&file).exists() {
         file
@@ -889,7 +1020,7 @@ pub fn reveal(_app: &AppHandle, id: &str) -> Result<(), String> {
         .args(["-R"])
         .arg(&target)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("NEMO-WIN-907 在访达中显示录制文件失败：{e}"))?;
     Ok(())
 }
 
@@ -899,7 +1030,10 @@ pub fn open_root(app: &AppHandle) -> Result<(), String> {
 
 fn open_path(p: &str) -> Result<(), String> {
     // 仅 macOS 发版（2026-12-16 起 Windows 不再支持，explorer / xdg-open 分支已删）
-    std::process::Command::new("open").arg(p).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new("open")
+        .arg(p)
+        .spawn()
+        .map_err(|e| format!("NEMO-WIN-907 打开录制文件夹失败：{e}"))?;
     Ok(())
 }
 
@@ -931,7 +1065,17 @@ pub fn send_test_notification(app: &AppHandle) {
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
-    let _ = app.notification().builder().title(title).body(body).show();
+    // REC-416（WARN，ui:none）：系统通知被拒/焦点助手压掉时录制本身不受影响，
+    // 但「为什么没弹通知」必须能在日志里查到（P1 之前这里是 `let _ =` 静默吞掉）。
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        crate::log::warn_code(
+            "NEMO-REC-416",
+            "rec.notify.rejected",
+            format!("系统通知未能弹出：{e}"),
+        )
+        .subsystem(crate::log::Subsystem::Rec)
+        .emit();
+    }
 }
 
 // ---------------- 小工具 ----------------
@@ -1039,5 +1183,108 @@ mod tests {
         assert!(!disk_low(u64::MAX));
         // 低水位必须明显高于「有内容」门槛，否则还没等停就已经没空间落盘收口了
         assert!(LOW_WATER_BYTES >= MIN_USEFUL_BYTES * 1024);
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "nemo-rec-test-{tag}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        let _ = std::fs::remove_dir_all(&d); // log:ok 测试临时目录清理
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// T13（B-05①）：`recordings.json` 写坏 → 坏文件改名留档成 `recordings.json.corrupt-*`、
+    /// 落一条 `NEMO-REC-414`、**原内容不被覆盖**（后面的 persist 写新文件也伤不到它）。
+    #[test]
+    fn corrupt_recordings_is_archived_and_reported() {
+        let _g = crate::log::tests::capture_guard();
+        let _ = crate::log::tests::capture(); // log:ok 取走并清空采集夹具
+        let dir = tmp_dir("corrupt");
+        let p = dir.join("recordings.json");
+        let broken = "{这不是合法 JSON：两个任务只写了一半";
+        std::fs::write(&p, broken).unwrap();
+
+        let got = restore_file(&p);
+        let recs = crate::log::tests::capture();
+        let rec = recs
+            .iter()
+            .find(|r| r.code.as_deref() == Some("NEMO-REC-414"))
+            .expect("坏文件必须落一条 NEMO-REC-414");
+        assert_eq!(rec.level, crate::log::Level::Error);
+        assert_eq!(rec.event, "rec.tasks.corrupt");
+        assert!(
+            rec.fields.as_ref().and_then(|f| f.get("backup_ok")).and_then(|v| v.as_bool())
+                == Some(true),
+            "改名留档必须成功：{:?}",
+            rec.fields
+        );
+        assert!(got.is_some(), "留档成功 → 返回空表继续启动（不是 None）");
+        assert!(got.unwrap().is_empty());
+        // 坏文件不在了（被改名），留档件在原目录里，内容一字不改
+        assert!(!p.exists(), "坏文件应被改名移走");
+        let bak = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|q| {
+                q.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("recordings.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+            .expect("必须有 recordings.json.corrupt-* 留档");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), broken);
+        // 后续 persist 写的是**新** recordings.json：留档件仍然是原来那份坏文件
+        std::fs::write(&p, "[]").unwrap();
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), broken, "留档件不能被覆盖");
+        let _ = std::fs::remove_dir_all(&dir); // log:ok 测试临时目录清理
+    }
+
+    /// T14（B-05②）：预约任务到点起不来 → 任务 `failed` + `error` 非空 + 一条 `NEMO-REC-415`；
+    /// 同一任务再报一次不会重复翻状态（避免一条故障两条 WARN）。
+    #[test]
+    fn failed_start_marks_task_and_reports_rec415() {
+        let _g = crate::log::tests::capture_guard();
+        let _ = crate::log::tests::capture(); // log:ok 取走并清空采集夹具
+        let id = format!("rec-test-{}-{}", std::process::id(), now_ms() as u64);
+        {
+            let mut t = RecTask::new(
+                id.clone(),
+                "cctv1".into(),
+                "测试".into(),
+                "http://127.0.0.1/z.m3u8".into(),
+                "ts".into(),
+                now_ms(),
+                30.0,
+            );
+            t.status = "queued".into();
+            STATE.lock().unwrap().tasks.push(t);
+        }
+        let marked = mark_start_failed(&id, "NEMO-MPV-104 播放内核不可用");
+        assert!(marked, "queued → failed 必须真的翻了状态");
+        {
+            let st = STATE.lock().unwrap();
+            let t = st.tasks.iter().find(|t| t.id == id).expect("任务还在表里");
+            assert_eq!(t.status, "failed");
+            assert!(!t.error.is_empty(), "error 必须写明原因");
+            assert!(t.error.contains("播放内核不可用"), "error 要带上原因：{}", t.error);
+            assert!(t.ended_at > 0.0, "结束时刻要落上");
+        }
+        let recs = crate::log::tests::capture();
+        let rec = recs
+            .iter()
+            .find(|r| r.code.as_deref() == Some("NEMO-REC-415"))
+            .expect("起不来必须落一条 NEMO-REC-415");
+        assert_eq!(rec.event, "rec.start.failed");
+        assert_eq!(
+            rec.fields.as_ref().and_then(|f| f.get("task_id")).and_then(|v| v.as_str()),
+            Some(id.as_str())
+        );
+        // 再叫一次：状态已经不是 queued → 不再翻、不再记（一条故障一条 WARN）
+        assert!(!mark_start_failed(&id, "重复调用"), "非 queued 不许再翻");
+        assert!(crate::log::tests::capture().is_empty(), "重复调用不许再落日志");
+        STATE.lock().unwrap().tasks.retain(|t| t.id != id); // 别把全局表留给别的测试
     }
 }

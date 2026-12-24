@@ -262,13 +262,18 @@ pub fn win_zoom_toggle(app: AppHandle, window: tauri::WebviewWindow) -> Result<(
     #[cfg(target_os = "macos")]
     {
         let a = app.clone();
-        app.run_on_main_thread(move || start(&a))
-            .map_err(|e| format!("投递主线程失败: {e}"))
+        app.run_on_main_thread(move || start(&a)).map_err(|e| {
+            let msg = format!("投递主线程失败: {e}");
+            crate::bridge::report_err(&app, "win-zoom", msg)
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
-        Err("逐帧缩放动画仅 macOS 内嵌版支持".into())
+        Err(crate::bridge::report_err(
+            &app,
+            "win-zoom",
+            "逐帧缩放动画仅 macOS 内嵌版支持".into(),
+        ))
     }
 }
 
