@@ -1243,3 +1243,39 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 清单实测（`127.0.0.2:39107/playlists/nemo.m3u`）：`#EXTINF` 132 条；`荆州垄上` 在列（`/10085/s10085-jingzhou-tv03.m3u8`）；`东方卫视` 只有 `bestv 148` + `/ysp/dfws.m3u8` 两行（`bestv.cn/155` 仅出现在文件头「已删除」注释里，无对应线路 URL）；`/sources.json` 备注已是「97 个频道 / 132 条线路」。
 - 界面截图 `V30_after_sync_main3.png`：频道列表分组「央视频 · 24」正常，地方台可见「荆州新闻综合」等。
 - 桌面/测试副本刷新：`桌面/小丑鱼_2.1.4_x64-setup.exe`、`OneDrive/桌面/小丑鱼_2.1.4_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `56aae839…` 51,819,843 B。
+
+
+### 9.26 发版：Windows 版 2.1.5（2026-12-24 09:50–10:15，`feat/windows`）
+
+**背景**：用户「直接 push 版本吧，windows 版本，2.1.5」。此时 `main` 已在 01:54:49Z 由 mac 侧发了 v2.1.5（`27f75006` `chore(release): v2.1.5 —— 内置源扩展与央视频投屏、原生 Referer、界面与许可对齐`，附注 tag `v2.1.5`，tag 对象 `dfd78c86` → commit `27f75006`；`release` run `51486726946` success，macOS 资产 arm64.zip 45,235,701 B 与 `.sha256`）。Windows 侧把 `feat/windows` 同步升到 2.1.5，与 mac 共用同一个 tag / 同一个 GitHub Release。
+
+**改动**（提交 `eb051f7`，7 文件）：
+- 版本号三处：`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（`name = "nemo"` 段）`2.1.4 → 2.1.5`。
+- 新增 `.changes/release-windows-2.1.5.md`（`area: release` / `type: feature` / `since: v2.1.5`）：面向 Windows 用户说明本版——央视频 24 台默认走本机「投屏」线路（需本机 Python 3.9+，可用 `NEMO_CAST_PYTHON` 指定；启动不弹命令行黑框）、后台预热与「首次启动，大约需要 15s 左右」提示、没装 Python 时换线到「央视频」中继；内置源更名「小丑鱼精选」并扩到 97 个频道 / 132 条线路（海外频道 + 地方台 32 条）；应用内更新只走阿里云 OSS。
+- `node tools/release/build-notes.mjs v2.1.5` → `CHANGELOG.md` 顶插入 `## v2.1.5`（**18 条笔记** = main 侧 `since: v2.1.5` 17 条 + 上述 Windows 1 条；🆕 新功能 / 🛠 修复 / 🔧 调整 / 📄 文档 四组）。
+- `cd web-next && npm run build:all` 重建 `web/vendor/b-sidebar.js`（内嵌默认版本号 `2.1.4 → 2.1.5`）与 `web/vendor/b-manifest.json`（`tauri.conf.json` 是清单的哈希输入，改版本号必须重建，否则 `b-vendor-fresh` 红）。
+
+**闸门**：`bash tools/test/run.sh` → **188 pass / 0 fail**；`node docs/verify-nemo.mjs` → **PASS 28 / FAIL 0**（E4 `CHANGELOG 顶层版本 = 当前版本 v2.1.5`；A2 本地 tag `v2.1.5` 已在远端存在，本地历史 tag 强制指到 `eb051f7` 仅为自检一致）。
+
+**推送**：`gh_push.py feat/windows v2.1.5`（`REMOTE_PARENT=9640585`）→ 远端 `feat/windows` `d9275a78`。远端 `v2.1.5` 已存在（mac 的附注 tag）→ 脚本只报 `tag already exists`、**不移动**，保留 mac 的附注 tag 指向 `27f75006`（两端同一个 tag，注：本地 `git ls-remote` 通道不通，发布前 API 查 `refs/tags/v2.1.5` 还是 404，是 mac 侧在 01:55Z 刚推上去的）。
+
+**CI**：分支 push 触发的 run `51487038744`（01:57:26Z）按 `concurrency cancel-in-progress` 被 dispatch run 取消（01:58:32Z，正常）；`workflow_dispatch` `publish_tag=v2.1.5` run **`51487172556`**（head `d9275a78`，01:58:23Z→02:08:16Z，约 **9 分 53 秒**）**success**，步骤 6 静态/单测、7 verify-nemo、9 `cargo check --all-targets`、10 `cargo test`、12 打包、13 产物断言、14 Release 正文、15 GitHub Release、16 OSS 上传、17 artifact 全绿。
+
+**新 2.1.5 产物**（OSS `latest-win.json`：`tag v2.1.5` / `version 2.1.5` / `platform windows-x64` / `pub_date 2026-12-24T02:05:17Z`；GitHub Release `v2.1.5` id `495503806`，6 个资产 = mac arm64 两件 + x64 四件）：
+
+| 资产 | 大小 (B) | sha256 |
+|---|---|---|
+| `nemo-full-x64-setup.exe` | 51,817,709 | `8ffb5239b65cdd9fa74b743adee6b3f461c99251eb8218e107b0a6976b07b232` |
+| `nemo-full-x64.zip` | 63,355,556 | `220bd3f4413f0d4c585e132db15edf98b78b9f228932b63c76dbdf8c03ee6d48` |
+
+（上一版 2.1.4：setup 51,819,843 `56aae839…`、zip 63,355,173 `f469ed2b…`。OSS 的 `releases/v2.1.5/*.sha256` 两份实测与上表一致。）
+
+**Release 正文**：x64 资产 02:04:46–51Z 先上传、Release 02:04:52Z 建立（此时正文是 `feat/windows` 生成的 18 条版）；mac 的 run 02:05:19–22Z 补传 arm64 资产时用 mac 侧 17 条正文覆盖（少了 Windows 那条）→ 用 API `PATCH /releases/495503806` 写回 18 条版（11,189 字符，含「Windows 版跟进到 2.1.5」），实测回读 `has win note: True`、`assets 6`。
+
+**本机更新与验收**（OSS 下载 7.1 s / 51,817,709 B，sha `8ffb5239…` 一致；`/S` 静默覆盖 **rc 0 / 8.4 s**）：
+- `%LOCALAPPDATA%/小丑鱼/nemo.exe` 14,385,152 B sha `e0b4d504c65ac3613c5d4f90fd8ca2899099478282fa17e1771f9978335710f9`（mtime 10:03:28）；HKCU `DisplayVersion=2.1.5`（HKLM 的 `C:/Program Files/NemoTV` 旧 all-users 残留仍是 2.1.4，未动）；`LICENSE-NONCOMMERCIAL.md`、`licenses/GPL-2.0.txt` 在位，旧 `LICENSE-GPL-2.0.txt` 仍不删。
+- 启动日志：`[http] 静态服务 127.0.0.2:39107 root=…\AppData\Local\小丑鱼\web` → `boot[now] … v=2.1.5` → `[upd] 检查完成 已是最新 current=2.1.5` → `[cast] 投屏 worker 冷启动中，等待就绪后再交给 mpv` → `[cast] 投屏 worker 就绪 · 端口 14304 · 设备初始化 12693ms` → `[cast] 投屏 worker 就绪（等待 10378ms），开始播放` → `[mpv] loadfile http://127.0.0.2:39107/cast/cctv1.m3u8` → `file-loaded +30141ms` → `首帧 1920x1080（wid 自渲染），loadfile 后 30900ms · hwdec=d3d11va` → `首帧已上屏`（投屏线路 24 台默认选线，冷启动等待提示按新逻辑生效）。
+- 端点实测（`127.0.0.2:39107`）：`/playlists/nemo.m3u` 头「小丑鱼 · 精选默认源（97 个频道 / 132 条线路）」；`/cast/index.json` → 26 台、`port:14304`；`/cast/cctv1.m3u8` → `302 Location: http://127.0.0.1:14304/cctv1.m3u8`。
+- 界面 OCR：`V40_after_2_1_5.png`（首页，版本 `v2.1.5`、「央视频 · 24」）、`V41_2_1_5_playing.png`（`v2.1.5`、信息条「正在播 · 此刻的生活 … 已播 94%」，投屏线路出画面）。
+- 桌面/测试副本：`OneDrive\桌面\小丑鱼_2.1.5_x64-setup.exe`、`Desktop\小丑鱼_2.1.5_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `8ffb5239…` 51,817,709 B；旧 `小丑鱼_2.1.4_x64-setup.exe` 两份未删（留在桌面，需要用户自行清）。
+- **遗留**：`C:/Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员在设置/控制面板卸载）；本机 `dist/` 旧产物未刷新（发布产物以 GitHub Release / OSS 为准）。
