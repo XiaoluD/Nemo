@@ -2110,7 +2110,7 @@
    "id": "",
    "cls": "src-name",
    "hidden": false,
-   "text": "央视"
+   "text": "小丑鱼精选"
   },
   {
    "depth": 11,
@@ -2134,7 +2134,7 @@
    "id": "",
    "cls": "src-meta",
    "hidden": false,
-   "text": "62 个频道 · 仅本地文件"
+   "text": "132 个频道 · 仅本地文件"
   },
   {
    "depth": 9,
@@ -4518,10 +4518,26 @@
    "id": "",
    "cls": "",
    "hidden": false,
-   "text": "检查是否有新版本；结果写在「关于」的版本详情里"
+   "text": "检查是否有新版本；有新版本时可点「跳过此版本」不再提示它（更高版本仍会提示）"
   },
   {
    "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "cfg-actions",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "setSkipUpdate",
+   "cls": "btn",
+   "hidden": true,
+   "text": "跳过此版本"
+  },
+  {
+   "depth": 8,
    "tag": "button",
    "id": "setCheckUpdate",
    "cls": "btn",
@@ -4719,6 +4735,54 @@
    "cls": "about-ver",
    "hidden": false,
    "text": "—"
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "检查更新"
+  },
+  {
+   "depth": 8,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "查阿里云 OSS 上的最新版本；有新版本时按钮变「升级到 vX」，再点一次自动下载、安装并重启"
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "cfg-actions",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "aboutSkipUpdate",
+   "cls": "btn",
+   "hidden": true,
+   "text": "跳过此版本"
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "aboutCheckUpdate",
+   "cls": "btn",
+   "hidden": false,
+   "text": "检查更新"
   },
   {
    "depth": 5,

@@ -955,6 +955,10 @@ function bindSettingsUI() {
 
   // 关于里的「检查更新」：不关面板，直接把结果写进版本详情
   $('setCheckUpdate').addEventListener('click', () => { $('checkupd').click(); });
+  // 「关于」页的那颗（2026-12-24 加 #aboutCheckUpdate）：与上面同一颗隐藏载体，
+  // 走同一条检查/安装路径；文案与禁用态由 18-app-update.js 的 setUpdateText 同步写。
+  const aboutCheckBtn = $('aboutCheckUpdate');
+  if (aboutCheckBtn) aboutCheckBtn.addEventListener('click', () => { $('checkupd').click(); });
 
   // 配置文件：导出 / 导入 / 显示位置（2026-12-12 十四改）
   bindConfigFileSection();

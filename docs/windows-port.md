@@ -1024,7 +1024,7 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - **待补**：需要真 UAC 的「所有用户共用」全流程（`elev_run.cmd` 以管理员右键运行：A 切换 all 覆盖旧单用户 → B 静默更新 → C 卸载清理，结果落 `elev_result.txt`）。工具沙箱里 `ShellExecuteW("runas")` 返回 5 跑不了，等用户手动跑一轮确认。
 - **2026-12-20 16:00 用户管理员右键实跑一轮 `elev_run.cmd`（真 UAC）**：3 处 FAIL，拆开看是 2 个真 bug + 1 个测试脚本 bug：
   - `A: old per-user files removed` / `C: no HKCU leftovers`（同根因）：旧版带过的 VC 运行时（`vccorlib140.dll`、`vcruntime140_threads.dll`）不在卸载清单里 → 旧 `uninstall.exe /S` 只按清单删文件、目录非空 → `RMDir "$INSTDIR"` 静默失败 → `%LOCALAPPDATA%\小丑鱼` 残留。修（`c0d708b`）：`Section Uninstall` 对两个专用默认目录 `RMDir /r`、范围切换时安装器再兜底 `RMDir /r`，自选目录仍逐个删；本地实测新卸载器 `uninstall.exe /S /DELETEAPPDATA` 卸「带两个旧 DLL 的目录」→ 目录清干净。
-  - `B: child wizard installs straight to C4`：`elev_suite.py` 用 Python 列表传 `/D=C://Program Files\NemoTV` 被加了引号 → NSIS 收到带引号的非法路径 → 弹「Cannot write to the installation folder」框停在 C2（产品侧 `wizard.nsh`/`nemowiz.c` 的 child 分支确实跳过 C1/C2）。修测试脚本：`wizlib.Installer(raw=…)` 传整串原始命令行、`save()` 空图保护、`run_b` 改 `raw`。
+  - `B: child wizard installs straight to C4`：`elev_suite.py` 用 Python 列表传 `/D=C:\Program Files\NemoTV` 被加了引号 → NSIS 收到带引号的非法路径 → 弹「Cannot write to the installation folder」框停在 C2（产品侧 `wizard.nsh`/`nemowiz.c` 的 child 分支确实跳过 C1/C2）。修测试脚本：`wizlib.Installer(raw=…)` 传整串原始命令行、`save()` 空图保护、`run_b` 改 `raw`。
   - **第二轮待跑**：`elev_run.cmd` 需再管理员右键跑一次（`wiz-test-setup.exe` 换成含上述修复 + 回环修复后的 2.1.4 包）。
 
 ### 9.19 应用内更新「方案 B」：下载安装包 → 校验 → 静默安装 → 自动重启 + 跳过此版本（2026-12-20，`feat/windows`，v2.1.4 工作区）
@@ -1273,9 +1273,42 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 **Release 正文**：x64 资产 02:04:46–51Z 先上传、Release 02:04:52Z 建立（此时正文是 `feat/windows` 生成的 18 条版）；mac 的 run 02:05:19–22Z 补传 arm64 资产时用 mac 侧 17 条正文覆盖（少了 Windows 那条）→ 用 API `PATCH /releases/495503806` 写回 18 条版（11,189 字符，含「Windows 版跟进到 2.1.5」），实测回读 `has win note: True`、`assets 6`。
 
 **本机更新与验收**（OSS 下载 7.1 s / 51,817,709 B，sha `8ffb5239…` 一致；`/S` 静默覆盖 **rc 0 / 8.4 s**）：
-- `%LOCALAPPDATA%/小丑鱼/nemo.exe` 14,385,152 B sha `e0b4d504c65ac3613c5d4f90fd8ca2899099478282fa17e1771f9978335710f9`（mtime 10:03:28）；HKCU `DisplayVersion=2.1.5`（HKLM 的 `C:/Program Files/NemoTV` 旧 all-users 残留仍是 2.1.4，未动）；`LICENSE-NONCOMMERCIAL.md`、`licenses/GPL-2.0.txt` 在位，旧 `LICENSE-GPL-2.0.txt` 仍不删。
+- `%LOCALAPPDATA%/小丑鱼/nemo.exe` 14,385,152 B sha `e0b4d504c65ac3613c5d4f90fd8ca2899099478282fa17e1771f9978335710f9`（mtime 10:03:28）；HKCU `DisplayVersion=2.1.5`（HKLM 的 `C:\Program Files\NemoTV` 旧 all-users 残留仍是 2.1.4，未动）；`LICENSE-NONCOMMERCIAL.md`、`licenses/GPL-2.0.txt` 在位，旧 `LICENSE-GPL-2.0.txt` 仍不删。
 - 启动日志：`[http] 静态服务 127.0.0.2:39107 root=…\AppData\Local\小丑鱼\web` → `boot[now] … v=2.1.5` → `[upd] 检查完成 已是最新 current=2.1.5` → `[cast] 投屏 worker 冷启动中，等待就绪后再交给 mpv` → `[cast] 投屏 worker 就绪 · 端口 14304 · 设备初始化 12693ms` → `[cast] 投屏 worker 就绪（等待 10378ms），开始播放` → `[mpv] loadfile http://127.0.0.2:39107/cast/cctv1.m3u8` → `file-loaded +30141ms` → `首帧 1920x1080（wid 自渲染），loadfile 后 30900ms · hwdec=d3d11va` → `首帧已上屏`（投屏线路 24 台默认选线，冷启动等待提示按新逻辑生效）。
 - 端点实测（`127.0.0.2:39107`）：`/playlists/nemo.m3u` 头「小丑鱼 · 精选默认源（97 个频道 / 132 条线路）」；`/cast/index.json` → 26 台、`port:14304`；`/cast/cctv1.m3u8` → `302 Location: http://127.0.0.1:14304/cctv1.m3u8`。
 - 界面 OCR：`V40_after_2_1_5.png`（首页，版本 `v2.1.5`、「央视频 · 24」）、`V41_2_1_5_playing.png`（`v2.1.5`、信息条「正在播 · 此刻的生活 … 已播 94%」，投屏线路出画面）。
 - 桌面/测试副本：`OneDrive\桌面\小丑鱼_2.1.5_x64-setup.exe`、`Desktop\小丑鱼_2.1.5_x64-setup.exe`、测试目录 `wiz-test-setup.exe` 均换成 `8ffb5239…` 51,817,709 B；旧 `小丑鱼_2.1.4_x64-setup.exe` 两份未删（留在桌面，需要用户自行清）。
-- **遗留**：`C:/Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员在设置/控制面板卸载）；本机 `dist/` 旧产物未刷新（发布产物以 GitHub Release / OSS 为准）。
+- **遗留**：`C:\Program Files\NemoTV` 旧 all-users 2.1.4 仍在（需管理员在设置/控制面板卸载）；本机 `dist/` 旧产物未刷新（发布产物以 GitHub Release / OSS 为准）。
+
+### 9.27 修「不会自动更新 / 手动更新也不行」+ 设置 › 关于 新增检查更新（2026-12-24 10:25–11:10，`feat/windows`）
+
+**用户反馈**：「1. windows 客户端好像不会自动更新，而且手动更新也不行；——是因为你设置的原因吗？2. 设置页面，"关于"那里，加一个更新功能。」
+
+**原因（已确认，是第 40 轮自己埋的）**：为让全新装的 2.1.4 停在 2.1.4、不在 10 秒内被自动升到 2.1.5，当时把 `%APPDATA%\top.wusi321.nemo\playlists\user-prefs.json` 的 `settings.skippedVersion` 写成 `v2.1.5`。`18-app-update.js` 的 `_check`：静默检查命中 `r.tag === settings.skippedVersion` 直接 `return null`（不标亮、不自动装）；手动点「检查更新」只走 `reset('已跳过 v2.1.5')` —— 2.5 秒后又回到「检查更新」，看起来就是「点了没反应」。Windows 的 `app_update_check` 不走 `unsupported` 分支（那只在非 mac / 非 win 平台），`tick.log` 里三次 `[upd] 检查完成 有新版本 tag=v2.1.5 current=2.1.4` 证明检查本身正常。
+- 第一次清法（失败）：把 `skippedVersion` **键**从 `user-prefs.json` 删掉 → 重启后文件里又变回 `v2.1.5`。根因在 `32-prefs-domain.js syncPrefsFromDisk`：只合并「磁盘上存在的键」（`hasOwnProperty`），删键 = 文件里没这项 → WebView2 localStorage 里的旧值原样保留，下一次落盘又写回去。
+- 正确清法：**显式写 `"skippedVersion": ""`**，重启即生效。
+
+**清掉后的真机自动更新（2.1.4 → 2.1.5，全程未手动点任何东西）**：
+
+| 步骤 | 证据 |
+|---|---|
+| 启动约 9 s 静默检查 | `[1798079795090] [upd] 检查完成 有新版本 tag=v2.1.5 current=2.1.4` |
+| 自动安装（`autoInstall=true`，不经确认） | `[1798079795095] [upd] 开始安装 tag=v2.1.5 源=https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com/releases/v2.1.5/nemo-full-x64.zip`（方案 B：`download_verified_setup` 下 51.8 MB setup、sha256 校验） |
+| 静默装完并自动拉起 | `[1798079809556] boot[now] … v=2.1.5`（距开始安装 **14.5 s**），`[1798079819067] [upd] 检查完成 已是最新 current=2.1.5` |
+| 落盘结果 | HKCU 卸载项「小丑鱼」`DisplayVersion=2.1.5`；`nemo.exe` 14,385,152 B sha `e0b4d504…`；`%LOCALAPPDATA%\Nemo\update\update-v2.1.5.cmd`（脚本自留，下次安装前清理）；截图 `V60_autoupdated_2_1_5.png` |
+
+（注：HKCU/HKLM 卸载项名是 `小丑鱼`，不是 `top.wusi321.nemo` —— 按后者读会 WinError 2。）**结论：更新链路本身是通的**，之前「不更新」纯粹是 `skippedVersion` 那一条设置；没有改任何更新逻辑。
+
+**关于页加更新（改动，提交见下）**：
+- `web-next/src/components/drawers/SettingsDrawer.vue` 关于页（`data-spane="about"`）：`about-hero` 下加一行「检查更新」—— `#aboutCheckUpdate`（默认文案「检查更新」）+ `#aboutSkipUpdate`（默认 hidden，与数据与更新那颗同条件显隐）；说明写「查阿里云 OSS 上的最新版本；有新版本时按钮变「升级到 vX」，再点一次自动下载、安装并重启」。
+- `web/js/18-app-update.js`：`setUpdateText` 的 id 列表加 `aboutCheckUpdate`（三颗：`checkupd` / `setCheckUpdate` / `aboutCheckUpdate`，文案与禁用态同写）；`updSyncSkip` 同步 `setSkipUpdate` + `aboutSkipUpdate`；跳过逻辑抽 `onSkipClick` 绑两颗；注释同步（不再写「关于那颗是 #setCheckUpdate」）。
+- `web/js/17-settings-ui.js`：`#aboutCheckUpdate` 点击转发到隐藏载体 `#checkupd`（与 `#setCheckUpdate` 同一写法），不另起检查/安装逻辑；`cmds.on('checkupd')` / ⌘U / 托盘菜单照旧。
+- `cd web-next && npm run build:all` 重建 `web/vendor/b-drawers.js`、`b-manifest.json`。
+- 冒烟 `tools/smoke/app-update.js` 加 2 条断言（关于按钮同步「下载中 42%」且禁用；失败后还原「检查更新」可点）；`tools/test/fixtures/drawers.json` 重采（`settingsScrim` 606→614 节点、合计 796；旧基线停在更早版本，`setSkipUpdate` 也不在基线里）。
+- 新笔记 `.changes/ui-about-update.md`（`area: ui` / `type: feature` / `since: v2.1.6`）；**版本号未动**（仍 2.1.5），未发 2.1.6（理由见文末）。
+- 文档：`docs/ui-contract.md` 进度显示「四处显示」第 ③ 条补 `#aboutCheckUpdate`；`docs/nemo-user-manual.md` §12.6 / §12.7 / §13 补关于页入口；顺手把 9.26 里 `C:/Program Files/NemoTV` 的斜杠笔误改回反斜杠。
+
+**闸门**：`bash tools/test/run.sh` → **VERDICT: PASS**（`b-vendor-fresh` 绿：`b-drawers.js` 与源码同步）；`node docs/verify-nemo.mjs` → **PASS 28 / FAIL 0**（E6 196 份笔记）。
+**浏览器冒烟（本机 Windows）**：无 playwright 自带 chromium（`%LOCALAPPDATA%\ms-playwright` 为空），`NEMO_CHROME="C:/Program Files/Google/Chrome/Application/chrome.exe"` 指定系统 Chrome；`python -m http.server` 在 Windows 上并发 60+ 请求被对端 `ERR_CONNECTION_RESET`（页面卡在 loading），换临时 node 静态服务（`r41_static.js`，不进仓库）。结果：`app-update.js` → `APP-UPDATE: OK`（含新 2 条：「关于页按钮同步显示「下载中 42%」并禁用」「失败后关于页按钮同样还原」）；`drawers-shape.js` → `DRAWERS-SHAPE: OK`；`face-style --face drawers` 整版红是**基线本身在 mac 采样**（`fontFamily` 串、`egClose`/`watchClose` 32→40 等先前改动未回采）与本轮无关 —— 按 `run-web.sh` 注释 face-style 只用于同机前后对比、CI `SMOKE_VISUAL=0`，未重采该基线（用 Windows 值重采会污染 mac 基线）。
+**界面截图（浏览器、无原生桥）**：`r32-shots/V61_about_update_idle.png`（关于页：`v2.1.5 · 更新源：阿里云 OSS` + 行「检查更新」+ 右侧按钮）；`V62_about_update_downloading.png`（`window.__upd('download', 44MB, 104MB)` 后两颗按钮都显示「下载中 42%」且禁用，版本行显示 `44.0 MB / 104.0 MB` —— 浏览器里 `__appVersion` 未注入，版本行由脚本补成实机文案）。
+**未发版的原因**：新按钮要在实机看到得把 `feat/windows` 发成 2.1.6，而推 `v*` tag 会同时触发 macOS `release.yml`（历史 run `51486726946`(v2.1.5)、`50800335099`(v2.1.6) 均为 `push` 事件）；沿用 2.1.5 的做法需 Mac 侧先在 main 建 tag、Windows 再 `workflow_dispatch publish_tag=v2.1.6` 共用同一个 tag / Release，或由用户明确同意 Windows 单独建 tag —— 本轮没擅自建 tag / 改版本号。

@@ -14,21 +14,24 @@
  *   原生 AppUpdate.install 分三段回调（download 带字节数 / unzip / swap）→ 本文件下层
  *   ↓ window.__upd / window.__updErr
  *   ① 顶部 2px 进度条 #updStrip（全屏、开着设置面板都看得见）
- *   ② 设置 → 关于 那颗按钮的文字（下载中 42% / 正在解压… / 即将重启…）
+ *   ② 设置里两颗「检查更新」按钮（数据与更新 #setCheckUpdate / 关于 #aboutCheckUpdate）的文字
+ *      （下载中 42% / 正在解压… / 正在安装… / 即将重启…）
  *   ③ 版本详情行的「已下 / 总量 · 速度」，失败时还原
  * 不做「取消」：原生没有中止下载的入口，摆一颗按不动的按钮比没有更糟。
  */
 
 /* 更新按钮的文字与禁用态。
  *
- * 为什么要写两颗：`#checkupd` 是**隐藏的状态载体**（项目里所有「更新」命令、菜单、
- * 原生自检都转发到它身上），`#setCheckUpdate` 才是用户在设置 → 关于 里点的那颗。
- * 2026-12-13 之前只写前者 —— 写了等于没写。
+ * 为什么要写三颗：`#checkupd` 是**隐藏的状态载体**（项目里所有「更新」命令、菜单、
+ * 原生自检都转发到它身上），`#setCheckUpdate` 是「设置 → 数据与更新」里那颗，
+ * `#aboutCheckUpdate` 是「设置 → 关于」里那颗（2026-12-24 加，用户反馈更新入口不好找）。
+ * 2026-12-13 之前只写前者 —— 写了等于没写；2026-12-24 之前漏了关于那颗 —— 点了没反应、
+ * 有进度也不动，看起来就像「手动更新坏了」。
  *
- * ⚠️ 这两颗都是纯文字按钮（模板里没有子节点），可以直接写 textContent；
+ * ⚠️ 这三颗都是纯文字按钮（模板里没有子节点），可以直接写 textContent；
  * 将来若给它们加图标，必须改成 title / aria-label（写 textContent 会清空 <svg>）。 */
 function setUpdateText(text, disabled) {
-  for (const id of ['checkupd', 'setCheckUpdate']) {
+  for (const id of ['checkupd', 'setCheckUpdate', 'aboutCheckUpdate']) {
     const b = $(id);
     if (!b) continue;
     b.textContent = text;
@@ -73,7 +76,8 @@ function updStripHide() {
  *   ① `#updDlg`      —— 主载体：三步 + 百分比 + 明细 + 说明，用户看的就是它
  *   ② `#updStrip`    —— **只在收起后**出现的 2px 条；两者不同时出现（同时出现会让人
  *                       以为有两个进度、互相不一致）
- *   ③ `#setCheckUpdate` / `#aboutVersionDetail` —— 设置 → 关于 里的文案，一直跟着写
+ *   ③ `#setCheckUpdate` / `#aboutCheckUpdate` / `#aboutVersionDetail` —— 设置里两颗
+ *      检查更新按钮与版本行文案，一直跟着写（关于页那颗是 2026-12-24 加的）
  *
  * 三步对应原生三段回调（download / unzip / swap），其中 unzip 是黑盒、swap 只是替换，
  * 这两段没有可信百分比 —— 所以 `data-stage` 一到 unzip/swap，百分比数字就降成灰字、
@@ -251,10 +255,13 @@ window.__updErr = function (msg) {
    放模块级是因为 __updErr（原生失败回调）和跳过逻辑都要动它。 */
 let updPending = null;
 
-/* 「跳过此版本」只在该版本待装、且没在安装时出现。 */
+/* 「跳过此版本」只在该版本待装、且没在安装时出现（数据与更新那颗 + 关于那颗同步）。 */
 function updSyncSkip() {
-  const b = $('setSkipUpdate');
-  if (b) b.hidden = !(updPending && !updState.installing);
+  const show = !!(updPending && !updState.installing);
+  for (const id of ['setSkipUpdate', 'aboutSkipUpdate']) {
+    const b = $(id);
+    if (b) b.hidden = !show;
+  }
 }
 
 /* 应用自更新：检查阿里云 OSS 上的版本清单 → 可升级时按钮变成「升级到 vX.Y.Z」 */
@@ -264,6 +271,7 @@ function setupAppUpdate() {
     const btn = $('checkupd');
     if (!nativeBridge) return;
     const skipBtn = $('setSkipUpdate');
+    const aboutSkipBtn = $('aboutSkipUpdate');
 
     const reset = (text) => {
       // 先给结果，2.5 秒后回到待命文案。pending 存在时**不动** disabled ——
@@ -360,19 +368,20 @@ function setupAppUpdate() {
     });
 
     /* 「跳过此版本」：记下 tag 并落进 settings（导出/导入/恢复默认都跟着走），
-       清掉待装版本与按钮标亮。下次检查若还是这个版本就不提示，更高版本照常。 */
-    if (skipBtn) {
-      skipBtn.addEventListener('click', () => {
-        if (!updPending || updState.installing) return;
-        const tag = updPending.tag;
-        updPending = null;
-        saveSettings({ skippedVersion: tag });
-        btn.classList.remove('ok');
-        updSyncSkip();
-        reset('已跳过 ' + tag);
-        if (typeof toast === 'function') toast('已跳过 ' + tag + '，更高版本发布时仍会提示');
-      });
-    }
+       清掉待装版本与按钮标亮。下次检查若还是这个版本就不提示，更高版本照常。
+       「数据与更新」与「关于」两颗按钮共用这一份处理。 */
+    const onSkipClick = () => {
+      if (!updPending || updState.installing) return;
+      const tag = updPending.tag;
+      updPending = null;
+      saveSettings({ skippedVersion: tag });
+      btn.classList.remove('ok');
+      updSyncSkip();
+      reset('已跳过 ' + tag);
+      if (typeof toast === 'function') toast('已跳过 ' + tag + '，更高版本发布时仍会提示');
+    };
+    if (skipBtn) skipBtn.addEventListener('click', onSkipClick);
+    if (aboutSkipBtn) aboutSkipBtn.addEventListener('click', onSkipClick);
 
     /* 失败态的「重试」：再走一次 install。原生没有断点续传（每次 install 都先删掉半包
        重下），所以说明文字写的是「重试会重新下载」，不能写成「接着下」——

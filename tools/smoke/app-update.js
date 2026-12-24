@@ -38,6 +38,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const fill = strip && strip.querySelector('i');
     const cs = strip && getComputedStyle(strip);
     const shown = $('setCheckUpdate');
+    const aboutBtn = $('aboutCheckUpdate');   // 2026-12-24：关于页那颗「检查更新」
     const carrier = $('checkupd');
     const detail = $('aboutVersionDetail');
     const toastEl = document.querySelector('.toast');
@@ -50,6 +51,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       fillPct: fill ? Math.round(parseFloat(fill.style.width || '0')) : null,
       shownText: shown ? shown.textContent : null,
       shownDisabled: shown ? shown.disabled : null,
+      aboutText: aboutBtn ? aboutBtn.textContent : null,
+      aboutDisabled: aboutBtn ? aboutBtn.disabled : null,
       carrierText: carrier ? carrier.textContent : null,
       detail: detail ? detail.textContent : null,
       dlgHidden: (() => { const d = $('updDlg'); return d ? d.hidden : null; })(),
@@ -81,6 +84,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     [s.dlgPct, s.stepCur]);
   check('对话框明细带总量与已下', (s.dlgMeta || '').indexOf('44.0 MB / 104.0 MB') >= 0, s.dlgMeta);
   check('可见按钮显示「下载中 42%」', s.shownText === '下载中 42%', s.shownText);
+  // 2026-12-24：设置 → 关于 也有一颗（#aboutCheckUpdate），文案/禁用态必须与「数据与更新」同步
+  check('关于页按钮同步显示「下载中 42%」并禁用',
+    s.aboutText === '下载中 42%' && s.aboutDisabled === true, [s.aboutText, s.aboutDisabled]);
   check('隐藏载体同文案（菜单/命令读它）', s.carrierText === '下载中 42%', s.carrierText);
   check('下载期间按钮禁用', s.shownDisabled === true, s.shownDisabled);
   check('版本详情显示总量与已下', /44\.0 MB \/ 104\.0 MB/.test(s.detail), s.detail);
@@ -125,6 +131,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('失败后进度条收起', s.stripHidden === true, s.stripHidden);
   check('失败后按钮回到原文案且可点', s.shownText === '检查更新' && s.shownDisabled === false,
     [s.shownText, s.shownDisabled]);
+  check('失败后关于页按钮同样还原', s.aboutText === '检查更新' && s.aboutDisabled === false,
+    [s.aboutText, s.aboutDisabled]);
   check('失败后版本详情行还原', s.detail === '—', s.detail);
   check('失败原因进 toast', /更新失败：网络中断/.test(s.toast || ''), s.toast);
   check('失败会重新弹出来（收起过也要弹）', s.dlgHidden === false && s.dlgStage === 'error',

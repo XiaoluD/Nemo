@@ -544,7 +544,12 @@
 
         <!-- ══ 关于 ═══════════════════════════════════════════════════════ -->
         <!-- SET-V2：只放「这是什么、什么版本、能干什么」；更新开关搬到「数据与更新」。
-             #aboutVersionDetail 的文案仍由 18-app-update.js 写（位置无关）。 -->
+             #aboutVersionDetail 的文案仍由 18-app-update.js 写（位置无关）。
+             2026-12-24（Windows 2.1.5 反馈）：关于页也放一颗「检查更新」#aboutCheckUpdate
+             + #aboutSkipUpdate —— 更新入口原先只藏在「数据与更新」里，找「关于」的人看不到。
+             它不是第二套逻辑：文案/禁用态由 18-app-update.js 的 setUpdateText 同时写
+             （checkupd / setCheckUpdate / aboutCheckUpdate），点击由 17-settings-ui.js 转发到
+             隐藏载体 #checkupd，与「数据与更新」那颗走同一条检查/安装路径。 -->
         <div class="spane" data-spane="about" hidden>
           <div class="pane-head">
             <div class="pane-title">关于</div>
@@ -556,6 +561,13 @@
               <div class="about-info">
                 <div class="about-name">小丑鱼 · Nemo</div>
                 <em class="about-ver" id="aboutVersionDetail">—</em>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">检查更新<em>查阿里云 OSS 上的最新版本；有新版本时按钮变「升级到 vX」，再点一次自动下载、安装并重启</em></div>
+              <div class="cfg-actions">
+                <button class="btn" id="aboutSkipUpdate" type="button" hidden>跳过此版本</button>
+                <button class="btn" id="aboutCheckUpdate" type="button">检查更新</button>
               </div>
             </div>
           </div>

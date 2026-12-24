@@ -711,7 +711,8 @@ web/js/00-core.js
   ① #updDlg            更新进度对话框（主载体，C 版「步骤式」）
                        三步 检查 → 下载 → 安装 + 百分比 + 明细 + 一行说明
   ② #updStrip          顶栏下沿 2px 条，**只在对话框收起后**出现
-  ③ #setCheckUpdate    设置 → 关于那颗按钮：「下载中 42%」
+  ③ #setCheckUpdate / #aboutCheckUpdate
+                       设置里两颗「检查更新」（数据与更新 / 关于）：「下载中 42%」
   ④ #aboutVersionDetail 「44.0 MB / 104.0 MB · 3.2 MB/s」
 ```
 
