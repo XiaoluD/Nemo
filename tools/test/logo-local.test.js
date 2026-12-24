@@ -75,7 +75,7 @@ test('内置清单 97 个频道全部能落到随包台标（按 URL 或按频�
       name: l.slice(l.lastIndexOf(',') + 1).trim(),
     }))
     .filter((e) => e.name);
-  assert.strictEqual(entries.length, 133, 'nemo.m3u 应有 133 条（97 个频道：海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 35 + 地方台 32；额外线路：卫视直连/备用 6 + 央视频投屏 24）');
+  assert.strictEqual(entries.length, 132, 'nemo.m3u 应有 132 条（97 个频道：海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 35 + 地方台 32；不含已删除的东方卫视测试信号线路 155）');
   for (const e of entries) {
     const loc = (e.logo && ink.localLogo(e.logo)) || ink.localLogoForName(e.name);
     assert.match(loc, /^\.\/logo\/tv\//, `${e.name} 没有随包台标（logo=${e.logo || '无'}）`);
