@@ -71,4 +71,4 @@ bash tools/test/run.sh 2>&1 | grep '^goal \|^VERDICT'
 - `deploy/`：ECS 静态 / 中转部署脚本与 nginx 配置；`server/livekit-token/`：一起看 token 签发 Worker
 - `tools/test/`：`node --test` 单测 + 静态闸门（耦合 / 菜单接线 / lint / 桥·state·存储契约）；`tools/smoke/`：页面冒烟与真机探针（`pw-launch.js` 说明为何用系统 Chrome）
 - `tools/release/build-notes.mjs`：发版笔记 → CHANGELOG + Release 正文
-- ECS 服务端（一起看）：LiveKit 7880/7892 + watch-svc 7882，ssh alias `aliyun101-root`
+- ECS 服务端（一起看）：LiveKit 7880/7892 + watch-svc 7882，ssh alias `<ecs-ssh-alias>`
