@@ -447,7 +447,7 @@ pub fn adopt_legacy_win_shell() -> Vec<String> {
         return notes;
     }
     let dst = new_base.join("EBWebView").join("Default").join("Local Storage");
-    let n = copy_missing_tree(&src, &dst);
+    let (n, had_err) = copy_missing_tree(&src, &dst);
     let _ = std::fs::create_dir_all(&new_base);
     let _ = std::fs::write(
         &marker,
@@ -458,6 +458,11 @@ pub fn adopt_legacy_win_shell() -> Vec<String> {
             "[paths] 已接管旧 Windows 壳的 WebView2 存储 {n} 个文件（源：{}）",
             old_base.display()
         ));
+    } else if had_err {
+        notes.push(
+            "[paths] 旧 Windows 壳 WebView2 存储接管失败（源不可读或目标不可写），旧数据保持原样"
+                .to_string(),
+        );
     }
     notes
 }

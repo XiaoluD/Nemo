@@ -807,11 +807,16 @@ fn main() {
                     match win.hwnd() {
                         Ok(h) => {
                             let app_for_notify = handle.clone();
-                            let notify: Box<dyn Fn(&str, String) + Send + Sync> =
-                                Box::new(move |kind, text| {
+                            let notify: Box<dyn Fn(&str, String, Option<&str>) + Send + Sync> =
+                                Box::new(move |kind, text, code| {
                                     use tauri::Emitter;
-                                    let _ = app_for_notify
-                                        .emit("mpv", serde_json::json!([kind, text]));
+                                    // 前端 `window.__mpv(kind, text)` 只读前两参；带 code 时多带一参
+                                    // （向后兼容，不在前端改任何订阅）。
+                                    let payload = match code {
+                                        Some(c) => serde_json::json!([kind, text, c]),
+                                        None => serde_json::json!([kind, text]),
+                                    };
+                                    let _ = app_for_notify.emit("mpv", payload);
                                 });
                             match mpv::Player::new(
                                 handle.clone(),

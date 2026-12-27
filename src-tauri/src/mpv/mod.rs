@@ -130,8 +130,12 @@ struct Shared {
     notify: Notify,
     view: Arc<view::MpvView>,
     playing: AtomicBool,
-    /// 网页侧最后一次 `pause` op 的状态（true = 用户暂停）。
+    /// 最近一次下发的暂停态（true = 用户暂停；`set_paused` 唯一写入口）。
     /// 与 playing 一起决定「播放中」电源档位（见 refresh_power）；换文件/停止时一并复位。
+    ///
+    /// Windows 上托盘 / 媒体键的「暂停·继续」不走网页那一圈（`menu` → click → bridge）：
+    /// 窗口在后台时 WebView2 会把脚本执行压后几十秒，按键就像没反应。`win_shell.rs`
+    /// 直接读这个值翻转内核，再经 `mpv ["paused", …]` 把网页按钮图标对齐回来。
     paused: AtomicBool,
     /// 出过第一帧没有。之前视图是隐藏的，让网页的「正在连接…」盖着。
     got_first: AtomicBool,
@@ -140,12 +144,6 @@ struct Shared {
     load_seq: AtomicU64,
     /// 最近一次 loadfile 的时刻（epoch ms）。只用于把「首帧耗时」写进 tick.log。
     load_started_ms: AtomicI64,
-    /// 最近一次下发的暂停态（`set_paused` 唯一写入口）。
-    ///
-    /// Windows 上托盘 / 媒体键的「暂停·继续」不走网页那一圈（`menu` → click → bridge）：
-    /// 窗口在后台时 WebView2 会把脚本执行压后几十秒，按键就像没反应。`win_shell.rs`
-    /// 直接读这个值翻转内核，再经 `mpv ["paused", …]` 把网页按钮图标对齐回来。
-    paused: AtomicBool,
     /// 新文件是否已经「开始加载」（等 MPV_EVENT_START_FILE）。
     /// 换台后渲染线程还会收到上一台的残留帧，`首帧` 判定必须等这条事件。
     await_start: AtomicBool,
@@ -1624,7 +1622,10 @@ fn render_loop(handle: usize, shared: Arc<Shared>) {
     #[cfg(target_os = "macos")]
     let mut glctx = if force_sw { None } else { gl::GlCtx::new() };
     #[cfg(not(target_os = "macos"))]
-    let mut glctx: Option<()> = None;
+    let glctx: Option<()> = None;
+    // Windows 不走 OpenGL 自渲染（gpu-next 自建输出 / 软件帧走 FrameSlot），这两项仅 macOS 用。
+    #[cfg(not(target_os = "macos"))]
+    let _ = (&force_sw, &glctx);
 
     let mut ctx: *mut c_void = std::ptr::null_mut();
 

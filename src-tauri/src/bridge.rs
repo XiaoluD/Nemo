@@ -1042,7 +1042,267 @@ unsafe fn place_pip_top_right(
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 fn pip_set(_app: &AppHandle, _player: &Arc<Player>, _on: bool) -> Result<(), String> {
-    Err("NEMO-WIN-904 画中画仅 macOS / Windows 内嵌版支持".into())
+    Err("画中画仅 macOS / Windows 内嵌版支持".into())
+}
+
+/// Windows 画中画：与 macOS 同一套契约（`pip` 窗口加载 `pip.html`，播放画面搬进去）。
+///
+/// 搬法不同：Windows 不用重建 mpv，也不动 mpv 的 `wid`。播放画布是一个独立的顶层
+/// 弹窗 `NemoMpvHost`，谁在播就贴在谁正下方（见 `view_win.rs`）。进画中画只是把它的
+/// 跟随目标从主窗口换成 `pip` 窗口并置顶；退出换回来，再把 `pip` 窗口藏起来。
+///
+/// ## 为什么 Windows 的画中画窗口要「启动预建、进出 show/hide」（2026-12-17 真机定位）
+///
+/// 原本照 macOS 的样子「用的时候再 `WebviewWindowBuilder::build()`」，在 Windows 上
+/// 三条路都试过，全走不通：
+///   · 直接在 bridge 命令里建（同步命令跑在主线程的 WebView2 回调里）→ 死锁，窗口壳
+///     都建出来了，`build()` 却永不返回；
+///   · 丢到工作线程再 `run_on_main_thread` 排回主线程 → 挂在
+///     `CreateCoreWebView2ControllerWithOptions` 的完成回调上：加日志看到 12 秒里消息泵
+///     正常转了 1262 条消息，`tx.recv()` 就是等不到（超时返回 TaskCanceled 之后，回调才
+///     以「Operation aborted」姗姗来迟）—— 只要是在 tao 的消息派发里建第二个 WebView2
+///     控制器，它就永远不完成；
+///   · 复用主窗口的 WebView2 环境（`with_environment`，同进程同用户数据目录的常规做法）
+///     只是把「参数不一致就 0x8007139F」换成了上面那种挂死，照样不行。
+///
+/// 而同一份建窗代码放在 `setup` 里（tao 还没进消息循环）建第二个窗口立刻成功
+/// （真机探针 `[exp] win2-at-setup ok`）。所以 Windows 改成：启动时在
+/// `precreate_pip_window` 里把 `pip` 窗口建好、`visible(false)` 藏着；进画中画
+/// `show` + 摆位 + 换宿主跟随目标，退出换回来 + `hide`。窗口一直在、不销毁，所以
+/// 关闭请求也得拦下来转成「退出画中画」（见 main.rs 的 `CloseRequested` 一段）。
+///
+/// ## 为什么还要绕工作线程再回主线程
+///
+/// 网页按钮/菜单/快捷键最终都是从主线程的 WebView2 回调里调进 `pip_set` 的；
+/// `show`/`set_position` 这类窗口操作内部会往主线程发消息并等结果，直接调就是把
+/// 主线程自己等死。丢到工作线程，再用 `run_on_main_thread` 排进事件循环执行最干净：
+/// 调用方立刻拿到 `ok`，切换在下一拍完成。
+
+/// Windows：启动时（setup 阶段）把画中画窗口预建好藏起来。
+///
+/// 只在 `setup` 里调一次（见 main.rs 主窗口建好之后）。失败不致命：把原因落盘，
+/// 之后真正要进画中画时 `pip_set_main` 会报「画中画窗口未预建」。
+#[cfg(windows)]
+pub fn precreate_pip_window(app: &AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    const PIP: &str = "pip";
+    if app.get_webview_window(PIP).is_some() {
+        return Ok(());
+    }
+    let url = pip_page_url(app)?;
+    let mut b = tauri::WebviewWindowBuilder::new(app, PIP, tauri::WebviewUrl::External(url))
+        .title("画中画")
+        .inner_size(480.0, 270.0)
+        .min_inner_size(240.0, 135.0)
+        // 无边框 + 透明：mpv 宿主弹窗垫在下面，网页这层只放拖拽条和关闭按钮。
+        // 少一样都会露馅：有边框 = 不是画中画；不透明 = 网页白底盖住画面。
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        // 不抢焦点：画中画开着的时候主窗口仍要能接键（⇧⌘P / 空格暂停）
+        .focused(false)
+        // 先藏着，进画中画时再显示（运行期不能再建 WebView2 窗口，见上方注释）
+        .visible(false);
+    // 主窗口的 WebView2 环境（同用户数据目录只此一份，见 main.rs 的 main_webview2_env）
+    let env = crate::main_webview2_env().ok_or("主窗口 WebView2 环境未就绪")?;
+    b = b.with_environment(env);
+    b.build()
+        .map_err(|e| format!("预建画中画窗口失败: {e}"))?;
+    Ok(())
+}
+
+/// `pip` 窗口要加载的地址：主窗口当前地址把 `index.html` 换成 `pip.html`。
+///
+/// 必须与主窗口同源（同一个本地静态服务）：localStorage 与主窗口共享是画中画状态
+/// 能对上的前提之一。
+#[cfg(windows)]
+fn pip_page_url(app: &AppHandle) -> Result<tauri::Url, String> {
+    use tauri::Manager;
+    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
+    let base = main.url().map_err(|e| e.to_string())?.to_string();
+    let pip_url = if base.contains("index.html") {
+        base.replace("index.html", "pip.html")
+    } else {
+        format!("{}/pip.html", base.trim_end_matches('/'))
+    };
+    pip_url
+        .parse()
+        .map_err(|e| format!("画中画地址解析失败: {e}"))
+}
+
+/// Windows 冒烟：直接走画中画的原生入口（`pip_set`），不依赖网页按钮或网页定时器。
+/// 仅由 `spawn_smoke_win` 在 `NEMO_SMOKE_PIP=1` 时调用，正常启动不会触发。
+#[cfg(windows)]
+pub fn smoke_pip(app: &AppHandle, on: bool) {
+    let player = {
+        let st = app.state::<AppState>();
+        let g = st.player.lock().unwrap();
+        g.as_ref().map(Arc::clone)
+    };
+    match player {
+        Some(p) => {
+            let _ = pip_set(app, &p, on);
+        }
+        None => append_line(app, "[smoke] 内嵌播放器未就绪，跳过 NEMO_SMOKE_PIP"),
+    }
+}
+
+#[cfg(windows)]
+fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String> {
+    let app = app.clone();
+    let player = Arc::clone(player);
+    std::thread::spawn(move || {
+        let a = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || {
+            if let Err(e) = pip_set_main(&a, &player, on) {
+                append_line(&a, &format!("[pip] 失败：{e}"));
+            }
+        }) {
+            append_line(&app, &format!("[pip] 失败：排主线程失败 {e}"));
+        }
+    });
+    Ok(())
+}
+
+/// Windows 画中画的实际落地（跑在主线程事件循环里，见上方注释）。
+#[cfg(windows)]
+fn pip_set_main(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    const PIP: &str = "pip";
+
+    if !on {
+        let back = player.retarget_view_now(main_hwnd(app), false);
+        if let Some(w) = app.get_webview_window(PIP) {
+            hide_pip_window(&w);
+        }
+        append_line(
+            app,
+            &format!("[pip] 已退出，播放宿主窗口挂回主窗口（retarget={back}）"),
+        );
+        let _ = app.emit("pip", false);
+        return Ok(());
+    }
+
+    let Some(win) = app.get_webview_window(PIP) else {
+        return Err("画中画窗口未预建（看启动日志里的 [pip] 预建…）".into());
+    };
+    // 幂等：已经在画中画里（重复点按钮/菜单连点）就直接返回
+    if win.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
+    let pos_note = place_pip_top_right_win(app, &main, &win);
+    // 摆放完再显示：不抢焦点（SW_SHOWNOACTIVATE），主窗口的快捷键继续有效
+    show_pip_window(&win)?;
+    let h = win.hwnd().map_err(|e| format!("取画中画窗口句柄失败: {e}"))?;
+    let moved = player.retarget_view_now(h.0 as isize as usize, true);
+    append_line(
+        app,
+        &format!("[pip] 已进入，播放宿主窗口搬到画中画（初始位置 {pos_note} retarget={moved}）"),
+    );
+    Ok(())
+}
+
+/// 画中画窗口被外部请求关闭（Alt+F4 / 任务栏关闭 / 系统关闭）时转成「退出画中画」。
+///
+/// 窗口是启动时预建的、运行期没法再建（见 `precreate_pip_window`），所以只能隐藏不能销毁。
+#[cfg(windows)]
+pub(crate) fn pip_exit_from_window(app: &AppHandle) {
+    use tauri::{Emitter, Manager};
+    let player = {
+        let st = app.state::<AppState>();
+        let g = st.player.lock().unwrap();
+        g.as_ref().map(Arc::clone)
+    };
+    let back = match player {
+        Some(p) => p.retarget_view_now(main_hwnd(app), false),
+        None => false,
+    };
+    if let Some(w) = app.get_webview_window("pip") {
+        hide_pip_window(&w);
+    }
+    append_line(
+        app,
+        &format!("[pip] 画中画窗口被要求关闭，改为退出画中画（retarget={back}）"),
+    );
+    let _ = app.emit("pip", false);
+}
+
+/// 主窗口的 HWND（usize）；拿不到返回 0（`retarget_view_now` 会安全地返回 false）。
+#[cfg(windows)]
+fn main_hwnd(app: &AppHandle) -> usize {
+    use tauri::Manager;
+    app.get_webview_window("main")
+        .and_then(|m| m.hwnd().ok())
+        .map(|h| h.0 as isize as usize)
+        .unwrap_or(0)
+}
+
+/// 显示画中画窗口但不激活（不抢主窗口焦点）。
+#[cfg(windows)]
+fn show_pip_window(win: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+    let h = win.hwnd().map_err(|e| format!("取画中画窗口句柄失败: {e}"))?;
+    unsafe {
+        ShowWindow(h.0, SW_SHOWNOACTIVATE);
+        // 置顶 + 不激活；位置已由 place_pip_top_right_win 摆好
+        let _ = SetWindowPos(
+            h.0,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+/// 隐藏画中画窗口（不销毁：窗口要留着下次再用）。
+#[cfg(windows)]
+fn hide_pip_window(win: &tauri::WebviewWindow) {
+    if let Ok(h) = win.hwnd() {
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                h.0,
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            );
+        }
+    }
+}
+
+/// 把画中画窗口摆到主窗口所在显示器的右上角（Windows）。返回一句人话读数写进 `[pip]` 日志。
+#[cfg(windows)]
+fn place_pip_top_right_win(
+    app: &AppHandle,
+    main: &tauri::WebviewWindow,
+    pip: &tauri::WebviewWindow,
+) -> String {
+    const MARGIN: i32 = 16;
+    let mon = main
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(mon) = mon else {
+        return "由系统决定（拿不到显示器信息）".into();
+    };
+    let mp = mon.position();
+    let ms = mon.size();
+    let sw = pip.outer_size().map(|s| s.width as i32).unwrap_or(480);
+    let sh = pip.outer_size().map(|s| s.height as i32).unwrap_or(270);
+    let x = mp.x + ms.width as i32 - sw - MARGIN;
+    let y = mp.y + MARGIN;
+    let _ = pip.set_position(tauri::PhysicalPosition::new(x, y));
+    format!(
+        "右上角 ({x},{y})（屏 {}×{} @({},{})，窗 {sw}×{sh}）",
+        ms.width, ms.height, mp.x, mp.y
+    )
 }
 
 // ---------------- 一起看 · 会议窗 ----------------
@@ -1559,10 +1819,11 @@ pub fn app_update_check(app: AppHandle, window: WebviewWindow) -> Result<Value, 
             Ok(None) => append_line(&app, &format!("[upd] 检查完成 已是最新 current={current}")),
             Err(e) => append_line(&app, &format!("[upd] 检查失败 {e}")),
         }
-        match r {
-            Ok(info) => Ok(update_payload(&current, info)),
-            Err(e) => Err(report_err(&app, "app_update_check", e)),
-        }
+        Ok(update_payload(&current, r?))
+    }
+    match r {
+        Ok(info) => Ok(update_payload(&current, info)),
+        Err(e) => Err(report_err(&app, "app_update_check", e)),
     }
 }
 
