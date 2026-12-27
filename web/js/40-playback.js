@@ -94,12 +94,21 @@ function renderSrcSwitch() {
     }
 
     const b = document.createElement('button');
-    b.className = 'ss-btn' + (state.current.url === it.ch.url ? ' on' : '');
+    b.className = 'ss-btn' + ((state.current.liveUrl || state.current.url) === it.ch.url ? ' on' : '');
     b.textContent = label;
     b.title = '切换到 ' + it.src.name + ' 的线路：' + it.ch.url;
     b.addEventListener('click', () => playChannel(it.ch, it.src));
     box.appendChild(b);
   });
+}
+
+/* 最近一次回看起播的时间范围（毫秒 {start, stop}）；直播起播清空。
+ * 锁屏/休眠后重建回看（45-power）要用同一档节目的起止时间重新拼地址，而通用 catchup
+ * 模板是清单头自定义的（常见 ?playbackbegin=yyyyMMddHHmmss&playbackend=…），没法从地址
+ * 通用反解；央视频 ?playbacktime= 秒虽能反解，两条路统一从这里取更省事。 */
+let replayRangeNow = null;
+function currentReplayRange() {
+  return replayRangeNow;
 }
 
 function playChannel(ch, src, auto) {
@@ -114,18 +123,24 @@ function playChannel(ch, src, auto) {
     });
   }
   stateW.current(ch);
+  // 回看等临时地址：ch.url 是这次实际播放的地址（可能带 playbacktime），
+  // liveUrl 才是频道原线路——收藏/历史/上次频道/一起看都要记原线路，
+  // 否则回看一次后「上次频道」会记成回看地址，下次启动找不到频道。
+  const liveUrl = ch.liveUrl || ch.url;
+  // 直播起播清掉上一次回看留下的时间范围（回看由 startReplay 在调本函数前写好）
+  if (!ch.liveUrl || ch.liveUrl === ch.url) replayRangeNow = null;
   // 会议窗口「共享小丑鱼窗口」免系统选择器：把当前频道写进 localStorage
   // （同源同 WKWebsiteDataStore，主窗口和会议窗共享），meeting.html 据此拉流 captureStream
-  store.setJson(STORE_KEYS.meetingCurrent, { name: ch.name, url: ch.url });
+  store.setJson(STORE_KEYS.meetingCurrent, { name: ch.name, url: liveUrl });
   // EPG 跟源走：换源后清单头 x-tvg-url 可能变化，loadEpg 的 from 校验会自动重拉；
   // 拉完后频道行 ticker（30s 一轮）自动把「正在播」刷新成新源的数据
   if (typeof loadEpg === 'function') loadEpg().catch(() => {});
   // 切台事实广播：一起看/AI/界面各自订阅，播放链路不认识它们是谁（P1 解耦）
-  bus.emit(EV.channelChanged, { name: ch.name, url: ch.url, group: ch.group || '' });
+  bus.emit(EV.channelChanged, { name: ch.name, url: liveUrl, group: ch.group || '' });
   rememberChannel();
   // 记录观看历史（分组取聚合条目的 cat，保证与收藏/列表的键一致）
-  const aggEntry = state.aggregated.find((a) => a.items.some((it) => it.ch.url === ch.url));
-  recordHistory(aggEntry ? aggEntry.cat : (ch.group || ''), ch.name, ch.url);
+  const aggEntry = state.aggregated.find((a) => a.items.some((it) => it.ch.url === liveUrl || it.ch.url === ch.url));
+  recordHistory(aggEntry ? aggEntry.cat : (ch.group || ''), ch.name, liveUrl);
   // 重画是界面层的事：只广播「收藏/历史变了」，由 31-sources-ui.js 订阅后重画
   if (state.activeCat === HIS_CAT) bus.emit(EV.prefsChanged, { from: 'playback' });
   // 卡片高亮不再在这里直写 class（2026-12-09 P2）：.chan 上没有 data-url，
@@ -144,7 +159,7 @@ function playChannel(ch, src, auto) {
   // renderSrcSwitch，而它的按钮回调又调 playChannel，函数级成了环）
   // 界面收尾交给界面层：节目单跟随刷新 / 锁屏信息 / 窄屏收抽屉。
   // 播放链路不再认识 renderEpg、updateNowPlaying、closeRailOnNarrow 是谁。
-  bus.emit(EV.channelSwitched, { name: ch.name, url: ch.url, group: ch.group || '' });
+  bus.emit(EV.channelSwitched, { name: ch.name, url: liveUrl, group: ch.group || '' });
   // iOS 外部播放器按钮：选了频道才出现
   if (IS_IOS) {
     $('openVlc').hidden = !ch.url;
@@ -207,12 +222,19 @@ function playChannel(ch, src, auto) {
  * 它直接回 starting=true）→ 未就绪就亮提示 + 调 /cast/warm 后台预热，每 450ms 轮询直到
  * ready 再 mpvPlay。提示文案按用户原话。最多等 30 秒，超时仍交 mpv 尝试（投屏线路的
  * 首帧超时已在 Rust 侧放宽到 40 秒，见 mpv/mod.rs play()）。 */
+/* P0-3：/cast/index.json 与 /cast/warm 要会话 token（原生 init_script 注入 window.__nemoToken）。
+ * 浏览器版没有 token，接口本来也只在壳内静态服务上存在，403 按「未就绪」处理即可。 */
+function castTokenQuery() {
+  var t = (typeof window !== 'undefined' && window.__nemoToken) || '';
+  return t ? '?nt=' + encodeURIComponent(t) : '';
+}
+
 async function playCastRoute(playUrl, ch) {
   const seq = castWaitSeq;
   const alive = () => seq === castWaitSeq && state.current && state.current.url === ch.url;
   let ready = false;
   try {
-    const r = await fetch('/cast/index.json', { cache: 'no-store' });
+    const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
     const j = await r.json();
     ready = !!(j && j.ready);
   } catch (e) { /* 读不到状态就按未就绪处理，下面走轮询兜底 */ }
@@ -220,14 +242,14 @@ async function playCastRoute(playUrl, ch) {
   if (ready) { mpvPlay(playUrl); return; }
   clearTimeout(connectTimer);   // 别让 350ms 的「正在连接…」把冷启动提示顶掉
   setOverlay('首次启动，大约需要 15s 左右', '请静坐稍等，请勿频繁切台', false);
-  fetch('/cast/warm', { cache: 'no-store' }).catch(() => {});
+  fetch('/cast/warm' + castTokenQuery(), { cache: 'no-store' }).catch(() => {});
   bus.log('[cast] 投屏 worker 冷启动中，等待就绪后再交给 mpv');
   const t0 = Date.now();
   while (alive() && Date.now() - t0 < 30000) {
     await new Promise((r) => setTimeout(r, 450));
     if (!alive()) return;
     try {
-      const r = await fetch('/cast/index.json', { cache: 'no-store' });
+      const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
       const j = await r.json();
       if (j && j.ready) {
         if (!alive()) return;
@@ -240,6 +262,70 @@ async function playCastRoute(playUrl, ch) {
   if (!alive()) return;
   bus.log('[cast] 等待 worker 就绪超时 30s，仍交给 mpv 尝试');
   mpvPlay(playUrl);
+}
+
+/* 读取投屏 worker 回环端口（/cast/index.json 的 port 字段；未就绪返回 0）。
+ * 回看地址要直连 worker（静态服务的 /cast/<台>.m3u8 302 会丢掉 ?playbacktime= 查询串）。 */
+async function castWorkerPort() {
+  try {
+    const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
+    const j = await r.json();
+    return j && j.ready && j.port ? j.port : 0;
+  } catch (e) { return 0; }
+}
+
+/* 等投屏 worker 就绪（未就绪先 /cast/warm 预热，最多 30 秒），返回端口或 0 */
+async function waitCastWorkerPort() {
+  let port = await castWorkerPort();
+  if (port) return port;
+  fetch('/cast/warm' + castTokenQuery(), { cache: 'no-store' }).catch(() => {});
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30000) {
+    await new Promise((r) => setTimeout(r, 450));
+    port = await castWorkerPort();
+    if (port) return port;
+  }
+  return 0;
+}
+
+/* 回看起播入口（EPG 面板 36 与节目指南 85 共用，2026-12-27）：
+ *   · 央视频台（yspCatchupSlug 命中）：走投屏 worker 的回看清单 ?playbacktime=&playbackend=（7 天）；
+ *     先确保 worker 就绪并预检一次清单，版权受限/超范围时把 worker 写的中文原因显示出来；
+ *   · 其他台：沿用清单头 catchup 模板的老逻辑。
+ * 返回 true 表示已交给播放层起播。 */
+async function startReplay(ch, start, stop, src) {
+  // ch 可能是「上一次回看的临时对象」（EPG 面板 cur = state.current，url 是旧回看地址、
+  // liveUrl 才是原线路）——连续点两档回看时若还用 ch.url 当 liveUrl，liveUrl 会变成上一个
+  // 回看地址，进而污染「上次频道」/收藏/历史。所以原线路一律取 ch.liveUrl || ch.url。
+  const liveUrl = ch.liveUrl || ch.url;
+  const slug = yspCatchupSlug(ch);
+  if (slug) {
+    const seq = castWaitSeq;
+    setOverlay('正在准备回看…', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
+    const port = await waitCastWorkerPort();
+    if (seq !== castWaitSeq) return false;   // 等待期间用户又切了台
+    if (!port) { setOverlay('回看暂不可用', '投屏服务还没就绪，稍后再点一次', true); return false; }
+    const url = 'http://127.0.0.1:' + port + '/' + slug + '.m3u8?playbacktime=' +
+      Math.floor(start / 1000) + '&playbackend=' + Math.floor(stop / 1000);
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) {
+        const msg = (await r.text()).trim();
+        setOverlay('这档节目暂时看不了', msg || ('回看服务返回 ' + r.status), true);
+        return false;
+      }
+    } catch (e) { /* 预检没连上就交给 mpv 再试一次 */ }
+    if (seq !== castWaitSeq) return false;
+    replayRangeNow = { start, stop };
+    playChannel(Object.assign({}, ch, { url, liveUrl }), src, true);
+    setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
+    return true;
+  }
+  if (!channelSupportsCatchup(ch)) { toast('该频道不支持回看'); return false; }
+  replayRangeNow = { start, stop };
+  playChannel(Object.assign({}, ch, { url: catchupUrl(ch, start, stop), liveUrl }), src, true);
+  setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
+  return true;
 }
 
 /* hls.js（541KB）按需加载：只有「浏览器播放 + 非 HLS 原生（Chrome 系）+ m3u8 源」
@@ -436,7 +522,9 @@ function failPlayback(detail) {
   if (typeof uilog === 'function') uilog('播放失败提示：' + (detail || '未知原因'));
   // 浏览器端自动换线路：同频道聚合了多条线路（如 FLV 失败切 HLS），试遍为止
   if (!hasEmbeddedPlayer && tryNextItemOnFail()) return;
-  const hint = state.current ? urlHint(state.current.url) : '';
+  // 回看地址指向本机 worker（127.0.0.1），别套「内网源只有当地运营商能访问」那句提示
+  const replay = !!(state.current && /[?&]playbacktime=/.test(state.current.url));
+  const hint = state.current && !replay ? urlHint(state.current.url) : '';
   // https 页面下浏览器拦截明文流（mixed content）：清单里 1141 条 http 源会被整体拦截，
   // 给出可操作的切换指引而不是让用户对着「域名可能已失效」发懵
   if (location.protocol === 'https:' && state.current && /^http:\/\//i.test(state.current.url)) {

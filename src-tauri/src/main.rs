@@ -21,11 +21,16 @@ mod cast;
 mod bridge;
 #[cfg(target_os = "macos")]
 mod dock;
+// 小 JSON 状态文件的原子落盘 + 损坏恢复（P1-6，见 fsutil.rs 头注释）
+mod fsutil;
 #[cfg(target_os = "macos")]
 mod hotkeys;
+mod log;
 mod menu;
 mod mpv;
 mod paths;
+// 录制期的电源 / App Nap 断言与预约唤醒（P0-1，见 power.rs 头注释）
+mod power;
 mod prefs;
 mod recording;
 #[cfg(target_os = "macos")]
@@ -251,8 +256,22 @@ fn main() {
     }
     // 改名迁移（旧 bundle id top.wusi321.kaitai → top.wusi321.nemo）：必须在 Builder 建立、
     // WebView 创建之前跑完 —— WebView 一起来就会按新目录读 localStorage，晚了就读到空的了。
-    for note in paths::adopt_legacy_data_home() {
+    let adopt_notes = paths::adopt_legacy_data_home();
+    // 日志时序：warm（预初始化 hook 会用到的东西）→ init（起写线程）→ install（装崩溃 hook）。
+    // 必须在 adopt_legacy_data_home **之后**（迁移 notes 要落盘），早于 Builder
+    // （WebView/内核一起来就可能崩，hook 得先就位）。
+    log::crash::warm();
+    log::init();
+    log::crash::install();
+    for (note, code) in &adopt_notes {
         eprintln!("{note}");
+        match code {
+            Some(c) => log::warn_code(c, "paths.legacy_adopt.failed", note.clone())
+                .subsystem(log::Subsystem::Sys)
+                .legacy_line(note.clone())
+                .emit(),
+            None => log::legacy(note).emit(),
+        }
     }
     // Windows（P2）：旧 WinForms 壳（v1.9.7）的 WebView2 存储接管 —— 同样必须在
     // WebView 创建之前（新壳的 EBWebView 一旦建出就不再接管，见 paths.rs 注释）。
@@ -535,6 +554,14 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
 
+            // 日志目录以 app_data_dir() 为准（init 时还没有 AppHandle，用的是 config::data_dir()
+            // 的 HOME 回退路径；两边通常一致，不一致就在这一行校正并写一条 DEBUG）。
+            if let Ok(dir) = app.path().app_data_dir() {
+                log::set_data_root(dir);
+            }
+            // 上次是不是异常退出（崩溃现场 / 会话心跳）：结果落进日志（含 `[boot] 上次异常退出 …` 一行）
+            let _ = log::crash::check_last_session();
+
             // ---- 1. 本地静态服务 ----
             let root = paths::web_root(&handle);
             let overlay = paths::playlists_dir(&handle);
@@ -551,6 +578,29 @@ fn main() {
             // 投屏 worker 预热：后台懒起（不阻塞窗口），失败静默、用时再按需重拉（见 cast.rs）。
             cast::warmup(root.clone(), paths::data_root(&handle));
             let server = static_server::start(root.clone(), overlay.clone(), handle.clone())?;
+            // P0-4 补（随机端口自愈，main 2026-12-24 / Windows 适配 2026-12-27）：
+            // capabilities/default.json 只静态放行固定端口 39107 的 127.0.0.1 / localhost / 127.0.0.2。
+            // Windows 的 static_server 在 39107 被占时会退回随机端口，回环地址还可能是 127.0.0.2，
+            // 页面 origin 随之变化，ACL 会把 invoke 全拒 —— 以前等于「界面能开、原生桥全废」。
+            // 这里按**实际 host:port** 运行时追加一条同权限的 capability，原生桥照常可用；静态清单已覆盖的不补。
+            if !static_capability_covers(&server.host, server.port) {
+                match add_runtime_port_capability(&handle, &server.host, server.port) {
+                    Ok(()) => bridge::append_line(
+                        &handle,
+                        &format!(
+                            "[http] 回环地址 {}:{} 不在静态 ACL 里：已按实际 host:port 追加运行时 capability，原生桥可用",
+                            server.host, server.port
+                        ),
+                    ),
+                    Err(e) => bridge::append_line(
+                        &handle,
+                        &format!(
+                            "[http] 回环地址 {}:{}：追加运行时 capability 失败（{e}），原生桥不可用",
+                            server.host, server.port
+                        ),
+                    ),
+                }
+            }
             let host = if server.host.contains(':') { format!("[{}]", server.host) } else { server.host.clone() };
             let url = format!("http://{host}:{}/index.html", server.port);
 
@@ -561,10 +611,14 @@ fn main() {
             //   __recSupport / __aiSupport 决定录制、AI 按钮显不显示（capOn 判据）
             //   __yspRelay 告诉前端「本进程内置央视频中继」，清单里的地址才敢改走本地
             let version = handle.package_info().version.to_string();
+            // `__nemoToken`（P0-3）：本地服务的会话 token，敏感路径（/epgrelay、/__probe、
+            // /__shell、/cast/index.json、/cast/warm）都要带上它；其它网页/本机进程拿不到。
+            // token 只注入到本进程的 webview，不写进任何 URL 或文件。
             let init_script = format!(
                 "window.__appVersion = '{version}';window.__yspRelay = true;\
                  window.__recSupport = {embedded};window.__aiSupport = true;\
-                 window.__nemoShell = 'tauri2';"
+                 window.__nemoShell = 'tauri2';window.__nemoToken = '{}';",
+                server.token
             );
 
             let mut wb = tauri::WebviewWindowBuilder::new(
@@ -724,10 +778,17 @@ fn main() {
                 if embedded {
                     if let Ok(ns_window) = win.ns_window() {
                         let app_for_notify = handle.clone();
-                        let notify: Box<dyn Fn(&str, String) + Send + Sync> = Box::new(move |kind, text| {
-                            use tauri::Emitter;
-                            let _ = app_for_notify.emit("mpv", serde_json::json!([kind, text]));
-                        });
+                        let notify: Box<dyn Fn(&str, String, Option<&str>) + Send + Sync> =
+                            Box::new(move |kind, text, code| {
+                                use tauri::Emitter;
+                                // 前端 `window.__mpv(kind, text)` 只读前两参；带 code 时多带一参
+                                // （向后兼容，不在前端改任何订阅）。
+                                let payload = match code {
+                                    Some(c) => serde_json::json!([kind, text, c]),
+                                    None => serde_json::json!([kind, text]),
+                                };
+                                let _ = app_for_notify.emit("mpv", payload);
+                            });
                         match mpv::Player::new(handle.clone(), ns_window, notify) {
                             Some(p) => {
                                 *app.state::<AppState>().player.lock().unwrap() = Some(Arc::new(p));
@@ -806,6 +867,8 @@ fn main() {
             // Windows 冒烟（真机自检用；正常启动不生效）：见 spawn_smoke_win / tools/smoke/tauri-win.ps1
             #[cfg(windows)]
             spawn_smoke_win(handle.clone());
+            #[cfg(target_os = "macos")]
+            spawn_diag_probe(handle.clone());
             // 键盘兜底：菜单 keyEquivalent 在真机不派发（原版同样如此），唯一有效的是进程内拦截。
             // 必须在内嵌视图就位之后装，否则拿不到 NSWindow。
             #[cfg(target_os = "macos")]
@@ -820,10 +883,137 @@ fn main() {
                 hotkeys::self_test(handle.clone(), win.clone());
             }
 
+            // ---- 4b. 锁屏 / 休眠 / 唤醒监听（2026-12-27）----
+            // 必须在主线程注册（NSWorkspace / NSDistributedNotificationCenter 的通知靠主 runloop 投递）。
+            // 原生只在收到事件时 emit `syspower`；暂停、存进度、醒来重建流都在网页层（45-power.js）。
+            crate::power::install_power_listeners(handle.clone());
+
+            // ---- 5. 启动健康标记（P0-5 自更新的回滚判据）----
+            // 换包脚本把新包拷到位、拉起后，会在 45 秒内等这个标记；等不到就把旧包换回去。
+            // 「健康」的判据不是进程还活着（崩在窗口出来之前也算活着过），而是**网页真的跑起来了**：
+            // 垫片跑到才会向 /__shell 打信标（P0-3 起还要求 token 正确 —— 顺带证明 init_script 注入成功）。
+            spawn_health_marker(handle.clone());
+
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("启动失败：检查 127.0.0.1:39107 是否被占用、libmpv 是否可加载");
+        .build(tauri::generate_context!())
+        .expect("启动失败：检查 127.0.0.1:39107 是否被占用、libmpv 是否可加载")
+        .run(|app, event| {
+            use tauri::RunEvent;
+            // 日志体系：真正退出时标「干净退出」并把已入队日志刷盘（幂等）。
+            // 只在「放行退出」的路径上调：第一次 ExitRequested 被 prevent_exit 拦下、
+            // 用户随后点「继续录制」的话进程还活着，不能提前标成干净退出。
+            if matches!(event, RunEvent::Exit) {
+                log::crash::mark_clean_exit();
+                log::flush(300);
+            }
+            // ---- 退出收口（P0-2）+ 退出确认框（A-4）----
+            // 以前用户 ⌘Q / 点红叉时进程立刻退出：正在录的 mpv 事件线程被硬杀（.ts 没收尾）、
+            // 转封装中的任务停在半路、`recordings.json` 停留在「录制中」。下次启动全变
+            // 「已中断」—— 用户看到的是「录了一小时，文件坏了/没了」。
+            //
+            // 现在分三层：
+            //   1. 没有在途工作 → 直接退（顺手放掉电源断言）；
+            //   2. 有录制/转封装在跑 → 先 `prevent_exit` 拦住 → 弹原生确认框问一句
+            //      （A-4：不声不响卡 20 秒收口比不问更吓人）→ 用户点「停止并退出」才继续：
+            //      后台线程让所有录制器 `stop`（正常 END_FILE → finish → remux 落盘）→
+            //      等收口完成或超时 → `app.exit(0)`；
+            //   3. 收口进行中（EXIT_FINAL）→ 用户再按 ⌘Q 也一律拦住，只认收口线程的
+            //      `app.exit(0)`（那是 code=Some，放行），防止第二次 ⌘Q 半路把锅端了。
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                use std::sync::atomic::Ordering;
+                if code.is_some() {
+                    // 程序自己调的退出（收口完成后的 app.exit(0)）：放行 + 日志收尾
+                    log::crash::mark_clean_exit();
+                    log::flush(300);
+                    return;
+                }
+                if EXIT_FINAL.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    return;
+                }
+                if !recording::has_active() {
+                    // 没有在途工作：顺手把电源断言放了（幂等），直接退（日志收尾）
+                    crate::power::set_recording_active(false);
+                    // 播放档位同样显式释放：不依赖 caffeinate -w 随进程退出的那点延迟
+                    crate::power::set_playback_active(false);
+                    log::crash::mark_clean_exit();
+                    log::flush(300);
+                    return;
+                }
+                api.prevent_exit();
+                if EXIT_DIALOG_OPEN.swap(true, Ordering::SeqCst) {
+                    return; // 框已经开着，别叠第二个
+                }
+                let (rec, remux) = recording::counts();
+                let app_for_cb = app.clone();
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                app.dialog()
+                    .message(exit_confirm_text(rec, remux))
+                    .title("小丑鱼")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        // 第一个是 macOS 的默认按钮（回车触发）：必须放「继续录制」这个安全选项，
+                        // 不能放「停止并退出」—— 手快回车一下不该把正在录的任务停掉。
+                        "继续录制".into(),
+                        "停止并退出".into(),
+                    ))
+                    .show_with_result(move |res| {
+                        EXIT_DIALOG_OPEN.store(false, Ordering::SeqCst);
+                        // 只有点了「停止并退出」才退；取消 / 关掉对话框 = 继续录
+                        let confirmed = matches!(
+                            &res,
+                            tauri_plugin_dialog::MessageDialogResult::Custom(s) if s == "停止并退出"
+                        );
+                        if !confirmed || EXIT_FINAL.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        let app = app_for_cb.clone();
+                        std::thread::Builder::new()
+                            .name("nemo.exit".into())
+                            .spawn(move || {
+                                bridge::append_line(
+                                    &app,
+                                    "[exit] 用户确认退出：有录制/转封装在途，暂缓退出，开始收口（上限 20s）",
+                                );
+                                let done = recording::shutdown(std::time::Duration::from_secs(20));
+                                bridge::append_line(
+                                    &app,
+                                    &format!(
+                                        "[exit] 收口{}，退出",
+                                        if done { "完成" } else { "超时（已尽力落盘）" }
+                                    ),
+                                );
+                                app.exit(0);
+                            })
+                            .ok();
+                    });
+            }
+        });
+}
+
+/// 退出收口已启动（只允许拦一次，防止 `app.exit(0)` 再次被自己拦下变成死循环）。
+static EXIT_FINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 退出确认框当前是否开着（用户连按 ⌘Q 不叠第二个框）。
+static EXIT_DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 退出确认框正文（纯函数，便于单测）。
+fn exit_confirm_text(rec: usize, remux: usize) -> String {
+    let mut parts = Vec::new();
+    if rec > 0 {
+        parts.push(format!("{rec} 路录制"));
+    }
+    if remux > 0 {
+        parts.push(format!("{remux} 路转封装"));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "还有 {} 正在进行。\n\n现在退出会先停止录制并把文件收口（最多等 20 秒），已录内容会保留。",
+        parts.join("、")
+    )
 }
 
 /// Windows 冒烟探针：按 smoke.env 里的参数在**真实进程、真实窗口**里起播 / 换台。
@@ -918,6 +1108,94 @@ fn spawn_smoke_win(app: tauri::AppHandle) {
     });
 }
 
+
+/// 运行时 capability 的权限清单 —— 必须与 `capabilities/default.json` 的 `permissions` 完全一致
+/// （单测 `runtime_capability_mirrors_default_json` 守 parity：JSON 改了这里没跟会红）。
+const RUNTIME_CAP_PERMISSIONS: &[&str] = &[
+    "allow-bridge",
+    "allow-app-update-check",
+    "allow-mpv-call",
+    "allow-win-zoom-toggle",
+    "allow-menu-popup",
+    "core:default",
+    "core:event:default",
+    "core:window:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized",
+    "core:webview:default",
+    "core:app:default",
+    "core:path:default",
+    "dialog:default",
+    "opener:default",
+    "notification:default",
+];
+
+/// 固定端口被占退回随机端口时，按**实际端口**补一条与 `main` 同权限的 capability（P0-4 补）。
+///
+/// 为什么不用通配 `127.0.0.1:*` 省事：那等于把口子又开回 P0-4 之前（本机任意端口的页面都能
+/// invoke）。运行时加的这一条只放行「本次进程实际监听的端口」，粒度与固定端口清单相同。
+fn add_runtime_port_capability(app: &tauri::AppHandle, host: &str, port: u16) -> tauri::Result<()> {
+    let mut cap = tauri::ipc::CapabilityBuilder::new("runtime-port").windows(["main", "pip", "watch"]);
+    for url in runtime_remote_urls(host, port) {
+        cap = cap.remote(url);
+    }
+    for p in RUNTIME_CAP_PERMISSIONS {
+        cap = cap.permission(*p);
+    }
+    app.add_capability(cap)
+}
+
+/// 启动健康标记（P0-5）。网页垫片打到 `/__shell` 信标（说明 HTML 已加载、init_script
+/// 注入成功、桥垫片已执行）后，才在数据目录写 `update-healthy`；换包脚本见到它才
+/// 删掉旧包备份，否则回滚。平时启动也照写（小文件，换包脚本会在 open 前清掉旧的）。
+fn spawn_health_marker(app: tauri::AppHandle) {
+    std::thread::Builder::new()
+        .name("nemo.health".into())
+        .spawn(move || {
+            // 最多等 25 秒：换包脚本等 45 秒，留 20 秒余量给慢启动
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+            while std::time::Instant::now() < deadline {
+                if static_server::page_ready() {
+                    // 信标刚到就写还太早：再给页面 1 秒把启动期脚本跑完
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    let p = paths::data_root(&app).join("update-healthy");
+                    if let Some(d) = p.parent() {
+                        let _ = std::fs::create_dir_all(d); // log:ok 健康标记目录建失败会由紧随其后的写入失败体现，由 append_line 记结果
+                    }
+                    let _ = std::fs::write(&p, bridge::now_ms().to_string()); // log:ok 健康标记写失败只影响更新回滚判据，下一行 append_line 会留下日志
+                    bridge::append_line(&app, "[health] 启动健康检查通过（页面已就绪）");
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            bridge::append_line(&app, "[health] 25s 内未收到页面信标（不写健康标记）");
+        })
+        .ok();}
+
+
+/// 静态 capability（capabilities/default.json）已覆盖的 origin：固定端口 39107 的 127.0.0.1 / localhost / 127.0.0.2。
+/// 其余组合（随机端口，或强制指定了别的回环地址）都要走运行时 capability。
+fn static_capability_covers(host: &str, port: u16) -> bool {
+    port == static_server::PREFERRED_PORT && matches!(host, "127.0.0.1" | "localhost" | "127.0.0.2")
+}
+
+/// 运行时 capability 要放行的 remote 模板：实际监听的 `http://<host>:<port>/*`，
+/// 外加同一端口上的 127.0.0.1 / localhost 两种写法（网页里 39107 之外的绝对地址也只会落在本进程端口上）。
+fn runtime_remote_urls(host: &str, port: u16) -> Vec<String> {
+    let mut v = vec![format!("http://{host}:{port}/*")];
+    for h in ["127.0.0.1", "localhost"] {
+        let u = format!("http://{h}:{port}/*");
+        if !v.contains(&u) {
+            v.push(u);
+        }
+    }
+    v
+}
 /// 冒烟探针的参数信道：环境变量 → `/tmp/kt-smoke.env`。
 ///
 /// 为什么要有文件这一条：macOS 的 LaunchServices 不给 GUI 进程传环境变量
@@ -984,6 +1262,73 @@ fn spawn_switch_probe(app: tauri::AppHandle) {
             None => bridge::append_line(&app, "[smoke] 内核不可用，换台探针跳过"),
         }
     });
+}
+
+/// 诊断包导出探针（只给冒烟脚本用，正常启动不生效）。
+///
+/// 为什么要探针：诊断包导出只有两条真实入口 —— 设置页那颗按钮（点台没法脚本化，
+/// 见 smoke_param 的注释）与 `diag-export` 这个 bridge action（由网页发起）。
+/// 走的是**同一条实现** `log::diag::export_with`，所以这一步验到的就是用户点按钮
+/// 时会走的那条路；判据（`tools/smoke/tauri-shell.sh` 第 ③ 条）用 `unzip -l` 从
+/// 进程外核包结构：必须含 `meta.json` 与 `logs/nemo.jsonl`。
+///
+/// **专用信道** `/tmp/kt-diag-probe`（不是通用的 `/tmp/kt-smoke.env`，见
+/// `diag_probe_requested` 的注释）：
+///   `echo "NEMO_SMOKE_DIAG=1" > /tmp/kt-diag-probe`
+/// 结果行：`[diag-probe] 通过 path=<zip 全路径>` / `[diag-probe] 失败 <原因>`
+#[cfg(target_os = "macos")]
+fn spawn_diag_probe(app: tauri::AppHandle) {
+    if !diag_probe_requested() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 等等网页层把 web.js.error / 面包屑写进来，包里的东西才有代表性
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        match crate::log::diag::export_with(&app, Some("NEMO-SYS-001"), &[]) {
+            Ok(p) => bridge::append_line(&app, &format!("[diag-probe] 通过 path={}", p.display())),
+            Err(e) => bridge::append_line(&app, &format!("[diag-probe] 失败 {e}")),
+        }
+    });
+}
+
+/// 诊断包探针的**专用**信道（QA A-10）：`/tmp/kt-diag-probe`，读完即删。
+///
+/// 为什么不走通用的 `/tmp/kt-smoke.env`：那是好几个探针共用的，脚本被中断时它会残留；
+/// 而这个探针一旦被触发，4 秒后就会往 `~/Downloads` 写一个诊断包 —— 正常的启动不该
+/// 因为上一次冒烟的残留文件变成「悄悄导出一个包」。所以另开一个**只给它用**的文件，
+/// 并且三条都满足才算数：
+///   1. 内容里明确有一行 `NEMO_SMOKE_DIAG=1`；
+///   2. 文件在最近 120 秒内被写过（脚本刚写完就 `open` 的窗口够用；旧残留不算）；
+///   3. 触发过就**立刻删掉**（一次冒烟只导一次，哪怕脚本中途挂了）。
+/// 环境变量那条路保留（手动排查/调试时可以直接给）。
+#[cfg(target_os = "macos")]
+fn diag_probe_requested() -> bool {
+    const CHAN: &str = "/tmp/kt-diag-probe";
+    if std::env::var("NEMO_SMOKE_DIAG")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Ok(meta) = std::fs::metadata(CHAN) else { return false };
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_secs() <= 120)
+        .unwrap_or(false);
+    if !fresh {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(CHAN) else { return false };
+    if !text.lines().any(|l| l.trim() == "NEMO_SMOKE_DIAG=1") {
+        return false;
+    }
+    if let Err(e) = std::fs::remove_file(CHAN) {
+        // 删不掉只是多留一份残留（下次有 120s 时效兜着），不阻断本次导出
+        eprintln!("[diag-probe] 清信道文件失败: {e}");
+    }
+    true
 }
 
 /// 全屏**往返**探针（只给冒烟脚本用，正常启动不生效）。
@@ -1137,8 +1482,10 @@ fn spawn_probe_js(app: tauri::AppHandle) {
         let js = r#"(function () {
   // 回传走本地服务的 /__probe，不用 window.webkit：eval 的执行上下文里拿不到
   // 页面垫片挂的那个对象（2026-12-13 实测 post 不出去，改用 HTTP 才定得了案）。
+  // P0-3 起 /__probe 要会话 token（页面 init_script 注入的 window.__nemoToken）。
   var post = function (m) {
-    fetch('/__probe?m=' + encodeURIComponent(m)).catch(function () {});
+    fetch('/__probe?nt=' + encodeURIComponent(window.__nemoToken || '') +
+          '&m=' + encodeURIComponent(m)).catch(function () {});
   };
   var u = __URL__;
   var t0 = Date.now();
@@ -1166,4 +1513,77 @@ fn spawn_probe_js(app: tauri::AppHandle) {
         .replace("__URL__", &format!("{target:?}"));
         let _ = w.eval(&js);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 运行时 capability 的权限清单与 remote 清单必须与 `capabilities/default.json` 一致 ——
+    /// 否则固定端口与随机端口两套 ACL 会漂移（一边能调、一边被拒）。
+    #[test]
+    fn runtime_capability_mirrors_default_json() {
+        let raw = include_str!("../capabilities/default.json");
+        let v: serde_json::Value = serde_json::from_str(raw).expect("default.json 必须是合法 JSON");
+
+        let perms: Vec<&str> = v["permissions"]
+            .as_array()
+            .expect("permissions 数组")
+            .iter()
+            .map(|x| x.as_str().expect("权限名是字符串"))
+            .collect();
+        assert_eq!(perms, RUNTIME_CAP_PERMISSIONS, "default.json 权限清单变了，运行时 capability 没跟上");
+
+        let got: Vec<String> = v["remote"]["urls"]
+            .as_array()
+            .expect("remote.urls 数组")
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        let port = static_server::PREFERRED_PORT;
+        let expected = vec![
+            format!("http://127.0.0.1:{port}/*"),
+            format!("http://localhost:{port}/*"),
+            format!("http://127.0.0.2:{port}/*"),
+        ];
+        assert_eq!(got, expected, "default.json 的 remote.urls 必须恰好是固定端口 39107 的三种回环写法");
+        // 运行时模板与固定清单同构：Windows 的回环地址还可能是 127.0.0.2，所以多一条它的写法
+        assert_eq!(runtime_remote_urls("127.0.0.2", port), expected[2..].iter().cloned().chain(expected[..2].iter().cloned()).collect::<Vec<_>>());
+        assert_eq!(runtime_remote_urls("127.0.0.1", port), vec![
+            format!("http://127.0.0.1:{port}/*"),
+            format!("http://localhost:{port}/*"),
+        ]);
+        assert_eq!(runtime_remote_urls("127.0.0.2", 50000), vec![
+            "http://127.0.0.2:50000/*".to_string(),
+            "http://127.0.0.1:50000/*".to_string(),
+            "http://localhost:50000/*".to_string(),
+        ]);
+        // 静态清单覆盖范围：固定端口上的三种回环写法；随机端口一律走运行时 capability
+        assert!(static_capability_covers("127.0.0.1", port));
+        assert!(static_capability_covers("127.0.0.2", port));
+        assert!(static_capability_covers("localhost", port));
+        assert!(!static_capability_covers("127.0.0.2", 50000));
+        assert!(!static_capability_covers("127.0.0.1", 50000));
+
+        let windows: Vec<&str> = v["windows"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert_eq!(windows, vec!["main", "pip", "watch"]);
+    }
+
+    /// A-4：退出确认框文案按在途任务种类拼，空则返回空串（调用方据此不弹）。
+    #[test]
+    fn exit_confirm_text_lists_active_work() {
+        let both = exit_confirm_text(2, 1);
+        assert!(both.contains("2 路录制、1 路转封装"), "{both}");
+        assert!(both.contains("已录内容会保留"), "{both}");
+
+        let rec_only = exit_confirm_text(1, 0);
+        assert!(rec_only.contains("1 路录制"), "{rec_only}");
+        assert!(!rec_only.contains("转封装"), "{rec_only}");
+
+        let remux_only = exit_confirm_text(0, 3);
+        assert!(remux_only.contains("3 路转封装"), "{remux_only}");
+        assert!(!remux_only.contains("路录制"), "{remux_only}");
+
+        assert_eq!(exit_confirm_text(0, 0), "");
+    }
 }

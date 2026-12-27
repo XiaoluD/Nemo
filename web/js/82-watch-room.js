@@ -125,7 +125,7 @@ async function watchConnect(info) {
     else if (m.t === 'hello' && WATCH.isHost && state.current) {
       // 成员进房握手：成员连上后主动打招呼，房主应答当前频道+线路。
       // 比 participantConnected 盲推可靠——发数据时双方 DataChannel 都已建好
-      watchSendRaw({ t: 'now', channel: state.current.name, url: state.current.url });
+      watchSendRaw({ t: 'now', channel: state.current.name, url: state.current.liveUrl || state.current.url });
     }
     else if (m.t === 'mode' && !WATCH.isHost && typeof watchApplyMode === 'function') watchApplyMode(m.mode, true);
     else if (m.t === 'share' && !WATCH.isHost && typeof watchShowRemoteShare === 'function') watchShowRemoteShare(!!m.on);    else if (m.t === 'bye' && !WATCH.isHost) {
@@ -137,7 +137,7 @@ async function watchConnect(info) {
     watchRenderMembers();
     // 新成员进房：房主把「在看什么 + 哪条线路」发过去，成员端按自动跟随开关决定直接播还是仅提示
     if (WATCH.isHost && state.current) {
-      watchSendRaw({ t: 'now', channel: state.current.name, url: state.current.url });
+      watchSendRaw({ t: 'now', channel: state.current.name, url: state.current.liveUrl || state.current.url });
       if (typeof watchApplyMode === 'function') watchSendRaw({ t: 'mode', mode: WATCH.mode || 'follow' });
     }
   });

@@ -80,7 +80,8 @@ function tvRowSig(rows) {
 }
 
 function tvIsCur(ch) {
-  return !!(ch && state.current && state.current.url && ch.url && state.current.url === ch.url);
+  const cur = state.current ? (state.current.liveUrl || state.current.url) : '';
+  return !!(ch && cur && ch.url && cur === ch.url);
 }
 
 /* 当前 data-layout（TV 激活时就是 tv） */

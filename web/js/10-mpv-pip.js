@@ -126,9 +126,31 @@ function stopMpvRectWatch() {
   if (typeof VideoGeometry !== 'undefined') VideoGeometry.stop();
 }
 
+/* 播放操作 id（日志体系 P1 / QA B-03）：`op_` + 6 位小写 hex。
+ * 为什么在网页侧生产：bridge.rs 只读 `msg["op_id"]`，原生 new_op_id() 没有生产调用点，
+ * 而「同一轮播放的 play → loadfile → 首帧超时」必须挂在同一个 id 下才 grep 得成一串
+ * （A11：同 op_id 下 ≥2 行）。一轮播放一个新 id：换台即换 id，下一轮不串。
+ * 6 位 hex 只是「同一次会话内可区分」，不是安全随机 —— 取不到 crypto 就退 Math.random。 */
+let mpvOpId = '';
+
+function mpvNewOpId() {
+  const b = new Uint8Array(3);
+  let seeded = false;
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(b);
+      seeded = true;
+    }
+  } catch (_) { seeded = false; }
+  if (!seeded) for (let i = 0; i < 3; i++) b[i] = Math.floor(Math.random() * 256);
+  return 'op_' + Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 async function mpvPlay(url) {
+  replayBarReset(url);   // 回看显示进度条；直播/换台收起（2026-12-27）
   mpvOn = true;
   mpvPaused = false;
+  mpvOpId = mpvNewOpId();   // 新一轮播放：换新 id（同轮内的 loadfile / 超时由原生沿用这个值）
   // 上一台的画面参数立刻作废：原生侧要等新流解析出 SPS/PMT 才会再报，
   // 这段空窗期（几百毫秒到几秒）里如果留着旧值，流信息面板会显示上一台的分辨率。
   window.__mpvMedia = null;
@@ -136,7 +158,7 @@ async function mpvPlay(url) {
   // VideoGeometry.start() 内部会 getBoundingClientRect（强制一次布局），列表有
   // 六百多个频道时这一步是实打实的毫秒；放在 play 前面等于把它加到
   // 「点了台名 → 内核开始拉流」上。start() 已带首份契约，不必再 syncMpvRect。
-  const firing = mpvCall('play', { url });
+  const firing = mpvCall('play', { url, op_id: mpvOpId });
   startMpvRectWatch();
   await firing;
   // hwdec 与画质档都不再「每次换台无条件重发」：两者都会让 mpv 重建视频链，
@@ -149,6 +171,7 @@ async function mpvPlay(url) {
 }
 
 async function mpvStop() {
+  replayBarHide();
   mpvOn = false;
   mpvPaused = false;
   stopMpvRectWatch();
@@ -181,9 +204,11 @@ function absChannelUrl(url) {
 }
 
 // 原生 → 网页 的回调入口（main.swift 用 evaluateJavaScript 调它）
-window.__mpv = function (kind, text) {
+// 第三参 code 只在 kind==='fail' 时可能有（P1 #7：mpv 侧 emit_code("fail", msg, code)）。
+window.__mpv = function (kind, text, code) {
   if (kind === 'firstframe') {
     setOverlay(null);
+    replayPollArm();   // 回看进度条：首帧后 time-pos/duration 必然可读，开始轮询
     bus.emit(EV.firstFrame);   // 只报事实：控制条淡出计时由 50-bindings 的 bindAll 订阅 pbWake（分层约束，10 不能调上层函数）
     return;
   }
@@ -198,10 +223,12 @@ window.__mpv = function (kind, text) {
   // 也可能是面板主动要的快照 —— 两种情况下用户都在看着那九行，都得跟着更新。
   if (kind === 'media') {
     try { window.__mpvMedia = JSON.parse(text || '{}'); } catch (e) { window.__mpvMedia = null; }
+    replayOnMedia();   // 回看进度条：快照里的 pos/dur 就是进度读数（2026-12-27，没在回看时是空操作）
     bus.emit(EV.mpvMedia);   // 只报事实：面板是否要重画由 53-streaminfo 决定（分层约束）
     return;
   }
   if (kind === 'fail') {
+    replayBarHide();
     mpvOn = false;
     stopMpvRectWatch();
     $('pause').disabled = true;
@@ -245,6 +272,19 @@ window.__mpv = function (kind, text) {
       mpvPlay(httpUrl);
       return;
     }
+    /* 带错误码的 fail（日志体系 P1 / QA B-02：首帧超时 NEMO-MPV-101 等）：后端同时
+       emit("nemo-err", 六键)，由 00-errors 的监听器画报障卡（标题 + 一句人话 + 恢复动作
+       + 报障码 · 事件 ID）。这里**不再**发 playbackFailed 的纯文本提示 —— 两者都发，
+       用户会同时看到 toast 和卡片，同一件事说两遍。
+       兜底：nemo-err 因故没来（例如这次没带 eventId）时，500ms 后自己按码表画一张 ——
+       「报障码 + 事件 ID」是用户唯一要抄的东西，卡片不能缺席。不带 code 的旧路径不动。 */
+    if (code) {
+      setTimeout(function () {
+        if (typeof errCardCodeShown === 'function' && errCardCodeShown() === code) return;
+        if (typeof nemoErrCard === 'function') nemoErrCard({ code: code, message: text });
+      }, 500);
+      return;
+    }
     // 只报事实：补救（换线路/给提示）由播放层订阅 playbackFailed 处理
     bus.emit(EV.playbackFailed, { detail: '内嵌播放器解码失败：' + (text || '未知原因') + '。' });
     return;
@@ -253,6 +293,13 @@ window.__mpv = function (kind, text) {
     mpvOn = false;
     stopMpvRectWatch();
     $('pause').disabled = true;
+    const replayUrl = state.current ? resolvePlayUrl(state.current.url) : '';
+    // 回看是整档节目的 VOD 清单，播到结尾收到 EOF 是正常结束，不能提示「这个台没有新数据了」
+    if (/[?&]playbacktime=/.test(replayUrl)) {
+      replayBarHide();   // 回看播完：进度条收起，浮层接管
+      setOverlay('回看结束', '这档节目已播完，可以换台或继续回看别的节目。', false, null, true);
+      return;
+    }
     // 直播没有「播完」这回事：中继线路收到 EOF，是中继回退链给了一段非清单文本
     // （v1.8.x 裸 302 到远程中继时，远程被风控会回 200+错误文本，mpv 当清单解析
     // 失败按流结束处理，2026-12-03 用户截图实锤）。和 fail 一样自动补一枪，
@@ -548,9 +595,158 @@ function yspRelayHeal(relayUrl, failText) {
   attempt(0);
 }
 
+/* ---------- 回看进度条（2026-12-27） ----------
+ * 央视频 7 天回看的清单是 VOD（带 EXT-X-ENDLIST、每片带 PROGRAM-DATE-TIME），
+ * 内嵌 libmpv 对它支持 seek：实测写 time-pos 属性（mpv_set_property_string）立刻跳到
+ * 目标秒并继续播，往回拖同样有效。这条链路不加原生 op，用现成的两条：
+ *   · 读：mpvCall('media') 要一份 media 快照，原生回 window.__mpv('media', json)，
+ *     里面的 pos / dur 就是 time-pos 与 duration（mpv/mod.rs read_media_info 已带）。
+ *     ⚠️ 不用 getopt 读 time-pos/duration：读不到时原生按错误上报（NEMO-MPV-108）并弹
+ *     报障卡 —— 回看刚好播完的那一瞬，在途的读取会撞上内核已空闲，完结时弹一张
+ *     「播放命令没有生效」。media 快照拿不到字段就给 {}，任何时刻都不报错。
+ *   · 写：mpvCall('setopt', { key: 'time-pos', value: 秒 }) —— 写 time-pos 就是绝对定位。
+ * ⚠️ 原生 set_option 有「值相同就不下发」的去重缓存（applied_options，为画质档省重设），
+ *   time-pos 这种一直在变的属性会被它误伤：拖到 60 秒 → 放到 65 → 再拖回 60，
+ *   第三次值相同直接被吞。所以这里给值加一个每次递增的 ≤0.01s 小尾巴（replayNudge），
+ *   保证每次拖动都是「新值」；误差远在感知阈值内（一帧 40ms 的 1/4）。
+ *
+ * 轮询只在「回看起播且首帧已出」后开始（firstframe 调 replayPollArm）；首帧前不进回看
+ * 定时的读取，快照里也没有 pos。切台/停止/失败/播完 → replayBarHide 停表并收起；
+ * 直播不轮询（没有进度概念）。
+ */
+let replayTimer = null;   // 轮询定时器（非空 = 正在回看；链式 setTimeout，见 replayTick）
+let replayGen = 0;        // 停表代际：停表/切台时 +1，旧一轮回调据此退出
+let replayDur = 0;        // 本档总时长（秒），来自 media 快照的 dur
+let replayPos = 0;        // 当前播放位置（秒，最近一次快照/seek 的目标值）；锁屏/休眠存现场用
+let replayDrag = false;   // 用户正拖着滑块：轮询不回来抢滑块位置（50-bindings 置位）
+let replayNudge = 0;      // 绕开 setopt 去重缓存的递增小尾巴（见上）
+let replayHold = 0;       // seek 后短暂静默：等 mpv 真跳过去，免得旧 pos 把滑块拽回去
+
+/* 回看当前位置（秒）：45-power 在锁屏/休眠时要把进度存进现场，醒来再跳回这里。
+   只读出口，状态仍只有本文件能写（与 failedPlayUrls 同一约定）。 */
+function replayCurrentPos() {
+  return replayPos;
+}
+/* 回看地址判定：worker 生成的清单地址带 playbacktime（40-playback startReplay 拼接） */
+function replayIsUrl(url) {
+  return /[?&]playbacktime=/.test(String(url || ''));
+}
+
+/* 秒 → 时间读数：不足 1 小时写 m:ss，跨小时写 h:mm:ss（回看单档最长 6 小时） */
+function replayClock(sec) {
+  const t = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const r = t % 60;
+  const p = (n) => (n < 10 ? '0' : '') + n;
+  return h > 0 ? h + ':' + p(m) + ':' + p(r) : m + ':' + p(r);
+}
+
+function replayBarHide() {
+  replayGen += 1;
+  if (replayTimer) { clearTimeout(replayTimer); replayTimer = null; }
+  replayDur = 0;
+  replayPos = 0;
+  replayDrag = false;
+  replayHold = 0;
+  const bar = $('seekbar');
+  if (bar) bar.hidden = true;
+}
+
+/* 刷新进度条。拖动中（replayDrag）只更新时间读数，不回写滑块 value —— 否则轮询结果
+   会把用户正拖着的滑块拽回去。滑块 0..10000 是千分比，按总时长换算成秒。 */
+function replayPaint(pos) {
+  const rng = $('seekRange');
+  const cur = $('seekCur');
+  const dur = $('seekDur');
+  const sec = Math.max(0, Number(pos) || 0);
+  if (rng && !replayDrag) rng.value = replayDur > 0 ? String(Math.round((sec / replayDur) * 10000)) : '0';
+  if (cur) cur.textContent = replayClock(sec);
+  if (dur) dur.textContent = replayDur > 0 ? replayClock(replayDur) : '--:--';
+}
+
+/* 轮询一次：向原生要一份 media 快照（异步回 window.__mpv('media', json) → replayOnMedia）。
+   ⚠️ 用「链式 setTimeout」而不是 setInterval：tools/test/video-geometry.test.js 锁住
+   10-mpv-pip.js 里不许出现 setInterval（那是视频几何 500ms 轮询的旧触发源，已搬去
+   10a-video-geometry.js；这里它不是几何、是回看进度读数）。 */
+function replayTick() {
+  if (!replayTimer) return;   // 已停表（切台/播完/失败都走 replayBarHide）
+  const gen = replayGen;
+  mpvCall('media');
+  if (replayTimer && gen === replayGen) replayTimer = setTimeout(replayTick, 500);
+}
+
+/* media 快照回来时刷进度（window.__mpv 的 media 分支里调）。
+   duration 只在首次拿到、或变化超过 2% 时才采纳 —— HLS 在 seek 之后重读清单，
+   duration 尾数会抖几毫秒；每次采纳会让已经拖好的比例跟着漂。首帧前/播完后快照是
+   {}（无 pos/dur），直接跳过。 */
+function replayOnMedia() {
+  if (!replayTimer || replayDrag || Date.now() < replayHold) return;
+  const m = window.__mpvMedia;
+  if (!m) return;
+  const dur = Number(m.dur);
+  if (isFinite(dur) && dur > 0 && (replayDur <= 0 || Math.abs(dur - replayDur) > replayDur * 0.02)) replayDur = dur;
+  const pos = Number(m.pos);
+  if (isFinite(pos) && pos >= 0) {
+    replayPos = pos;
+    replayPaint(pos);
+  }
+}
+
+/* 首帧后调用：条已显示（replayBarReset 做的）且还没起表，就排第一轮。
+   500ms 是手感与跨桥频率的折中：进度条每秒走 2 格，拖动时的预览是即时的（不等轮询）。 */
+function replayPollArm() {
+  const bar = $('seekbar');
+  if (!bar || bar.hidden || replayTimer) return;
+  replayTimer = setTimeout(replayTick, 0);
+}
+
+/* 换节目/换台时调用（mpvPlay 开头）：先彻底收起，只有回看地址才重新亮起进度条并清零。
+   网页版（<video>）没有这条链路，自然不显示。 */
+function replayBarReset(url) {
+  replayBarHide();
+  if (!hasEmbeddedPlayer || !replayIsUrl(url)) return;
+  const bar = $('seekbar');
+  if (!bar) return;
+  const rng = $('seekRange');
+  const cur = $('seekCur');
+  const dur = $('seekDur');
+  if (rng) rng.value = '0';
+  if (cur) cur.textContent = '0:00';
+  if (dur) dur.textContent = '--:--';
+  bar.hidden = false;
+}
+
+/* 拖动松手后跳到目标秒：夹在 [0, 总时长-0.5]（末尾 0.5s 是 EOF，落到那里会直接「回看结束」），
+   值加递增小尾巴绕开原生去重缓存（见文件内注释），下发后立刻把读数画到目标位置。 */
+async function replaySeekTo(sec) {
+  // mpvOn=false（已播完/失败/已停）时别发：对空闲内核写 time-pos 会失败并弹报障卡
+  if (!mpvOn || !(replayDur > 0)) return;
+  const want = Math.max(0, Math.min(Number(sec) || 0, Math.max(0, replayDur - 0.5)));
+  replayNudge = (replayNudge + 1) % 997;
+  const v = (want + replayNudge / 100000).toFixed(4);
+  replayHold = Date.now() + 800;   // 这 800ms 内轮询不覆盖读数，避免旧 time-pos 闪回
+  await mpvCall('setopt', { key: 'time-pos', value: v });
+  replayPos = want;
+  replayPaint(want);
+}
+
+
 /* ---------- 暂停 / 音量（两条播放路径共用） ---------- */
 
 let mpvPaused = false;
+/* 设置内嵌内核暂停态的唯一入口（2026-12-27 收口）：
+ * 改状态 + 发内核 + 刷界面三件事永远一起做 —— 原先暂停键自己写了这三行，
+ * 45-power 的锁屏暂停/解锁续播再抄一遍就会漏掉某一处（漏了界面图标不翻转，
+ * 用户以为没暂停）。内核空闲（mpvOn=false）时不动，返回 false。
+ * 注意：暂停会经 Rust 侧 refresh_power 释放「播放中」电源档位（不再挡息屏）。 */
+function setMpvPaused(paused) {
+  if (!mpvOn) return false;
+  mpvPaused = !!paused;
+  mpvCall('pause', { paused: mpvPaused });
+  setPauseUI(mpvPaused);
+  return true;
+}
 const VOL_KEY = STORE_KEYS.vol;
 
 function curVol() {

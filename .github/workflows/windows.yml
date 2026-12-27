@@ -162,8 +162,11 @@ jobs:
         env:
           ALIYUN_OSS_AK: ${{ secrets.ALIYUN_OSS_AK }}
           ALIYUN_OSS_SK: ${{ secrets.ALIYUN_OSS_SK }}
+          # P0-5：与 mac 发版共用同一把 Ed25519 私钥（UPDATE_SIGNING_KEY，32 字节种子 base64）。
+          # 缺失 / 派生公钥与客户端内嵌不一致 → upload-oss-win.py 直接失败（发不出客户端会拒装的清单）
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          python -m pip install --quiet 'oss2==2.19.1'
+          python -m pip install --quiet 'oss2==2.19.1' cryptography
           python tools/release/upload-oss-win.py "$env:REL_TAG"
 
       - uses: actions/upload-artifact@v4

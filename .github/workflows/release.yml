@@ -26,6 +26,12 @@ name: release
 #                                  只授 xiaochouyu-nemo 桶的 Get/Put/List）
 #   这两项缺失或上传失败会让 job 标红（不是跳过）：latest.json 不更新，已升级客户端会永远
 #   显示「已是最新」。上传脚本 tools/release/upload-oss.py 与本地补传是同一份。
+#
+# 更新包签名（P0-5，2026-12-24 起必需）：
+#   UPDATE_SIGNING_KEY  Ed25519 私钥种子的 base64（32 字节）。upload-oss.py 用它给 zip 签名写进
+#                       latest.json 的 sig；客户端内嵌公钥（updater.rs 的 UPDATE_PUBKEY_HEX）离线验签。
+#                       缺失 / 派生公钥与客户端内嵌不一致 → 上传步骤直接红（fail-closed）。
+#                       轮换私钥只能发一版用旧私钥签名的应用（旧客户端只认旧公钥）。
 
 on:
   push:
@@ -153,11 +159,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 安装 oss2
-        run: python3 -m pip install --quiet 'oss2==2.19.1'
+      - name: 安装 oss2 与 cryptography（签名用）
+        run: python3 -m pip install --quiet 'oss2==2.19.1' cryptography
 
       - name: 上传到 OSS（国内更新主源）
         env:
           ALIYUN_OSS_AK: ${{ secrets.ALIYUN_OSS_AK }}
           ALIYUN_OSS_SK: ${{ secrets.ALIYUN_OSS_SK }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: python3 tools/release/upload-oss.py "${GITHUB_REF_NAME}"

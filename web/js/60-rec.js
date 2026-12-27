@@ -266,7 +266,7 @@ async function recCatchupMissed(ruleId) {
   const url = catchupUrl(ch, start, stop);
   const [, err] = await recCreate(url, rule.channel,
     '补录 ' + (rule.title || rule.channel), Date.now(), (stop - Date.now()) / 1000);
-  toast(err ? '补录失败：' + err : '补录已开始：' + (rule.title || rule.channel));
+  toast(err ? '补录失败：' + errText(err) : '补录已开始：' + (rule.title || rule.channel));
   updateRecBadge();
   bus.emit(EV.recTasksChanged);
 }
@@ -438,7 +438,7 @@ function renderRecList(taskList) {
         : op === 'reveal' ? await recCall('rec-reveal', { id })
         : op === 'remove' ? await recCall('rec-remove', { id, deleteFile: true })
         : null;
-      if (r && r.__error) toast('操作失败：' + r.__error);
+      if (r && r.__error) toast('操作失败：' + errText(r.__error));
       updateRecBadge();
       bus.emit(EV.recTasksChanged);
     });
@@ -500,7 +500,7 @@ async function recCurrentChannel(min) {
   const durTxt = min === 0 ? '（不限时长）'
     : min >= 60 ? '（' + (min % 60 === 0 ? (min / 60) + ' 小时' : Math.floor(min / 60) + ' 小时 ' + (min % 60) + ' 分') + '）'
     : '（' + min + ' 分钟）';
-  toast(err ? '创建失败：' + err : '开始录制 ' + cur.name + durTxt);
+  toast(err ? '创建失败：' + errText(err) : '开始录制 ' + cur.name + durTxt);
   if (!err) { updateRecBadge(); bus.emit(EV.recTasksChanged); }
 }
 
@@ -514,7 +514,7 @@ function openRecDrawer() {
     fillChannelSelect('ruleChannel');   // 定时规则下拉（当前台/收藏/最近/央视，幂等）
     if (ruleEpgRenderer) ruleEpgRenderer();   // 节目预览
     bus.emit(EV.recTasksChanged);
-  } catch (e) { toast('录制面板打开失败：' + e.message); }
+  } catch (e) { toast('录制面板打开失败：' + errText(e)); }
 }
 function closeRecDrawer() {
   closeNotifyDrawer();
@@ -553,7 +553,7 @@ function setupRecording() {
   // 保存位置：自定义目录（系统选择面板）+ 恢复默认
   $('recPickDirBtn').addEventListener('click', async () => {
     const r = await recCall('rec-pickdir');
-    if (r && r.__error) { toast('选择失败：' + r.__error); return; }
+    if (r && r.__error) { toast('选择失败：' + errText(r.__error)); return; }
     if (r && r.dir) { toast('保存位置已更改'); refreshRecDirLabel(); }
   });
   $('recDirResetBtn').addEventListener('click', async () => {
@@ -606,7 +606,7 @@ function setupRecording() {
       if (days !== 'once') {
         recAddRule({ channel: ch.name, url, tvgId: ch.tvgId || '', title, timeHM: t, durMin: dur, days });
       }
-      toast(err ? '创建失败：' + err
+      toast(err ? '创建失败：' + errText(err)
         : '节目已开播，直接开始录制剩余 ' + Math.max(1, Math.round((immStop - Date.now()) / 60000)) + ' 分钟：' + title);
       bus.emit(EV.recTasksChanged);
       if (!err) updateRecBadge();
@@ -683,9 +683,9 @@ function setupRecording() {
   setTimeout(recRuleTick, 3000);
   window.__recBound = true;   // 原生启动自检读这个标记
   } catch (e) {
-    toast('录制功能初始化失败：' + e.message);
+    toast('录制功能初始化失败：' + errText(e));
     store.set(STORE_KEYS.recErr, String(e.stack || e.message));
-    nativeBridge && nativeBridge.postMessage({ action: 'jslog', msg: 'setupRecording: ' + e.message });
+    webLog('setupRecording: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 

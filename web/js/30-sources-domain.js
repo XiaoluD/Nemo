@@ -105,11 +105,11 @@ async function removeCustomSource(s) {
   bus.emit(EV.uiToast, { text: '已删除源「' + s.name + '」' });
 }
 
-/* 恢复上次频道：记住 源 + 频道URL，启动后静默重放 */
+/* 恢复上次频道：记住 源 + 频道URL，启动后静默重放（回看中记原直播线路 liveUrl） */
 function rememberChannel() {
   if (!state.current || !state.activeSource) return;
   store.setJson(STORE_KEYS.last, {
-    src: state.activeSource.id, url: state.current.url,
+    src: state.activeSource.id, url: state.current.liveUrl || state.current.url,
   });
 }
 

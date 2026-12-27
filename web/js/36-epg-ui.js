@@ -56,6 +56,9 @@ function epgTimelineHtml(list, canReplay, now) {
 function epgTimelineBind(box, ch, canReplay) {
   const tl = box.querySelector('#epgTl');
   if (!tl) return;
+  // ch 可能是回看中的临时对象（url 带 playbacktime，liveUrl 才是原直播线路）：
+  // 录制/切台都得用原线路，不然录/播的是那条本机回看地址
+  const liveUrl = ch.liveUrl || ch.url;
   tl.addEventListener('click', async (e) => {
     // 快捷图标：预约 / 录制（直接执行，不弹详情）
     const ic = e.target.closest('.tl-ic');
@@ -65,7 +68,7 @@ function epgTimelineBind(box, ch, canReplay) {
       const start = +block.dataset.s, stop = +block.dataset.e, title = block.dataset.t || '';
       if (ic.dataset.act === 'book') { bookQuick(ch, { start, stop, title }); return; }
       if (ic.dataset.act === 'rec' && recSupport()) {
-        const url = resolvePlayUrl(ch.url);
+        const url = resolvePlayUrl(liveUrl);
         const [, err] = await recCreate(url, ch.name, title, start - 120000, (stop - start) / 1000 + 240);
         toast(err ? '创建失败：' + err : '已创建录制：' + title);
       }
@@ -76,28 +79,32 @@ function epgTimelineBind(box, ch, canReplay) {
     const start = +block.dataset.s, stop = +block.dataset.e;
     if (stop <= Date.now()) {
       if (canReplay) {
-        playChannel(Object.assign({}, ch, { url: catchupUrl(ch, start, stop) }), state.activeSource, true);
-        setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
+        startReplay(ch, start, stop, state.activeSource);
       } else toast('该频道不支持回看');
       return;
     }
     if (start > Date.now()) { bookQuick(ch, { start, stop, title: block.dataset.t || '' }); return; }
-    // 正在播：切到这个台
-    playChannel(ch, state.activeSource);
+    // 正在播：切到这个台（回看中点它 = 回到这个台的直播线路）
+    if (ch.liveUrl) {
+      const live = Object.assign({}, ch, { url: ch.liveUrl });
+      delete live.liveUrl;
+      playChannel(live, state.activeSource);
+    } else playChannel(ch, state.activeSource);
   });
 }
 
 let epgSeq = 0;
-let epgDay = 0;   // 节目单日期偏移：0=今天，1..6=未来几天（XMLTV 预载窗口 6 天）
+let epgDay = 0;   // 节目单日期偏移：0=今天，-7..-1=过去 7 天（回看），1..6=未来几天
 
 function epgDayLabel(offset) {
   const d = new Date(Date.now() + offset * 86400000);
-  const prefix = offset === 0 ? '今天 ' : offset === 1 ? '明天 ' : '';
+  const prefix = offset === 0 ? '今天 ' : offset === 1 ? '明天 '
+    : offset === -1 ? '昨天 ' : offset === -2 ? '前天 ' : '';
   return prefix + d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) +
     ' 周' + '日一二三四五六'[d.getDay()];
 }
 
-/* 按日期偏移过滤节目（offset=0 保持整档含过去 12h，回看依赖它） */
+/* 按日期偏移过滤节目（offset=0 保持整档含过去节目，回看依赖它） */
 function epgDayList(list, offset) {
   if (!offset) return list;
   const d = new Date(Date.now() + offset * 86400000);
@@ -137,21 +144,23 @@ async function renderEpg() {
   const dayListFull = epgDayList(list, epgDay);
   const canReplay = await catchupSupported(cur);
   const declared = channelSupportsCatchup(cur);
-  const hint = canReplay ? '· 点历史节目回看 / 正在播点击切台 / 未来节目点击预约'
+  const hint = canReplay
+    ? (yspCatchupSlug(cur) ? '· 点历史节目回看（支持 7 天内） / 正在播点击切台 / 未来节目点击预约'
+      : '· 点历史节目回看 / 正在播点击切台 / 未来节目点击预约')
     : (declared ? '· 该源未实现回看' : '· 该频道不支持回看');
   box.innerHTML = '<div class="epg-head"><span>节目单 · ' + escapeHtml(cur.name) + '</span>' +
     '<span class="epg-sub">' + hint + '</span></div>' +
     '<div class="epg-days">' +
-    '<button class="ec-btn day-nav" id="epgDayPrev" title="前一天"' + (epgDay <= 0 ? ' disabled' : '') + '>‹</button>' +
+    '<button class="ec-btn day-nav" id="epgDayPrev" title="前一天"' + (epgDay <= -7 ? ' disabled' : '') + '>‹</button>' +
     '<span class="epg-day-label">' + epgDayLabel(epgDay) + '</span>' +
     '<button class="ec-btn day-nav" id="epgDayNext" title="后一天"' + (epgDay >= 6 ? ' disabled' : '') + '>›</button>' +
-    (epgDay > 0 ? '<button class="ec-btn day-nav" id="epgDayToday">回到今天</button>' : '') +
+    (epgDay !== 0 ? '<button class="ec-btn day-nav" id="epgDayToday">回到今天</button>' : '') +
     '</div>' +
     epgTimelineHtml(dayListFull, canReplay, now);
 
-  // 日期导航：0..6（XMLTV 预载窗口 [now-12h, now+6d]，未来最多 6 天）
+  // 日期导航：-7..6（XMLTV 内存窗口 [now-7d, now+6d]，过去 7 天供回看）
   const nav = (delta) => {
-    epgDay = Math.max(0, Math.min(6, epgDay + delta));
+    epgDay = Math.max(-7, Math.min(6, epgDay + delta));
     renderEpg();
   };
   const prev = $('epgDayPrev'), next = $('epgDayNext'), todayBtn = $('epgDayToday');
@@ -210,8 +219,8 @@ function setupEpgPanel() {
     apply(open);
   } catch (e) {
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupEpgPanel: ' + e.message });
-    } catch (_) { /* 网页版无桥 */ }
+      webLog('setupEpgPanel: ' + e.message, WEB_SETUP_FAIL);
+    } catch (_) { /* 日志通道自己不许把启动带崩 */ }
   }
 }
 

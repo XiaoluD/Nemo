@@ -211,7 +211,7 @@ function aiChatRender(msgs) {
       const rec = (msg.recs || [])[+el.dataset.ri] || {};
       const [, err] = await recCreate(rec.url, rec.channel || '录制', rec.title || rec.channel,
         rec.startAt || Date.now(), rec.durMin ? rec.durMin * 60000 : 0);
-      if (err) { el.disabled = false; toast('创建失败：' + err); return; }
+      if (err) { el.disabled = false; toast('创建失败：' + errText(err)); return; }
       el.innerHTML = icon('check', 13) + ' 已创建录制任务';
       updateRecBadge();
     });
@@ -474,7 +474,7 @@ async function loadAiModels(manual) {
         escapeHtml(m) + '</option>').join('');
     if (manual) toast('获取到 ' + r.models.length + ' 个模型');
   } else {
-    const detail = r && r.__error ? '：' + r.__error.slice(0, 80) : '';
+    const detail = r && r.__error ? '：' + errText(r.__error).slice(0, 80) : '';
     sel.innerHTML = '<option value="">模型：' + escapeHtml(cfg.model || '未配置') + '</option>';
     if (manual) toast('获取模型列表失败' + detail);
   }
@@ -503,7 +503,7 @@ function openAiDrawer() {
       aiChatRender(aiMsgs);
     }
     loadAiModels(false);   // 静默刷新模型下拉；失败保留手填模型
-  } catch (e) { toast('AI 管家打开失败：' + e.message); }
+  } catch (e) { toast('AI 管家打开失败：' + errText(e)); }
 }
 function closeAiDrawer() {
   closeDrawer('aiScrim');
@@ -608,8 +608,8 @@ function setupAI() {
     });
     window.__aiBound = true;   // 原生启动自检读这个标记
   } catch (e) {
-    toast('AI 管家初始化失败：' + e.message);
-    nativeBridge && nativeBridge.postMessage({ action: 'jslog', msg: 'setupAI: ' + e.message });
+    toast('AI 管家初始化失败：' + errText(e));
+    webLog('setupAI: ' + e.message, WEB_SETUP_FAIL);
   }
 }
 

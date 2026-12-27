@@ -208,7 +208,7 @@ async function runSourceUpdate(remote, stEl) {
     st.textContent = '更新失败：' + ((e && e.message) || e);
     // 契约 §6：界面文案给用户看，jslog 给排查用——静默失败时这是唯一线索
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'runSourceUpdate: ' + ((e && e.message) || e) });
+      webLog('runSourceUpdate: ' + ((e && e.message) || e), WEB_SETUP_FAIL);
     } catch (_) {}
   }
 }
@@ -287,8 +287,8 @@ async function setupExternalButton() {
     });
   } catch (e) {
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupExternalButton: ' + e.message });
-    } catch (_) { /* 网页版无桥 */ }
+      webLog('setupExternalButton: ' + e.message, WEB_SETUP_FAIL);
+    } catch (_) { /* 日志通道自己不许把启动带崩 */ }
   }
 }
 

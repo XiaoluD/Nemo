@@ -28,12 +28,30 @@ let guideNoAuto = false; // 用户手动点掉详情条后，重绘不再自动�
 
 function guidePid(channel, start) { return normName(channel) + '-' + start; }
 
+/* 分类下拉的可选项 = 当前频道清单里**真实存在**的分类，顺序与侧栏一致（categoryOrder）。
+   2026-12-27 修（用户反馈「选分类后 0 个频道」）：原来直接遍历写死的 CATS 生成选项，
+   而内置清单的分组叫「央视频」/「海外频道」，根本不在 CATS 里 —— 下拉里多出一个
+   永远空着的「央视」，真实存在的两个分类反而选不到。截图里选中的正是「央视」→
+   「「央视」· 0 个频道 / 该分类暂无节目单」。现在只列真实分类，空分类无从选起。 */
+function guideCatList() {
+  let cats = [];
+  try { if (typeof categoryOrder === 'function') cats = categoryOrder().slice(); } catch (e) { cats = []; }
+  if (!cats.length && typeof state === 'object' && state && Array.isArray(state.aggregated)) {
+    for (const a of state.aggregated) if (a.cat && cats.indexOf(a.cat) < 0) cats.push(a.cat);
+  }
+  return cats.filter((c) => c && c !== FAV_CAT && c !== HIS_CAT && c !== '__flat');
+}
+
 function guideFillCats() {
   const sel = $('gCategory');
   if (!sel) return;
+  const list = guideCatList();
   let html = '<option value="all">全部频道</option>';
-  for (const c of CATS) html += '<option value="' + escapeHtml(c) + '">' + escapeHtml(c) + '</option>';
+  for (const c of list) html += '<option value="' + escapeHtml(c) + '">' + escapeHtml(c) + '</option>';
   sel.innerHTML = html;
+  // 记住的分类已经不在清单里（源换过 / 旧值无效）→ 回到全部频道，别停在一个空列表上
+  if (EG.guideCat && EG.guideCat !== 'all' && list.indexOf(EG.guideCat) < 0) EG.guideCat = 'all';
+  sel.value = EG.guideCat || 'all';
 }
 
 function guideSyncCatSelect() {
@@ -288,11 +306,12 @@ function openGuide(opts) {
   egCloseSettingsView();          // 视图互斥：设置视图开着先收起（GUIDE-VIEW）
   $('epgGridScrim').hidden = false;
   egApplyView(true);
-  if (!(EG.day >= 0 && EG.day <= 6)) EG.day = 0;
+  if (!(EG.day >= -7 && EG.day <= 6)) EG.day = 0;
   // AI 栏：显式 opts.ai 优先并持久化；否则按上次保存的展开态
   if (opts.ai != null) guideApplyAiCol(!!opts.ai, opts.ai !== settings.guideAiCol);
-  else guideApplyAiCol(settings.guideAiCol !== false, false);
+  else   guideApplyAiCol(settings.guideAiCol !== false, false);
   guideRestoreAiWidth();
+  guideFillCats();      // 每次打开按当前清单重建分类选项（换源 / 聚合晚到都能跟上）
   guideSyncCatSelect();
   guideSyncHead();
   renderEpgGrid();
@@ -425,7 +444,7 @@ function guideReveal(channel, start, stop, title, flash) {
     const t0 = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime();
     const ds = new Date(start);
     const shift = Math.round((new Date(ds.getFullYear(), ds.getMonth(), ds.getDate()).getTime() - t0) / 86400000);
-    if (shift >= 0 && shift <= 6 && shift !== EG.day) {
+    if (shift >= -7 && shift <= 6 && shift !== EG.day) {
       EG.day = shift;
       renderEpgGrid();
       hit = guideFindInRows(channel, start);

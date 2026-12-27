@@ -51,6 +51,49 @@ pub const OSS_BASE: &str = "https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com
 /// 单个源内最多尝试几次（每次都从断点续传，不是从头重下）。
 const ATTEMPTS_PER_SOURCE: u32 = 3;
 
+/// 更新包签名公钥（Ed25519，32 字节 hex）—— **信任锚，写死在二进制里**（P0-5）。
+///
+/// 之前整条更新链只有 sha256 与 adhoc 的 `codesign --verify`：清单和包都放在同一个桶里，
+/// 拿到桶写权限（或劫持传输）的人可以同时改包和 .sha256，客户端没有任何锚点能识破。
+/// 现在 manifest（macOS `latest.json` / Windows `latest-win.json`）的 `sig` 字段必须是
+/// 这把私钥对包体字节的 Ed25519 签名：
+///   * macOS：`sig` 签的是 zip 字节；Windows：`sig` 签的是 zip 字节、`setup.sig` 签的是
+///     setup.exe 字节（两样资产各有各的锚点，装哪样验哪样）；
+///   * 私钥只在发布方手里（GitHub Actions Secret `UPDATE_SIGNING_KEY`，base64 的 32 字节种子），
+///     由 `tools/release/upload-oss.py`（mac）/ `upload-oss-win.py`（Windows）在写 manifest 前签；
+///   * 客户端用 ring 离线验签（不联网查证书、不依赖系统信任库）；
+///   * 清单缺 `sig` 或签名不对 → **拒绝安装**（fail-closed），沿用「校验值缺失即拒绝」同一条底线。
+///
+/// 换钥匙只能发一版用旧钥匙签名的应用来轮换（旧客户端只认旧公钥）。
+/// 私钥种子丢失 = 存量客户端无法再自动更新，只能让用户手动装新包。
+pub const UPDATE_PUBKEY_HEX: &str =
+    "468b9340c7f68db2d127e938846882c069334b28926e7ee58b39db5cd28f896e";
+
+/// 十六进制串 → 字节（奇数长度 / 非 hex → None）。
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// 验签（P0-5）：`bytes` 的 Ed25519 签名 `sig_hex`（128 位 hex）是否由 `pubkey_hex` 对应私钥签出。
+///
+/// 纯函数（不读文件），测试里用 ring 现场生成的密钥对就能正反两面都验。
+pub fn verify_package_signature(bytes: &[u8], sig_hex: &str, pubkey_hex: &str) -> Result<(), String> {
+    let pk = hex_decode(pubkey_hex).ok_or("内嵌公钥格式非法")?;
+    let sig = hex_decode(sig_hex).ok_or("签名格式非法（不是 hex）")?;
+    if pk.len() != 32 || sig.len() != 64 {
+        return Err("签名或公钥长度不对".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk)
+        .verify(bytes, &sig)
+        .map_err(|_| "安装包签名验证失败：这个包不是发布方签出来的（或已被替换）".to_string())
+}
+
 /// 平台对应的 manifest 文件名：macOS `latest.json`（mac 客户端既有契约，不能动）；
 /// Windows `latest-win.json`（独立一份，避免两个平台的包互相顶掉）。
 fn manifest_name() -> &'static str {
@@ -92,7 +135,18 @@ pub fn download_text(url: &str, limit: usize) -> Result<String, String> {
         Ok(t) => Ok(t),
         Err(e) if e.retry_other_scheme => match flip_scheme(url) {
             Some(alt) => match fetch_text(&alt, limit) {
-                Ok(t) => Ok(t),
+                Ok(t) => {
+                    // 换协议成功也要留痕：否则「为什么这个地址突然通了」只能靠猜
+                    crate::log::warn_code(
+                        "NEMO-UPD-501",
+                        "upd.check.flipped",
+                        "原协议连接失败，已换协议重试成功",
+                    )
+                    .subsystem(crate::log::Subsystem::Upd)
+                    .field("switched", true)
+                    .emit();
+                    Ok(t)
+                }
                 Err(_) => Err(e.readable(url)),
             },
             None => Err(e.readable(url)),
@@ -215,11 +269,12 @@ pub fn save(file: &str, content: &str, playlists_dir: &Path) -> Result<String, S
     // 两种分隔符都算：Windows 侧同一个入口也会被调到
     let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     if name.is_empty() || name == "." || name == ".." {
-        return Err("文件名非法".into());
+        return Err("NEMO-SYS-001 文件名非法".into());
     }
-    std::fs::create_dir_all(playlists_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(playlists_dir)
+        .map_err(|e| format!("NEMO-SYS-011 建订阅源目录失败：{e}"))?;
     let path = playlists_dir.join(name);
-    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    std::fs::write(&path, content).map_err(|e| format!("NEMO-SYS-011 写入订阅源失败：{e}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -250,6 +305,8 @@ pub struct Manifest {
     /// 统一带 `v` 前缀（`v2.2.0`）
     pub tag: String,
     pub sha256: String,
+    /// P0-5：发布方对 zip 字节的 Ed25519 签名（128 位 hex）。缺了它清单就不成立。
+    pub sig: String,
     pub url: String,
     /// 备用下载源（**只收阿里云 OSS 域名**；发版脚本现在写空数组，第三方地址一律丢弃）
     pub mirrors: Vec<String>,
@@ -262,6 +319,8 @@ pub struct Manifest {
 pub struct SetupAsset {
     pub url: String,
     pub sha256: String,
+    /// P0-5：发布方对 setup.exe 字节的 Ed25519 签名（128 位 hex）。没签名就不认这个 setup。
+    pub sig: String,
     /// 仅用于展示/校验日志，可为 0（旧脚本没写时）
     pub size: u64,
 }
@@ -302,6 +361,16 @@ pub fn parse_manifest(text: &str) -> Option<Manifest> {
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
+    // P0-5：签名是清单的必要字段 —— 缺 sig / 不是 128 位 hex 一律当清单不完整（fail-closed）
+    let sig = v
+        .get("sig")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if sig.len() != 128 || !sig.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let url = v.get("url").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
     if !is_oss_asset_url(&url) {
         return None;
@@ -321,10 +390,12 @@ pub fn parse_manifest(text: &str) -> Option<Manifest> {
     // 字段存在但内容不合格（非 OSS 地址 / sha 不是 64 位 hex）→ 当作没有（None），
     // Windows 退回 zip 换包流程；不因此把整份 manifest 判死，旧客户端才不会跟着遭殃。
     let setup = v.get("setup").and_then(parse_setup_asset);
-    Some(Manifest { tag: normalize_tag(tag_raw), sha256, url, mirrors, setup })
+    Some(Manifest { tag: normalize_tag(tag_raw), sha256, sig, url, mirrors, setup })
 }
 
-/// 解析 manifest 的 `setup` 对象；任何一项不合格返回 None（不放松 OSS 与 sha 的底线）。
+/// 解析 manifest 的 `setup` 对象；任何一项不合格返回 None（不放松 OSS、sha 与签名的底线）。
+/// P0-5 起 `setup` 必须自带 `sig`（对 setup.exe 字节的 Ed25519 签名）—— 没签名就不认它，
+/// Windows 退回 zip 换包路径（zip 有自己的 `sig`），绝不装一个没锚点的安装器。
 fn parse_setup_asset(v: &serde_json::Value) -> Option<SetupAsset> {
     let sha256 = v
         .get("sha256")
@@ -335,12 +406,21 @@ fn parse_setup_asset(v: &serde_json::Value) -> Option<SetupAsset> {
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
+    let sig = v
+        .get("sig")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if sig.len() != 128 || !sig.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let url = v.get("url").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
     if !is_oss_asset_url(&url) {
         return None;
     }
     let size = v.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
-    Some(SetupAsset { url, sha256, size })
+    Some(SetupAsset { url, sha256, sig, size })
 }
 
 /// 拉 OSS 上的 manifest。**8 秒总超时**：挂了不能把「检查更新」拖成 30 秒，
@@ -350,9 +430,11 @@ fn fetch_manifest() -> Result<Manifest, String> {
         .timeout(Duration::from_secs(8))
         .set("User-Agent", &user_agent())
         .call()
-        .map_err(|e| e.to_string())?;
-    let text = resp.into_string().map_err(|e| e.to_string())?;
-    parse_manifest(&text).ok_or_else(|| format!("{} 内容不完整", manifest_name()))
+        .map_err(|e| format!("NEMO-UPD-501 拉取清单失败：{e}"))?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("NEMO-UPD-501 读清单响应失败：{e}"))?;
+    parse_manifest(&text).ok_or_else(|| format!("NEMO-UPD-502 {} 内容不完整", manifest_name()))
 }
 
 /// 本平台资产的 OSS 地址：macOS `nemo-{variant}-arm64.zip`，Windows `nemo-{variant}-x64.zip`。
@@ -404,7 +486,17 @@ fn update_candidates(variant: &str, tag: &str, primary: &str, mirrors: &[String]
 /// 就返回 Err（界面显示「检查失败」），不再回退 GitHub HEAD / api.github.com。
 /// manifest 能解析就以它为准（说没更新就是 None）。
 pub fn check(local_version: &str) -> Result<Option<serde_json::Value>, String> {
-    let m = fetch_manifest().map_err(|e| format!("更新源（阿里云 OSS）不可用：{e}"))?;
+    let m = fetch_manifest().map_err(|e| {
+        let (code, event) = if e.contains(manifest_name()) {
+            ("NEMO-UPD-502", "upd.manifest.invalid")
+        } else {
+            ("NEMO-UPD-501", "upd.check.failed")
+        };
+        crate::log::warn_code(code, event, format!("检查更新失败：{e}"))
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        format!("更新源（阿里云 OSS）不可用：{e}")
+    })?;
     if !is_newer(&m.tag, local_version) {
         return Ok(None);
     }
@@ -427,7 +519,13 @@ fn verify_signature(app: &Path) -> Result<(), String> {
         .args(["--verify", "--deep", "--strict"])
         .arg(app)
         .output()
-        .map_err(|_| "无法调用 codesign，已中止安装。".to_string())?;
+        .map_err(|_| {
+            let msg = "无法调用 codesign，已中止安装。".to_string();
+            crate::log::error("NEMO-UPD-505", "upd.signature.invalid", msg.clone())
+                .subsystem(crate::log::Subsystem::Upd)
+                .emit();
+            msg
+        })?;
     if out.status.success() {
         return Ok(());
     }
@@ -438,9 +536,13 @@ fn verify_signature(app: &Path) -> Result<(), String> {
         .find(|l| !l.trim().is_empty())
         .map(|l| l.trim().to_string())
         .unwrap_or_else(|| format!("codesign 退出码 {}", out.status.code().unwrap_or(-1)));
-    Err(format!(
-        "安装包签名校验未通过，已中止安装（{detail}）。请到发布页手动下载安装包"
-    ))
+    let msg = format!(
+        "安装包签名校验未通过，已中止安装（{detail}）。请到 Releases 页面手动下载安装包"
+    );
+    crate::log::error("NEMO-UPD-505", "upd.signature.invalid", msg.clone())
+        .subsystem(crate::log::Subsystem::Upd)
+        .emit();
+    Err(msg)
 }
 
 /// 非 macOS：没有 codesign，签名为空操作（Windows 的包体自洽由解包清单与 sha256 兜底）。
@@ -460,14 +562,14 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         .args(["-a", "256"])
         .arg(path)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("NEMO-UPD-504 无法计算校验值：{e}"))?;
     if !out.status.success() {
-        return Err("无法计算校验值（shasum 执行失败）".into());
+        return Err("NEMO-UPD-504 无法计算校验值（shasum 执行失败）".into());
     }
     let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
     let first = text.split_whitespace().next().unwrap_or("");
     if first.len() != 64 || !first.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("无法计算校验值（shasum 输出异常）".into());
+        return Err("NEMO-UPD-504 无法计算校验值（shasum 输出异常）".into());
     }
     Ok(first.to_string())
 }
@@ -659,67 +761,20 @@ fn download_from_source(
             Err(e) => last = e.msg,
         }
     }
-    Err(format!("{last}（已尝试 {ATTEMPTS_PER_SOURCE} 次）"))
+    Err(format!("NEMO-UPD-503 {last}（已尝试 {ATTEMPTS_PER_SOURCE} 次）"))
 }
 
-/// 校验清单：manifest 里有（且 tag 对得上）就用 manifest 的，不再多打一次请求；
-/// 否则按老规矩拉 `{zip_url}.sha256`（跟 zip 同源）。
-/// 任何一步拿不到合法的 64 位十六进制值 → Err（fail-closed 不放松）。
-fn expected_sha256(zip_url: &str, manifest: Option<&Manifest>, tag: &str) -> Result<String, String> {
-    if let Some(m) = manifest {
-        if m.tag == tag {
-            return Ok(m.sha256.clone());
-        }
-    }
-    let text = download_text(&format!("{zip_url}.sha256"), 1 << 16).map_err(|_| {
-        "发布包缺少校验清单（.sha256），已拒绝安装。请到发布页手动下载安装包".to_string()
-    })?;
-    let hex = text.split_whitespace().next().unwrap_or("").trim().to_lowercase();
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("校验清单格式非法（不是 64 位 sha256），已拒绝安装。".into());
-    }
-    Ok(hex)
-}
-
-/// 安装包的校验清单：manifest 的 `setup.sha256`（tag 对得上）优先，否则拉 `{url}.sha256`；
-/// 任何一步拿不到合法 64 位 hex → Err（fail-closed，与 zip 同一条底线）。
-fn expected_setup_sha256(
-    setup_url: &str,
-    manifest: Option<&Manifest>,
-    tag: &str,
-) -> Result<String, String> {
-    if let Some(m) = manifest {
-        if m.tag == tag {
-            if let Some(s) = &m.setup {
-                return Ok(s.sha256.clone());
-            }
-        }
-    }
-    let text = download_text(&format!("{setup_url}.sha256"), 1 << 16).map_err(|_| {
-        "安装包缺少校验清单（.sha256），已拒绝安装。请到发布页手动下载安装包".to_string()
-    })?;
-    let hex = text.split_whitespace().next().unwrap_or("").trim().to_lowercase();
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("校验清单格式非法（不是 64 位 sha256），已拒绝安装。".into());
-    }
-    Ok(hex)
-}
-
-/// 下载 + 校验（Windows 与 macOS 共用）：候选只走阿里云 OSS，逐个试；
+/// 下载 + 校验（Windows zip 回退与 macOS 共用）：候选只走阿里云 OSS，逐个试；
 /// 一个候选下不下来或校验不过就换下一个，全部失败才报错（错误带最后那个候选的原因）。
+///
+/// P0-5：每个候选要过 **sha256（完整性）+ Ed25519 签名（来源，对 zip 原始字节）** 两道才算数。
 fn download_verified(
-    tag: &str,
     zip_url: &str,
+    manifest: &Manifest,
     zip: &Path,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
-    // manifest 在这里只用来拿 mirrors 与 sha256；拿不到就全靠各源的 `.sha256`（老规矩）。
-    let manifest = fetch_manifest().ok();
-    let mirrors: &[String] = match manifest.as_ref().filter(|m| m.tag == tag) {
-        Some(m) => &m.mirrors,
-        None => &[],
-    };
-    let candidates = update_candidates(variant(), tag, zip_url, mirrors);
+    let candidates = update_candidates(variant(), &manifest.tag, zip_url, &manifest.mirrors);
     let agent = download_agent();
 
     let mut verified = false;
@@ -734,14 +789,8 @@ fn download_verified(
             last_err = format!("{url}：{e}");
             continue;
         }
-        // 校验：manifest / .sha256 拿不到就拒绝（fail-closed）
-        let expected = match expected_sha256(url, manifest.as_ref(), tag) {
-            Ok(s) => s,
-            Err(e) => {
-                last_err = format!("{url}：{e}");
-                continue;
-            }
-        };
+        // 校验一：sha256（完整性）—— 期望值只认签名清单里的（不再拉 .sha256 旁路）
+        let expected = manifest.sha256.clone();
         let actual = sha256_of(zip)?;
         if expected != actual {
             last_err = format!(
@@ -751,22 +800,56 @@ fn download_verified(
             );
             continue;
         }
+        // 校验二（P0-5）：用内嵌公钥离线验签（对 zip 原始字节）
+        let bytes = std::fs::read(zip).map_err(|e| format!("读取安装包失败：{e}"))?;
+        if let Err(e) = verify_package_signature(&bytes, &manifest.sig, UPDATE_PUBKEY_HEX) {
+            last_err = format!("{url}：{e}");
+            continue;
+        }
         verified = true;
         break;
     }
     if !verified {
-        return Err(format!("安装包下载失败（仅阿里云 OSS 源）：{last_err}"));
+        let msg = format!("NEMO-UPD-503 安装包下载或验签失败（仅阿里云 OSS 源）：{last_err}");
+        crate::log::error("NEMO-UPD-503", "upd.download.failed", msg.clone())
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        return Err(msg);
     }
     Ok(())
+}
+
+/// P0-5：安装前必须有「签名清单」（含 sig），fail-closed：
+///   · 拉不到 / 解析不了 / 没有合法 sig → 拒绝安装（不再退回只看 `.sha256`；
+///     包和 .sha256 都在同一个桶里，没有签名锚点等于没校验）；
+///   · 清单版本与请求安装的版本不一致 → 拒绝安装。
+fn manifest_for_install(tag: &str) -> Result<Manifest, String> {
+    let manifest = fetch_manifest().map_err(|e| {
+        let msg = format!(
+            "无法获取更新签名清单（{}）：{e}。已拒绝安装，可到发布页手动下载",
+            manifest_name()
+        );
+        crate::log::error("NEMO-UPD-502", "upd.manifest.unavailable", msg.clone())
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        msg
+    })?;
+    if manifest.tag != tag {
+        return Err(format!(
+            "更新清单版本（{}）与请求安装的版本（{tag}）不一致，已拒绝安装",
+            manifest.tag
+        ));
+    }
+    Ok(manifest)
 }
 
 /// 下载 + 校验 + 解包 + 写换包脚本并退出应用。
 ///
 /// 换包必须离开本进程做：正在运行的 `.app` / `nemo.exe` 都不能自己替换自己。
 ///   · macOS：与 Swift 版 `swapScript` 同构（codesign / ditto / `/bin/sh` 换包脚本：
-///     等父进程退出 → 备份旧包 → 换入 → 重启 → 失败回滚）；
-///   · Windows：`install_windows`（下载 zip → 校验 → `tar.exe` 解包 →
-///     写 `cmd.exe` 换包脚本，等本进程退出后 robocopy 覆盖安装目录并重启）。
+///     等父进程退出 → 备份旧包 → 换入 → 健康检查 → 重启 → 失败回滚）；
+///   · Windows：`install_windows`（manifest 带签名的 `setup` 走方案 B 安装器静默更新；
+///     否则 zip 换包：下载 → 校验/验签 → `tar.exe` 解包 → `cmd.exe` 换包脚本）。
 pub fn install(
     info: &serde_json::Value,
     on_progress: impl FnMut(&'static str, i64, i64),
@@ -776,48 +859,56 @@ pub fn install(
         let _ = (info, on_progress);
         Err("当前平台不支持应用内更新（请手动下载新版安装包）".into())
     }
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let mut on_progress = on_progress;
-        let tag_raw = info.get("tag").and_then(|v| v.as_str()).ok_or("缺少 tag")?;
-        let zip_url = info.get("zipURL").and_then(|v| v.as_str()).ok_or("缺少 zipURL")?;
+        let tag_raw = info.get("tag").and_then(|v| v.as_str()).ok_or_else(|| {
+            let msg = "缺少 tag";
+            crate::log::warn_code("NEMO-UPD-506", "upd.install.missing_info", msg)
+                .subsystem(crate::log::Subsystem::Upd)
+                .emit();
+            msg
+        })?;
+        let zip_url = info.get("zipURL").and_then(|v| v.as_str()).ok_or_else(|| {
+            let msg = "缺少 zipURL";
+            crate::log::warn_code("NEMO-UPD-506", "upd.install.missing_info", msg)
+                .subsystem(crate::log::Subsystem::Upd)
+                .emit();
+            msg
+        })?;
         let tag = normalize_tag(tag_raw);
-        install_windows(&tag, zip_url, &mut on_progress)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut on_progress = on_progress;
-        let tag_raw = info.get("tag").and_then(|v| v.as_str()).ok_or("缺少 tag")?;
-        let zip_url = info.get("zipURL").and_then(|v| v.as_str()).ok_or("缺少 zipURL")?;
-        let tag = normalize_tag(tag_raw);
-        install_macos(&tag, zip_url, &mut on_progress)
+        #[cfg(windows)]
+        {
+            install_windows(&tag, zip_url, &mut on_progress)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            install_macos(&tag, zip_url, &mut on_progress)
+        }
     }
 }
 
-/// Windows 自更新入口（方案 B）：manifest 里带 `setup` 就走安装包静默安装，
+/// Windows 自更新入口（方案 B）：manifest 里带签名的 `setup` 就走安装包静默安装，
 /// 否则退回老的 zip 换包流程（`install_windows_legacy`）。
 ///
 /// 为什么由 Rust 重新读 manifest 决定走哪条路、而不是信前端传来的字段：
 /// 前端发过来的 `{tag, url}` 是 Swift 时代的契约（mac 还在用），不该为 Windows
-/// 改那套字段；而且 manifest 是唯一可信来源（setup 的 sha256 也在里面）。
+/// 改那套字段；而且 manifest 是唯一可信来源（setup 的 sha256 与签名都在里面）。
 #[cfg(windows)]
 fn install_windows(
     tag: &str,
     zip_url: &str,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
-    let manifest = fetch_manifest().ok();
-    let setup = manifest
-        .as_ref()
-        .filter(|m| m.tag == tag)
-        .and_then(|m| m.setup.clone());
-    if let Some(setup) = setup {
-        return install_windows_setup(tag, &setup, manifest.as_ref(), on_progress);
+    // P0-5：签名清单 fail-closed —— 拉不到 / 版本不符直接拒绝安装。
+    let manifest = manifest_for_install(tag)?;
+    if let Some(setup) = manifest.setup.clone() {
+        return install_windows_setup(tag, &setup, on_progress);
     }
-    install_windows_legacy(tag, zip_url, on_progress)
+    install_windows_legacy(tag, zip_url, &manifest, on_progress)
 }
 
-/// 方案 B：下载安装包 → 校验 → 交给脱离进程的脚本静默跑一遍安装器 → 自动重启。
+/// 方案 B：下载安装包 → 校验 + 验签 → 交给脱离进程的脚本静默跑一遍安装器 → 自动重启。
 ///
 /// 为什么不像旧流程那样自己换文件：文件、版本号（注册表 DisplayVersion）、快捷方式、
 /// Uninstall 键、从单用户切到所有用户时的旧安装清理……这些规则已经全在安装器里了，
@@ -828,7 +919,6 @@ fn install_windows(
 fn install_windows_setup(
     tag: &str,
     setup: &SetupAsset,
-    manifest: Option<&Manifest>,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -850,7 +940,7 @@ fn install_windows_setup(
     let setup_exe = tmp.join("setup.exe");
 
     on_progress("download", 0, -1);
-    if let Err(e) = download_verified_setup(tag, &setup.url, manifest, &setup_exe, on_progress) {
+    if let Err(e) = download_verified_setup(tag, setup, &setup_exe, on_progress) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
@@ -904,16 +994,16 @@ fn install_windows_setup(
     Ok(())
 }
 
-/// 下载 + 校验安装包（仅 OSS 候选；校验不过/清单缺失都拒绝）。
+/// 下载 + 校验安装包（仅 OSS 候选；校验不过 / 验签不过 / 清单缺失都拒绝）。
+/// P0-5：sha256 对上之后还要用内嵌公钥验 `setup.sig`（签的是 setup.exe 原始字节）。
 #[cfg(windows)]
 fn download_verified_setup(
     tag: &str,
-    setup_url: &str,
-    manifest: Option<&Manifest>,
+    setup: &SetupAsset,
     dest: &Path,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
-    let candidates = setup_candidates(variant(), tag, setup_url);
+    let candidates = setup_candidates(variant(), tag, &setup.url);
     let agent = download_agent();
     let mut verified = false;
     let mut last_err = String::new();
@@ -926,13 +1016,7 @@ fn download_verified_setup(
             last_err = format!("{url}：{e}");
             continue;
         }
-        let expected = match expected_setup_sha256(url, manifest, tag) {
-            Ok(s) => s,
-            Err(e) => {
-                last_err = format!("{url}：{e}");
-                continue;
-            }
-        };
+        let expected = setup.sha256.clone();
         let actual = sha256_of(dest)?;
         if expected != actual {
             last_err = format!(
@@ -942,11 +1026,21 @@ fn download_verified_setup(
             );
             continue;
         }
+        // P0-5：用内嵌公钥离线验签（对 setup.exe 原始字节）
+        let bytes = std::fs::read(dest).map_err(|e| format!("读取安装包失败：{e}"))?;
+        if let Err(e) = verify_package_signature(&bytes, &setup.sig, UPDATE_PUBKEY_HEX) {
+            last_err = format!("{url}：{e}");
+            continue;
+        }
         verified = true;
         break;
     }
     if !verified {
-        return Err(format!("安装包下载失败（仅阿里云 OSS 源）：{last_err}"));
+        let msg = format!("NEMO-UPD-503 安装包下载或验签失败（仅阿里云 OSS 源）：{last_err}");
+        crate::log::error("NEMO-UPD-503", "upd.download.failed", msg.clone())
+            .subsystem(crate::log::Subsystem::Upd)
+            .emit();
+        return Err(msg);
     }
     Ok(())
 }
@@ -1119,6 +1213,7 @@ fn update_cmd(all_users: bool) -> String {
 fn install_windows_legacy(
     tag: &str,
     zip_url: &str,
+    manifest: &Manifest,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -1144,7 +1239,7 @@ fn install_windows_legacy(
     let zip = tmp.join("nemo.zip");
 
     on_progress("download", 0, -1);
-    if let Err(e) = download_verified(tag, zip_url, &zip, on_progress) {
+    if let Err(e) = download_verified(zip_url, manifest, &zip, on_progress) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
@@ -1317,13 +1412,15 @@ fn install_macos(
     zip_url: &str,
     on_progress: &mut dyn FnMut(&'static str, i64, i64),
 ) -> Result<(), String> {
+    // P0-5：签名清单 fail-closed（拉不到 / 版本不符直接拒绝安装）
+    let manifest = manifest_for_install(tag)?;
     let tmp = std::env::temp_dir().join(format!("nemo-update-{tag}"));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("NEMO-SYS-011 建升级临时目录失败：{e}"))?;
     let zip = tmp.join("app.zip");
 
     on_progress("download", 0, -1);
-    if let Err(e) = download_verified(tag, zip_url, &zip, on_progress) {
+    if let Err(e) = download_verified(zip_url, &manifest, &zip, on_progress) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
@@ -1405,13 +1502,21 @@ fn swap_script(cur: &Path, new: &Path) -> String {
     let cur = cur.display();
     let new = new.display();
     let dest = dest.display();
-    // 等待 → 备份 → 换入 → 重启；任一步失败就回滚，绝不留一个半换的包。
+    // 等待 → 备份 → 换入 → 拉起 → **等健康标记**（P0-5）→ 失败自动回滚。
+    //
+    // 为什么要等健康标记而不是 `open` 完就算成功：新包可能一启动就崩（缺动态库、
+    // 架构不对、启动期 panic）。以前那种情况脚本已经退出了，留下的是一台打不开的
+    // 应用 + 一份永远用不上的 `app-backup.app`。现在新包启动后必须由**页面真的跑起来**
+    // （垫片打到 /__shell 信标 → main.rs 写 `update-healthy`）才算成功；
+    // 45 秒内没等到就杀掉新进程、找回旧包、重新打开。
     format!(
         r#"#!/bin/sh
 set -e
 PID={pid}
 while kill -0 "$PID" 2>/dev/null; do sleep 0.2; done
-BACKUP="$HOME/Library/Application Support/top.wusi321.nemo/app-backup.app"
+DATA="$HOME/Library/Application Support/top.wusi321.nemo"
+BACKUP="$DATA/app-backup.app"
+HEALTHY="$DATA/update-healthy"
 mkdir -p "$(dirname "$BACKUP")"
 rm -rf "$BACKUP"
 if [ -d "{cur}" ]; then mv "{cur}" "$BACKUP"; fi
@@ -1421,7 +1526,21 @@ if ! cp -R "{new}" "{dest}"; then
   exit 1
 fi
 xattr -dr com.apple.quarantine "{dest}" 2>/dev/null || true
+rm -f "$HEALTHY"
 open "{dest}"
+# 健康检查（P0-5）：新包 45 秒内没写出 update-healthy → 判启动失败，回滚旧包
+i=0
+while [ $i -lt 90 ]; do
+  if [ -f "$HEALTHY" ]; then rm -f "$HEALTHY"; exit 0; fi
+  sleep 0.5
+  i=$((i + 1))
+done
+pkill -f "{dest}/Contents/MacOS/" 2>/dev/null || true
+sleep 1
+rm -rf "{dest}"
+if [ -d "$BACKUP" ]; then mv "$BACKUP" "{cur}"; fi
+open "{cur}"
+exit 1
 "#,
         pid = std::process::id(),
         cur = cur,
@@ -1447,8 +1566,18 @@ mod tests {
             s.contains("cp -R \"/tmp/nemo-update-v2.1.0/小丑鱼.app\" \"/Applications/小丑鱼.app\""),
             "{s}"
         );
-        assert!(s.contains("open \"/Applications/小丑鱼.app\""), "{s}");
-        assert!(!s.contains("open \"/Applications/摸鱼台.app\""), "{s}");
+        // 主路径：新包换到新名字并拉起
+        let open_new = s.find("open \"/Applications/小丑鱼.app\"").expect("应拉起新包");
+        // P0-5：回滚路径重新打开旧名（必须排在新包之后 —— 是新包健康检查失败才走）
+        let open_old = s.find("open \"/Applications/摸鱼台.app\"").expect("回滚应重开旧包");
+        assert!(open_new < open_old, "拉起新包必须在回滚之前：{s}");
+        // 健康等待 + 回滚三件套都在
+        assert!(s.contains("update-healthy"), "{s}");
+        assert!(s.contains("pkill -f"), "{s}");
+        assert!(
+            s.contains("if [ -d \"$BACKUP\" ]; then mv \"$BACKUP\" \"/Applications/摸鱼台.app\"; fi"),
+            "{s}"
+        );
 
         let same = swap_script(
             Path::new("/Applications/小丑鱼.app"),
@@ -1458,6 +1587,50 @@ mod tests {
             same.contains("cp -R \"/tmp/nemo-update-v2.1.0/小丑鱼.app\" \"/Applications/小丑鱼.app\""),
             "{same}"
         );
+    }
+
+    /// P0-5：内嵌公钥本身格式合法；验签正例（现场生成密钥对）/ 反例（改字节、改签名、换钥匙）。
+    #[test]
+    fn signature_verify_roundtrip_and_reject_tamper() {
+        // 内嵌公钥必须是 32 字节 hex
+        let embedded = hex_decode(UPDATE_PUBKEY_HEX).expect("内嵌公钥应为合法 hex");
+        assert_eq!(embedded.len(), 32);
+
+        // ring 现场生成一对 Ed25519 钥匙（测试专用，与内嵌公钥无关）
+        use ring::signature::KeyPair;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pk_hex: String = kp.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let msg = b"nemo update payload v2.2.0";
+        let sig_hex: String = kp.sign(msg).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sig_hex.len(), 128);
+
+        assert!(verify_package_signature(msg, &sig_hex, &pk_hex).is_ok());
+        // 内容被改 → 拒
+        assert!(verify_package_signature(b"nemo update payload v2.2.1", &sig_hex, &pk_hex).is_err());
+        // 签名被改 → 拒
+        let mut bad = sig_hex.clone();
+        let flipped = if bad.starts_with('0') { '1' } else { '0' };
+        bad.replace_range(0..1, &flipped.to_string());
+        assert!(verify_package_signature(msg, &bad, &pk_hex).is_err());
+        // 换成另一把钥匙的公钥（内嵌公钥）→ 拒
+        assert!(verify_package_signature(msg, &sig_hex, UPDATE_PUBKEY_HEX).is_err());
+        // 畸形输入不 panic
+        assert!(verify_package_signature(msg, "zz", &pk_hex).is_err());
+        assert!(verify_package_signature(msg, &sig_hex, "00").is_err());
+    }
+
+    /// 真实发布私钥（与内嵌公钥配对、openssl 生成的 Ed25519）对固定消息的签名必须被内嵌公钥接受
+    /// —— 证明「外部工具签名 → 客户端内嵌公钥验签」这条链是通的（Ed25519 是确定性签名，
+    /// 发布脚本用 Python cryptography 签出的也是同一套 RFC 8032 字节）。
+    #[test]
+    fn embedded_pubkey_accepts_real_release_signature() {
+        let msg = b"nemo-update-signing-selftest-v1";
+        let sig = "26ec33c241f9555effe50527a5846c6fc3b0a04962e13c9dcb00e3b5f206b5e8\
+                   74879ef450ef0279eede928ad7c34a1f073810ee1993e5abb85d68d3e4838d0f";
+        assert!(verify_package_signature(msg, sig, UPDATE_PUBKEY_HEX).is_ok());
+        assert!(verify_package_signature(b"tampered", sig, UPDATE_PUBKEY_HEX).is_err());
     }
 
     #[test]
@@ -1528,10 +1701,11 @@ mod tests {
     #[test]
     fn manifest_parse_is_strict() {
         let sha = "a".repeat(64);
+        let sig = "c".repeat(128);
         let oss_base = OSS_BASE;
         let good = format!(
             r#"{{
-              "tag": "v2.2.0", "version": "2.2.0", "sha256": "{sha}", "size": 123,
+              "tag": "v2.2.0", "version": "2.2.0", "sha256": "{sha}", "sig": "{sig}", "size": 123,
               "url": "{oss_base}/releases/v2.2.0/nemo-full-x64.zip",
               "mirrors": ["https://github.com/XiaoluD/Nemo/releases/download/v2.2.0/nemo-full-x64.zip", "{oss_base}/releases/v2.2.0/nemo-full-arm64.zip", "http://insecure.example/x.zip"]
             }}"#
@@ -1539,6 +1713,7 @@ mod tests {
         let m = parse_manifest(&good).expect("合法 manifest 必须能解析");
         assert_eq!(m.tag, "v2.2.0");
         assert_eq!(m.sha256, sha);
+        assert_eq!(m.sig, sig);
         assert!(m.url.contains("/releases/v2.2.0/nemo-full-x64.zip"));
         // mirrors 只留阿里云 OSS 域名下的地址（GitHub / http 一律丢掉）
         assert_eq!(
@@ -1569,6 +1744,10 @@ mod tests {
                 good.replace(&good_oss_url, &format!("{oss_base}.evil.example/releases/v2.2.0/nemo-full-x64.zip")),
             ),
             ("缺 url", good.replace(&format!("\"url\": \"{good_oss_url}\","), "")),
+            // P0-5：缺签名 / 签名长度不对 / 非 hex 一律当清单不成立
+            ("缺 sig", good.replace(&format!("\"sig\": \"{sig}\", "), "")),
+            ("sig 截短", good.replace(&sig, &sig[..64])),
+            ("sig 非 hex", good.replace(&sig, &"z".repeat(128))),
         ] {
             assert!(parse_manifest(&bad).is_none(), "{why} 的 manifest 不该被接受");
         }
@@ -1613,60 +1792,52 @@ mod tests {
         assert!(is_oss_asset_url(&manifest_url()));
     }
 
-    /// manifest 的 tag 对得上就直接用它的 sha256（不再多打一次 `.sha256` 请求）；
-    /// tag 对不上才走下载——这里只验证前者（纯函数，不碰网）。
-    #[test]
-    fn expected_sha_uses_manifest_when_tag_matches() {
-        let sha = "b".repeat(64);
-        let m = Manifest {
-            tag: "v2.2.0".into(),
-            sha256: sha.clone(),
-            url: format!("{OSS_BASE}/releases/v2.2.0/nemo-full-x64.zip"),
-            mirrors: vec![],
-            setup: None,
-        };
-        let got = expected_sha256(&m.url, Some(&m), "v2.2.0").unwrap();
-        assert_eq!(got, sha);
-    }
-
-    /// manifest 的 `setup`（安装包资产）：合法就解析出来；内容不合格只丢 setup，
+    /// manifest 的 `setup`（安装包资产）：合法（含 P0-5 签名）就解析出来；内容不合格只丢 setup，
     /// 不影响整份 manifest（旧客户端与 zip 回退路径不能被它拖死）。
     #[test]
     fn manifest_parses_optional_setup_asset() {
         let zip_sha = "a".repeat(64);
+        let zip_sig = "e".repeat(128);
         let setup_sha = "c".repeat(64);
+        let setup_sig = "f".repeat(128);
         let oss_base = OSS_BASE;
         let base = format!(
             r#"{{
-              "tag": "v2.1.5", "sha256": "{zip_sha}",
+              "tag": "v2.1.5", "sha256": "{zip_sha}", "sig": "{zip_sig}",
               "url": "{oss_base}/releases/v2.1.5/nemo-full-x64.zip", "mirrors": [],
-              "setup": {{ "url": "{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe", "sha256": "{setup_sha}", "size": 47874758 }}
+              "setup": {{ "url": "{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe", "sha256": "{setup_sha}", "sig": "{setup_sig}", "size": 47874758 }}
             }}"#
         );
         let m = parse_manifest(&base).expect("带 setup 的 manifest 必须能解析");
         let s = m.setup.clone().expect("setup 必须被解析出来");
         assert_eq!(s.sha256, setup_sha);
+        assert_eq!(s.sig, setup_sig);
         assert_eq!(s.size, 47874758);
         assert!(s.url.ends_with("/releases/v2.1.5/nemo-full-x64-setup.exe"));
         // 顶层 zip 字段不被 setup 顶掉（旧客户端只读这些）
         assert_eq!(m.sha256, zip_sha);
+        assert_eq!(m.sig, zip_sig);
         assert!(m.url.ends_with("/releases/v2.1.5/nemo-full-x64.zip"));
 
-        // 没有 setup（老 manifest / mac 的 latest.json）→ 正常解析、setup=None
+        // 没有 setup（mac 的 latest.json / zip-only manifest）→ 正常解析、setup=None
         let no_setup = format!(
-            r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","mirrors":[]}}"#
+            r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","sig":"{zip_sig}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","mirrors":[]}}"#
         );
         assert!(parse_manifest(&no_setup).unwrap().setup.is_none());
 
-        // setup 各项不合格 → 只丢 setup，manifest 仍然可用（Windows 退回 zip 换包）
+        // setup 各项不合格（含 P0-5：缺 setup 签名 / 签名非法）→ 只丢 setup，manifest 仍然可用
+        //（Windows 退回 zip 换包路径，zip 自己有 sig，同样必须验签）
         for bad_setup in [
-            format!(r#"{{"url":"{oss_base}/x-setup.exe","sha256":"{}"}}"#, "d".repeat(32)),
-            format!(r#"{{"url":"https://github.com/XiaoluD/Nemo/releases/download/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}"}}"#),
-            format!(r#"{{"url":"{oss_base}.evil.example/x-setup.exe","sha256":"{setup_sha}"}}"#),
-            format!(r#"{{"sha256":"{setup_sha}"}}"#),
+            format!(r#"{{"url":"{oss_base}/x-setup.exe","sha256":"{}","sig":"{setup_sig}"}}"#, "d".repeat(32)),
+            format!(r#"{{"url":"https://github.com/XiaoluD/Nemo/releases/download/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}","sig":"{setup_sig}"}}"#),
+            format!(r#"{{"url":"{oss_base}.evil.example/x-setup.exe","sha256":"{setup_sha}","sig":"{setup_sig}"}}"#),
+            format!(r#"{{"sha256":"{setup_sha}","sig":"{setup_sig}"}}"#),
+            format!(r#"{{"url":"{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}"}}"#),
+            format!(r#"{{"url":"{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}","sig":"{}"}}"#, "f".repeat(64)),
+            format!(r#"{{"url":"{oss_base}/releases/v2.1.5/nemo-full-x64-setup.exe","sha256":"{setup_sha}","sig":"{}"}}"#, "z".repeat(128)),
         ] {
             let txt = format!(
-                r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","setup":{bad_setup}}}"#
+                r#"{{"tag":"v2.1.5","sha256":"{zip_sha}","sig":"{zip_sig}","url":"{oss_base}/releases/v2.1.5/nemo-full-x64.zip","setup":{bad_setup}}}"#
             );
             let parsed = parse_manifest(&txt).unwrap_or_else(|| panic!("manifest 不该被 setup 拖死：{bad_setup}"));
             assert!(parsed.setup.is_none(), "不合格的 setup 不该被接受：{bad_setup}");
@@ -1686,31 +1857,6 @@ mod tests {
         for u in setup_candidates("full", "v2.1.5", &gh) {
             assert!(is_oss_asset_url(&u), "混进了非 OSS 源：{u}");
         }
-    }
-
-    /// 安装包的期望校验值取自 manifest 的 `setup.sha256`（不是 zip 的 sha256）。
-    #[test]
-    fn expected_setup_sha_uses_manifest_when_tag_matches() {
-        let zip_sha = "a".repeat(64);
-        let setup_sha = "c".repeat(64);
-        let m = Manifest {
-            tag: "v2.1.5".into(),
-            sha256: zip_sha,
-            url: format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64.zip"),
-            mirrors: vec![],
-            setup: Some(SetupAsset {
-                url: format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64-setup.exe"),
-                sha256: setup_sha.clone(),
-                size: 1,
-            }),
-        };
-        let got = expected_setup_sha256(
-            &format!("{OSS_BASE}/releases/v2.1.5/nemo-full-x64-setup.exe"),
-            Some(&m),
-            "v2.1.5",
-        )
-        .unwrap();
-        assert_eq!(got, setup_sha, "必须用 setup.sha256，不能误用 zip 的 sha256");
     }
 
     /// 安装范围判定：HKLM 卸载项指向本目录 = 所有用户；HKCU 指向本目录 = 仅我；

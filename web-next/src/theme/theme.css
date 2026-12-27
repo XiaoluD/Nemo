@@ -1062,6 +1062,22 @@ body.compact .chan { padding: 4px 10px; }
      会把分组行挤短。 */
 .meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .meta-row .meta { min-width: 0; }
+/* 频道列表的「回看」标识（2026-12-27 用户要求）：能回看的台在节目名后挂一枚小胶囊。
+   与节目指南已播块的 .eg-re 同一套视觉（品牌浅底 + 品牌字 + 600 字重 + micro 字号）；
+   flex:none 不参与压缩，标题过长时截断的是左侧 .meta。 */
+.re-chip {
+  flex: none;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-brand);
+  background: var(--color-brand-soft);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.chan.on .re-chip { color: var(--chan-on-ink); opacity: .9; }
+.chans.grid-mode .re-chip { display: none; }
 
 .live-chip {
   position: absolute;
@@ -1462,6 +1478,28 @@ body.touch .playbar .ctl {
 .playbar #volico:hover { background: rgba(255,255,255,.16); color: var(--color-ink-inv); }
 .playbar .volwrap.muted #volico { color: var(--color-danger); }
 .playbar #vol { width: 74px; accent-color: rgba(255,255,255,.95); }
+/* 回看进度条（2026-12-27）：回放节目时可拖动的进度条 + 两侧时间读数。
+   绝对定位在 .playbar 顶部 30px 的渐变留白里：不参与下方按钮的 flex 排布（按钮像素不动），
+   又天然沿用 .playbar 的定位 / 影院布局左让位 / TV 布局隐藏 / pb-idle 淡出，不用各写一遍。
+   hidden 要显式压回 display:none —— 上面的 display:flex 会把 UA 的 [hidden] 规则盖掉。 */
+.playbar .seekbar {
+  position: absolute;
+  left: 14px; right: 14px; top: 3px;
+  display: flex; align-items: center; gap: 8px;
+  height: 22px;
+  color: rgba(255,255,255,.88);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+}
+.playbar .seekbar[hidden] { display: none; }
+.playbar .seekbar .seek-t {
+  flex: 0 0 42px; text-align: center; user-select: none;
+}
+.playbar .seekbar .seek-range {
+  flex: 1; min-width: 0; height: 4px; margin: 0;
+  accent-color: rgba(255,255,255,.95);
+  cursor: pointer;
+}
 body.pb-idle .playbar:not(:focus-within) { opacity: 0; pointer-events: none; }
 body.fs-mode .nowbar { display: none; }
 .nowbar {
@@ -2109,6 +2147,16 @@ html[data-theme='dark'] {
 }
 .eg-block.past { opacity: .45; }
 .eg-block.past:hover { opacity: .8; }
+/* 已播 + 可回看：块右上角「回看」角标（2026-12-27），已播块略提亮、右侧留角标位 */
+.eg-block.past.has-re { opacity: .68; padding-right: 36px; }
+.eg-block.past.has-re:hover { opacity: .92; }
+.eg-re {
+  position: absolute; top: 1px; right: 5px;
+  font-size: var(--text-micro); font-weight: 600;
+  color: var(--color-brand); background: var(--color-brand-soft);
+  border-radius: var(--radius-pill); padding: 0 4px;
+  line-height: 1.5; pointer-events: none;
+}
 .eg-block.next { background: var(--epg-next-bg); border-color: var(--epg-next-edge); color: var(--color-ink-2); }
 .eg-ops {
   position: absolute; left: 4px; top: 50%;

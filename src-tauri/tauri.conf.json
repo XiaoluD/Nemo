@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "小丑鱼",
-  "version": "2.1.5",
+  "version": "2.1.7",
   "identifier": "top.wusi321.nemo",
   "build": {
     "frontendDist": "../web"
@@ -11,7 +11,7 @@
     "macOSPrivateApi": true,
     "windows": [],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self' http: https: ws: wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'self'",
       "capabilities": [
         "main"
       ]

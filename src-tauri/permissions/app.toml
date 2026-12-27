@@ -39,6 +39,16 @@ identifier = "allow-win-zoom-toggle"
 description = "允许网页层触发「双击顶栏最大化/还原」的逐帧动画（只改主窗口 frame）。"
 commands.allow = ["win_zoom_toggle"]
 
+# 内核播放/属性读写的异步入口（2026-12-18 切画质卡死修复）。
+# 单独登记的理由和 app_update_check 一样：它是 `#[tauri::command(async)]`，
+# 跑在线程池 —— 主线程同步调 mpv 的 set_property 会和 macOS gpu-next VO 互锁
+# （主线程等 VO 控制回调，VO 回调 dispatch_sync 等主线程）。geometry/rect/pip/render
+# 仍走 `bridge` 主线程路，不在这里。
+[[permission]]
+identifier = "allow-mpv-call"
+description = "允许网页层把内嵌播放内核的播放/属性读写投递到线程池执行。"
+commands.allow = ["mpv_call"]
+
 # Windows：无边框窗口没有系统菜单栏，网页顶栏右上角的「菜单」按钮调 menu_popup
 # 弹原生菜单（同一棵菜单树，走 window.popup_menu）。macOS 不使用此命令。
 [[permission]]

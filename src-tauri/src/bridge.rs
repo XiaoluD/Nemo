@@ -19,6 +19,8 @@ use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::log::error::NemoError;
+use crate::log::error_codes;
 use crate::mpv::{self, Player};
 use crate::{ai, paths, prefs, recording, updater};
 
@@ -50,6 +52,41 @@ impl Default for AppState {
     }
 }
 
+/// 调用方校验的纯函数部分（P0-4）：label 必须是本进程的 `main` / `pip` 窗口，
+/// 且页面 URL 必须落在本进程静态服务的同源 origin（`http://127.0.0.1:<port>` /
+/// `http://localhost:<port>`）。
+///
+/// 为什么还要这一步：capabilities 的 `remote.urls` 只放行固定端口 39107 的页面
+/// （ACL 第一道门）；这里再加一道「调用方窗口 label + 实际端口」检查 ——
+/// ① 端口回退到随机端口时 ACL 已经拒了，双保险；
+/// ② 会议窗 `watch` 加载的是远端会议页（另一个 origin），即便将来 ACL 放错，这里也不让过；
+/// ③ 端口是运行时实际监听值（不是写死的 39107），不会因换端口而误放。
+pub fn caller_allowed(label: &str, url: &str, port: u16) -> bool {
+    if port == 0 || (label != "main" && label != "pip") {
+        return false;
+    }
+    let Ok(u) = url.parse::<tauri::Url>() else { return false };
+    if u.scheme() != "http" {
+        return false;
+    }
+    let host = u.host_str().unwrap_or("");
+    // Windows 的静态服务可能落在 127.0.0.2（127.0.0.1 被 WFP 驱动随机重置时自检会换过去，见 static_server）
+    if host != "127.0.0.1" && host != "localhost" && host != "127.0.0.2" {
+        return false;
+    }
+    u.port() == Some(port)
+}
+
+/// 对当前调用窗口做调用方校验（`bridge` / `mpv_call` / `app_update_check` / `win_zoom_toggle` 共用）。
+pub fn verify_caller_window(window: &WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?.to_string();
+    if caller_allowed(window.label(), &url, crate::static_server::port()) {
+        Ok(())
+    } else {
+        Err(format!("forbidden caller: {} {url}", window.label()))
+    }
+}
+
 fn s(v: &Value, key: &str) -> String {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
@@ -62,6 +99,99 @@ fn b(v: &Value, key: &str) -> bool {
     v.get(key).and_then(|x| x.as_bool()).unwrap_or(false)
 }
 
+/// 错误码 → 子系统（`NEMO-MPV-101` → `Mpv`）。P0 直接写字面量码，P1 才建 `error_codes.rs` 全表。
+fn subsystem_of_code(code: &str) -> crate::log::Subsystem {
+    use crate::log::Subsystem as S;
+    match code.split('-').nth(1).unwrap_or("") {
+        "MPV" => S::Mpv,
+        "REC" => S::Rec,
+        "REMUX" => S::Remux,
+        "UPD" => S::Upd,
+        "WIN" => S::Win,
+        "AI" => S::Ai,
+        "REL" => S::Relay,
+        "EPG" => S::Epg,
+        "HTTP" => S::Http,
+        _ => S::Sys,
+    }
+}
+
+/// 错误文案 → `(code, event, level)` 的静态映射（A-12）。
+/// 规则按稳定性排序：先认最具体的串，最后兜底 `NEMO-SYS-001`（未归类）。
+fn classify_err(action: &str, msg: &str) -> (&'static str, &'static str, crate::log::Level) {
+    use crate::log::Level::{Error, Warn};
+    if action == "app_update_check" {
+        return ("NEMO-UPD-501", "upd.check.failed", Warn);
+    }
+    let has = |s: &str| msg.contains(s);
+    if has("只接受 http/https") {
+        return ("NEMO-WIN-908", "open.url_rejected", Warn);
+    }
+    if has("本机没装 IINA") {
+        return ("NEMO-WIN-906", "open.no_player", Warn);
+    }
+    if has("open 退出码") || has("open 全部失败") || has("起 open 失败") || has("无法执行 open") || has("深链") {
+        return ("NEMO-WIN-907", "open.failed", Error);
+    }
+    if has("切换全屏失败") {
+        return ("NEMO-WIN-901", "win.fs.failed", Error);
+    }
+    if has("画中画") {
+        return ("NEMO-WIN-904", "pip.unavailable", Warn);
+    }
+    if has("会议窗") || has("watch-win") {
+        return ("NEMO-WIN-905", "watch.open.failed", Warn);
+    }
+    if has("缺少升级信息") {
+        return ("NEMO-UPD-506", "upd.install.missing_info", Warn);
+    }
+    if has("录制仅内嵌版可用") {
+        return ("NEMO-REC-401", "rec.create.unavailable", Warn);
+    }
+    if has("读不到 ") {
+        return ("NEMO-MPV-108", "mpv.command.rejected", Error);
+    }
+    ("NEMO-SYS-001", "sys.unclassified", Warn)
+}
+
+/// 从错误串开头剥出 `NEMO-<AREA>-<NNN>` 码（归码点直接写在串首时用）。
+///
+/// 例：`"NEMO-WIN-908 只接受 http/https 绝对地址"` → `(Some("NEMO-WIN-908"), "只接受 http/https 绝对地址")`。
+fn split_leading_code(msg: &str) -> (Option<&str>, &str) {
+    let m = msg.trim_start();
+    if !m.starts_with("NEMO-") {
+        return (None, msg);
+    }
+    let end = m
+        .find(|c: char| c == ' ' || c == '：' || c == ':' || c == '，')
+        .unwrap_or(m.len());
+    let code = &m[..end];
+    let rest = m[end..].trim_start_matches(|c: char| c == ' ' || c == '：' || c == ':');
+    (Some(code), rest)
+}
+
+/// 全部 `#[tauri::command]` 的统一错误出口（A-12，P1 起走 `NemoError`）：
+///
+/// 1. **归码**：串首自己带码的用它的码；否则走 `classify_err` 的静态文案映射；兜底 `NEMO-SYS-001`；
+/// 2. `report_once` 按码表级别落一条结构化日志（带 `code` + `event_id`，与 `nemo-err` 同值）；
+/// 3. `emit_ui` 旁路 `emit("nemo-err", {code, message, retryable, nextStep, eventId, action})`（六键，P1）；
+/// 4. **返回中文人话串**（`Result<Value, String>` 契约不变；不带码前缀 —— 码走 `nemo-err` 报障卡，
+///    53 个 js 文件的 `.catch(e => toast('失败：' + e))` 显示不变）。
+pub(crate) fn report_err(app: &AppHandle, action: &str, msg: String) -> String {
+    let (coded, rest) = split_leading_code(&msg);
+    let def = match coded {
+        Some(c) => error_codes::lookup(c),
+        None => error_codes::lookup(classify_err(action, &msg).0),
+    };
+    let detail = if rest.trim().is_empty() {
+        def.user_msg.to_string()
+    } else {
+        rest.to_string()
+    };
+    let err = NemoError::new(def, detail).ctx("action", action);
+    err.into_ipc(app, action)
+}
+
 #[tauri::command]
 pub fn bridge(
     app: AppHandle,
@@ -71,13 +201,15 @@ pub fn bridge(
 ) -> Result<Value, String> {
     let action = s(&msg, "action");
     if action.is_empty() {
-        return Err("bad request".into());
+        return Err(report_err(&app, "bridge", "bad request".into()));
     }
+    // P0-4：只放行本进程本地页面的调用（见 caller_allowed）
+    verify_caller_window(&window)?;
     // 与 Swift 版一致：每个 action 记一行。这行日志是「网页 ↔ 原生 到底通没通」
     // 的第一现场证据，比事后猜便宜得多。
     eprintln!("[bridge] {action}");
 
-    match action.as_str() {
+    let res = match action.as_str() {
         // ---------------- 起步自检 ----------------
         // [✓] 外部播放器列表 + 是否自带内核 + 版本号。
         // 网页据此决定「画中画/录制/AI」按钮显不显示。
@@ -133,7 +265,7 @@ pub fn bridge(
             if window.is_fullscreen().unwrap_or(false) != on {
                 window
                     .set_fullscreen(on)
-                    .map_err(|e| format!("切换全屏失败：{e}"))?;
+                    .map_err(|e| format!("NEMO-WIN-901 切换全屏失败：{e}"))?;
             }
             Ok(json!({ "ok": true, "fs": on }))
         }
@@ -194,11 +326,27 @@ pub fn bridge(
         }
 
         // [✓] 网页 JS 异常回传：既能看 stderr，也落一份 tick.log 供 CLI 读。
+        // P0：新增可选 `level`/`code`/`event`（不传的老调用点行为不变：INFO + 原 tick 行）。
         "jslog" => {
             let text = s(&msg, "msg");
             eprintln!("[JS] {text}");
             crate::static_server::note_js_log(&text);
-            append_tick_log(&app, &text);
+            let level = msg
+                .get("level")
+                .and_then(|v| v.as_str())
+                .and_then(crate::log::Level::parse)
+                .unwrap_or(crate::log::Level::Info);
+            let event = msg
+                .get("event")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.is_empty())
+                .unwrap_or("web.js.log");
+            let mut rec = crate::log::LogRecord::new(level, crate::log::Subsystem::Web, event, text.clone())
+                .legacy_line(text.clone());
+            if let Some(c) = msg.get("code").and_then(|v| v.as_str()).filter(|x| !x.is_empty()) {
+                rec = rec.code(c);
+            }
+            rec.emit();
             Ok(json!({ "ok": true }))
         }
 
@@ -207,6 +355,50 @@ pub fn bridge(
         // LiveKit 自己画），所以没有 `reattach_view`、也不需要 `PIP_EXITING` 那种标记。
         // 它只是一扇加载 `meeting.html` 的普通窗口 —— 差别全在「怎么摆、怎么关、
         // 位置记不记」，见 `watch_win` 那一节的三条注释。
+        // ---------------- 日志与诊断（P1）----------------
+        // 设计 §9：网页只传报障码与事件 ID（+ 可选面包屑），**路径由原生决定**。
+        // 成功回 `{path}`；失败走统一出口（SYS-012 磁盘空间不足 / 写失败）。
+        "diag-export" => {
+            let code = msg.get("code").and_then(|v| v.as_str());
+            let crumbs: Vec<Value> = msg
+                .get("crumbs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            // 失败串已自带 `NEMO-SYS-012`（磁盘/写失败），统一出口直接归码
+            crate::log::diag::export_with(&app, code, &crumbs)
+                .map(|p| json!({ "path": p.to_string_lossy() }))
+        }
+
+        // 诊断模式：真值在 `native-prefs.json` 的 `diagMode`（`log::init` 读同一份，下次启动生效）。
+        // 入 `{on?: bool}`：带了就写并回写入值；没带就是只读。
+        "diag-mode" => {
+            if let Some(on) = msg.get("on").and_then(|v| v.as_bool()) {
+                prefs::set(&app, "diagMode", Value::Bool(on));
+                Ok(json!({ "on": on }))
+            } else {
+                let on = prefs::get(&app, "diagMode")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                Ok(json!({ "on": on }))
+            }
+        }
+
+        // 设置页「查看日志」：tick.log 末尾 N 行（缺省 50，夹 1..500），**过 `redact::scrub`**。
+        // 读不到返回空串（不是错误：首次启动本来就可能还没有日志）。
+        "log-tail" => {
+            let n = msg.get("lines").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            Ok(json!({ "text": crate::log::tail_lines(n) }))
+        }
+
+        // 设置页「清空日志」：交写线程删 `logs/`（含 crash）+ 轮转件，tick.log 只留一行声明。
+        // `flush` 等写线程做完再回包 —— 网页紧接着「查看日志」时不会读到清空前的尾巴。
+        "log-clear" => {
+            let ok = crate::log::clear();
+            crate::log::flush(800);
+            Ok(json!({ "ok": ok }))
+        }
+
         "watch-win" => watch_win(&app, &msg),
 
         // ---------------- 录制 ----------------
@@ -214,12 +406,12 @@ pub fn bridge(
 
         "rec-create" => {
             if !state.embedded {
-                return Err("录制仅内嵌版可用".into());
+                return Err("NEMO-REC-401 录制仅内嵌版可用".into());
             }
             let url = s(&msg, "url");
             let channel = s(&msg, "channel");
             if url.is_empty() || channel.is_empty() {
-                return Err("missing url/channel".into());
+                return Err("NEMO-WIN-910 missing url/channel".into());
             }
             let title = {
                 let t = s(&msg, "title");
@@ -294,9 +486,12 @@ pub fn bridge(
         "ai" => {
             let url = s(&msg, "url");
             let key = s(&msg, "apiKey");
-            let payload = msg.get("payload").cloned().ok_or("missing url/apiKey/payload")?;
+            let payload = msg
+                .get("payload")
+                .cloned()
+                .ok_or("NEMO-WIN-910 missing url/apiKey/payload")?;
             if url.is_empty() {
-                return Err("missing url/apiKey/payload".into());
+                return Err("NEMO-WIN-910 missing url/apiKey/payload".into());
             }
             ai::chat(&url, &key, &payload)
         }
@@ -304,7 +499,7 @@ pub fn bridge(
         "ai-models" => {
             let url = s(&msg, "url");
             if url.is_empty() {
-                return Err("missing url".into());
+                return Err("NEMO-WIN-910 missing url".into());
             }
             ai::models(&url, &s(&msg, "apiKey"))
         }
@@ -313,7 +508,7 @@ pub fn bridge(
         "open" => {
             let url = s(&msg, "url");
             if url.is_empty() {
-                return Err("missing url".into());
+                return Err("NEMO-WIN-910 missing url".into());
             }
             match open_external(&url) {
                 Ok(player) => Ok(json!({ "player": player })),
@@ -336,10 +531,10 @@ pub fn bridge(
         "openurl" => {
             let url = s(&msg, "url");
             if url.is_empty() {
-                return Err("当前没有可打开的直链".into());
+                return Err("NEMO-WIN-910 当前没有可打开的直链".into());
             }
             if !is_absolute_http(&url) {
-                return Err(format!("只接受 http/https 绝对地址，收到：{url}"));
+                return Err(format!("NEMO-WIN-908 只接受 http/https 绝对地址，收到：{url}"));
             }
             match open_in_browser(&url) {
                 Ok(()) => Ok(json!({ "ok": true })),
@@ -376,7 +571,7 @@ pub fn bridge(
             let file = s(&msg, "file");
             let content = s(&msg, "content");
             if file.is_empty() {
-                return Err("missing file/content".into());
+                return Err("NEMO-WIN-910 missing file/content".into());
             }
             let dir = paths::playlists_dir(&app);
             updater::save(&file, &content, &dir).map(|p| json!({ "path": p }))
@@ -387,12 +582,13 @@ pub fn bridge(
             use tauri_plugin_dialog::DialogExt;
             let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if content.is_empty() {
-                return Err("missing content".into());
+                return Err("NEMO-WIN-910 missing content".into());
             }
             match app.dialog().file().set_file_name("小丑鱼-配置.json").blocking_save_file() {
                 Some(p) => {
                     let path = p.to_string();
-                    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, content)
+                        .map_err(|e| format!("NEMO-SYS-011 写配置文件失败：{e}"))?;
                     Ok(json!({ "path": path }))
                 }
                 None => Ok(json!({ "cancelled": true })),
@@ -404,7 +600,8 @@ pub fn bridge(
             match app.dialog().file().blocking_pick_file() {
                 Some(p) => {
                     let path = p.to_string();
-                    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("NEMO-SYS-011 读配置文件失败：{e}"))?;
                     Ok(json!({ "content": text, "path": path }))
                 }
                 None => Ok(json!({ "cancelled": true })),
@@ -464,7 +661,16 @@ pub fn bridge(
                     });
                     match r {
                         Ok(()) => {
-                            // 换包脚本已拉起，本进程退出交给它
+                            // 换包脚本已拉起，本进程即将退出。P0-2 同一条收口：先把在途录制
+                            // 停稳、落盘再退（否则换包这一次退出会把正在录的文件硬截断）。
+                            if recording::has_active() {
+                                append_line(&app_log, "[upd] 退出前收口在途录制/转封装（上限 20s）");
+                                let done = recording::shutdown(std::time::Duration::from_secs(20));
+                                append_line(
+                                    &app_log,
+                                    &format!("[upd] 收口{}", if done { "完成" } else { "超时" }),
+                                );
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(300));
                             std::process::exit(0);
                         }
@@ -492,13 +698,14 @@ pub fn bridge(
             //      于是 Tauri 版**永远显示「已是最新」**，有新版本也不提示。
             //      这条功能在迁移后是静默失效的，不是"少搬了一处"。
             "check" => Err(
-                "检查更新已改走 app_update_check 命令（线程池执行 + 返回结构对齐 Swift 版）".into(),
+                "NEMO-SYS-001 检查更新已改走 app_update_check 命令（线程池执行 + 返回结构对齐 Swift 版）".into(),
             ),
-            other => Err(format!("unknown appupdate op: {other}")),
+            other => Err(format!("NEMO-SYS-001 unknown appupdate op: {other}")),
         },
 
         other => Err(format!("unknown action: {other}")),
-    }
+    };
+    res.map_err(|e| report_err(&app, &action, e))
 }
 
 // ---------------- mpv 子操作 ----------------
@@ -514,9 +721,19 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
         "play" => {
             let url = s(msg, "url");
             if url.is_empty() {
-                return Err("missing url".into());
+                return Err("NEMO-WIN-910 missing url".into());
             }
-            player.play(&url);
+            // op_id（QA B-03）：新版网页在 `mpvPlay()` 里生成 `op_id` 随消息带来
+            // （`10-mpv-pip.js::mpvNewOpId`）；老网页/冒烟探针不带时**在这里兜底生成** ——
+            // 否则「同一次播放的 loadfile.start / 超时」两行挂不到同一个 op 上（A11 必落空）。
+            let op_id = msg
+                .get("op_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(crate::log::new_op_id);
+            player.play_with_op(&url, Some(&op_id));
             Ok(json!({ "ok": true }))
         }
         "stop" => {
@@ -562,7 +779,16 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
             player.set_volume(f(msg, "value"));
             Ok(json!({ "ok": true }))
         }
-        "setopt" => player.set_option(&s(msg, "key"), &s(msg, "value")).map(|_| json!({ "ok": true })),
+        "setopt" => {
+            let key = s(msg, "key");
+            let value = s(msg, "value");
+            // 归码放在错误串里（`report_err` 统一报一次 —— 不在这里再打一条，
+            // 否则一个失败两条日志、两个 event_id）。
+            player
+                .set_option(&key, &value)
+                .map(|_| json!({ "ok": true }))
+                .map_err(|e| format!("NEMO-MPV-109 set_option {key} 失败: {e}"))
+        }
         // 只读回读。存在的理由就是画质三档那次翻车：`scale` / `cscale` / `deband` / `sharpen`
         // 写进去 rc=0、不报错，但软件渲染器压根不读 —— 界面上和「生效了」长得一模一样。
         // 有了这条，网页切档后能回读一次 vf 落进 tick.log，"设了"和"生效了"才分得开。
@@ -570,7 +796,8 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
             let k = s(msg, "key");
             match player.get_option(&k) {
                 Some(v) => Ok(json!({ "ok": true, "value": v })),
-                None => Err(format!("读不到 {k}")),
+                // 归码交给 `report_err`（统一出口）—— 这里不重复打日志
+                None => Err(format!("NEMO-MPV-108 读不到 {k}")),
             }
         }
         // 下面三条是 Swift 旧壳「窗口/悬浮面板」类 op 的去向（原「[ ] 未迁移」注记已过期）：
@@ -579,7 +806,9 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
         //   · `logo` —— 台标改网页叠加层，原生 op 退役（见下）
         // Swift 旧壳停发后，网页里最后两处 `mpvCall('fullscreen')` 也已于 2026-12-16 删除。
         // 留着这一条墓碑是为了让「谁还在调 mpv fullscreen」立刻暴露出来，而不是静默 200。
-        "fullscreen" => Err("全屏请用 bridge 的 window-fs（mpv fullscreen 在本壳未实现）".into()),
+        "fullscreen" => Err(
+            "NEMO-SYS-001 全屏请用 bridge 的 window-fs（mpv fullscreen 在本壳未实现）".into(),
+        ),
         // [✓] 画中画（2026-12-14 落地）
         // 与 Swift 版同一个模型：把播放视图搬进一个悬浮窗，退出时挂回主窗口。
         // 差别只在悬浮窗从 NSPanel 换成第二个 WebviewWindow —— 后者顺带带来了
@@ -591,9 +820,11 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
         }
         // 台标已改由网页 DOM 叠加层实现（web/js/11-overlay.js），原生这条 op 退役。
         // 保留它不是为了兼容，是让「谁还在调 mpv logo」立刻暴露，而不是静默 200。
-        "logo" => Err("台标已改为网页层叠加（web/js/11-overlay.js），不需要原生 op".into()),
-        "" => Err("unknown mpv op".into()),
-        other => Err(format!("unknown mpv op: {other}")),
+        "logo" => Err(
+            "NEMO-SYS-001 台标已改为网页层叠加（web/js/11-overlay.js），不需要原生 op".into(),
+        ),
+        "" => Err("NEMO-SYS-001 unknown mpv op".into()),
+        other => Err(format!("NEMO-SYS-001 unknown mpv op: {other}")),
     }
 }
 
@@ -608,6 +839,24 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
 /// emit `updErr` 之前释放，网页 `__updErr` 才能重试。
 static UPDATE_INSTALLING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// 判据：凡是可能碰 VO 控制的 op 都放线程池；只剩三条留在 `bridge` 主线程路上：
+///   · `geometry`/`rect` —— 要和网页层同一次 runloop 落地（见 apply_geometry_with 注释）
+///   · `pip` —— 要建窗/搬 NSView，AppKit 必须主线程
+///   · `render` —— 只读原子量，几十纳秒，没必要多绕一次 IPC
+#[tauri::command(async)]
+pub fn mpv_call(
+    app: AppHandle,
+    window: WebviewWindow,
+    msg: Value,
+) -> Result<Value, String> {
+    verify_caller_window(&window)?;
+    let state = app.state::<AppState>();
+    eprintln!("[bridge] mpv(async)");
+    let op = s(&msg, "op");
+    let action = if op.is_empty() { "mpv".to_string() } else { format!("mpv:{op}") };
+    handle_mpv(&app, &state, &msg).map_err(|e| report_err(&app, &action, e))
+}
 
 // ---------------- 画中画 ----------------
 
@@ -671,8 +920,13 @@ fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String
 
     // pip 窗口加载同一个本地服务上的 pip.html。
     // **不能换 origin**：localStorage 与主窗口要共享（static_server 模块注释里的第 1 条）。
-    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
-    let base = main.url().map_err(|e| e.to_string())?.to_string();
+    let main = app
+        .get_webview_window("main")
+        .ok_or("NEMO-WIN-904 主窗口不存在")?;
+    let base = main
+        .url()
+        .map_err(|e| format!("NEMO-WIN-904 取主窗口地址失败：{e}"))?
+        .to_string();
     let pip_url = if base.contains("index.html") {
         base.replace("index.html", "pip.html")
     } else {
@@ -680,9 +934,11 @@ fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String
     };
     let url = pip_url
         .parse()
-        .map_err(|e| format!("画中画地址解析失败: {e}"))?;
+        .map_err(|e| format!("NEMO-WIN-904 画中画地址解析失败: {e}"))?;
 
     let win = tauri::WebviewWindowBuilder::new(app, PIP, tauri::WebviewUrl::External(url))
+        // P0-3：画中画窗口同样需要会话 token（垫片信标、投屏状态等敏感请求都要带）
+        .initialization_script(&crate::static_server::token_script())
         .title("画中画")
         .inner_size(480.0, 270.0)
         .min_inner_size(240.0, 135.0)
@@ -695,12 +951,14 @@ fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String
         // 不抢焦点：画中画开着的时候主窗口仍要能接键（⇧⌘P / 空格暂停）
         .focused(false)
         .build()
-        .map_err(|e| format!("建画中画窗口失败: {e}"))?;
+        .map_err(|e| format!("NEMO-WIN-904 建画中画窗口失败: {e}"))?;
 
     // 初始位置：主窗口所在屏幕的**右上角**（2026-12-15 用户要求，替换原来的「贴主窗口右下」）。
     // 仍跟「主窗口所在的那块屏」而不是写死主屏 —— 多显示器时跑到另一块屏上等于没出现。
     // 具体算在 place_pip_top_right 里（AppKit visibleFrame，扣菜单栏/Dock）。
-    let ns = win.ns_window().map_err(|e| format!("取画中画窗口句柄失败: {e}"))?;
+    let ns = win
+        .ns_window()
+        .map_err(|e| format!("NEMO-WIN-904 取画中画窗口句柄失败: {e}"))?;
     #[cfg(target_os = "macos")]
     let pos_note = unsafe {
         let main_ns = main
@@ -716,7 +974,7 @@ fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String
         ns as *mut std::ffi::c_void,
     );
     if host.is_null() {
-        return Err("画中画窗口没有 contentView".into());
+        return Err("NEMO-WIN-904 画中画窗口没有 contentView".into());
     }
     player.reattach_view(host as usize, webview as usize);
     // webview 是否为 null 决定「视图压到最底层」还是「插到 webview 下面」，
@@ -784,267 +1042,7 @@ unsafe fn place_pip_top_right(
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 fn pip_set(_app: &AppHandle, _player: &Arc<Player>, _on: bool) -> Result<(), String> {
-    Err("画中画仅 macOS / Windows 内嵌版支持".into())
-}
-
-/// Windows 画中画：与 macOS 同一套契约（`pip` 窗口加载 `pip.html`，播放画面搬进去）。
-///
-/// 搬法不同：Windows 不用重建 mpv，也不动 mpv 的 `wid`。播放画布是一个独立的顶层
-/// 弹窗 `NemoMpvHost`，谁在播就贴在谁正下方（见 `view_win.rs`）。进画中画只是把它的
-/// 跟随目标从主窗口换成 `pip` 窗口并置顶；退出换回来，再把 `pip` 窗口藏起来。
-///
-/// ## 为什么 Windows 的画中画窗口要「启动预建、进出 show/hide」（2026-12-17 真机定位）
-///
-/// 原本照 macOS 的样子「用的时候再 `WebviewWindowBuilder::build()`」，在 Windows 上
-/// 三条路都试过，全走不通：
-///   · 直接在 bridge 命令里建（同步命令跑在主线程的 WebView2 回调里）→ 死锁，窗口壳
-///     都建出来了，`build()` 却永不返回；
-///   · 丢到工作线程再 `run_on_main_thread` 排回主线程 → 挂在
-///     `CreateCoreWebView2ControllerWithOptions` 的完成回调上：加日志看到 12 秒里消息泵
-///     正常转了 1262 条消息，`tx.recv()` 就是等不到（超时返回 TaskCanceled 之后，回调才
-///     以「Operation aborted」姗姗来迟）—— 只要是在 tao 的消息派发里建第二个 WebView2
-///     控制器，它就永远不完成；
-///   · 复用主窗口的 WebView2 环境（`with_environment`，同进程同用户数据目录的常规做法）
-///     只是把「参数不一致就 0x8007139F」换成了上面那种挂死，照样不行。
-///
-/// 而同一份建窗代码放在 `setup` 里（tao 还没进消息循环）建第二个窗口立刻成功
-/// （真机探针 `[exp] win2-at-setup ok`）。所以 Windows 改成：启动时在
-/// `precreate_pip_window` 里把 `pip` 窗口建好、`visible(false)` 藏着；进画中画
-/// `show` + 摆位 + 换宿主跟随目标，退出换回来 + `hide`。窗口一直在、不销毁，所以
-/// 关闭请求也得拦下来转成「退出画中画」（见 main.rs 的 `CloseRequested` 一段）。
-///
-/// ## 为什么还要绕工作线程再回主线程
-///
-/// 网页按钮/菜单/快捷键最终都是从主线程的 WebView2 回调里调进 `pip_set` 的；
-/// `show`/`set_position` 这类窗口操作内部会往主线程发消息并等结果，直接调就是把
-/// 主线程自己等死。丢到工作线程，再用 `run_on_main_thread` 排进事件循环执行最干净：
-/// 调用方立刻拿到 `ok`，切换在下一拍完成。
-
-/// Windows：启动时（setup 阶段）把画中画窗口预建好藏起来。
-///
-/// 只在 `setup` 里调一次（见 main.rs 主窗口建好之后）。失败不致命：把原因落盘，
-/// 之后真正要进画中画时 `pip_set_main` 会报「画中画窗口未预建」。
-#[cfg(windows)]
-pub fn precreate_pip_window(app: &AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    const PIP: &str = "pip";
-    if app.get_webview_window(PIP).is_some() {
-        return Ok(());
-    }
-    let url = pip_page_url(app)?;
-    let mut b = tauri::WebviewWindowBuilder::new(app, PIP, tauri::WebviewUrl::External(url))
-        .title("画中画")
-        .inner_size(480.0, 270.0)
-        .min_inner_size(240.0, 135.0)
-        // 无边框 + 透明：mpv 宿主弹窗垫在下面，网页这层只放拖拽条和关闭按钮。
-        // 少一样都会露馅：有边框 = 不是画中画；不透明 = 网页白底盖住画面。
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        // 不抢焦点：画中画开着的时候主窗口仍要能接键（⇧⌘P / 空格暂停）
-        .focused(false)
-        // 先藏着，进画中画时再显示（运行期不能再建 WebView2 窗口，见上方注释）
-        .visible(false);
-    // 主窗口的 WebView2 环境（同用户数据目录只此一份，见 main.rs 的 main_webview2_env）
-    let env = crate::main_webview2_env().ok_or("主窗口 WebView2 环境未就绪")?;
-    b = b.with_environment(env);
-    b.build()
-        .map_err(|e| format!("预建画中画窗口失败: {e}"))?;
-    Ok(())
-}
-
-/// `pip` 窗口要加载的地址：主窗口当前地址把 `index.html` 换成 `pip.html`。
-///
-/// 必须与主窗口同源（同一个本地静态服务）：localStorage 与主窗口共享是画中画状态
-/// 能对上的前提之一。
-#[cfg(windows)]
-fn pip_page_url(app: &AppHandle) -> Result<tauri::Url, String> {
-    use tauri::Manager;
-    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
-    let base = main.url().map_err(|e| e.to_string())?.to_string();
-    let pip_url = if base.contains("index.html") {
-        base.replace("index.html", "pip.html")
-    } else {
-        format!("{}/pip.html", base.trim_end_matches('/'))
-    };
-    pip_url
-        .parse()
-        .map_err(|e| format!("画中画地址解析失败: {e}"))
-}
-
-/// Windows 冒烟：直接走画中画的原生入口（`pip_set`），不依赖网页按钮或网页定时器。
-/// 仅由 `spawn_smoke_win` 在 `NEMO_SMOKE_PIP=1` 时调用，正常启动不会触发。
-#[cfg(windows)]
-pub fn smoke_pip(app: &AppHandle, on: bool) {
-    let player = {
-        let st = app.state::<AppState>();
-        let g = st.player.lock().unwrap();
-        g.as_ref().map(Arc::clone)
-    };
-    match player {
-        Some(p) => {
-            let _ = pip_set(app, &p, on);
-        }
-        None => append_line(app, "[smoke] 内嵌播放器未就绪，跳过 NEMO_SMOKE_PIP"),
-    }
-}
-
-#[cfg(windows)]
-fn pip_set(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String> {
-    let app = app.clone();
-    let player = Arc::clone(player);
-    std::thread::spawn(move || {
-        let a = app.clone();
-        if let Err(e) = app.run_on_main_thread(move || {
-            if let Err(e) = pip_set_main(&a, &player, on) {
-                append_line(&a, &format!("[pip] 失败：{e}"));
-            }
-        }) {
-            append_line(&app, &format!("[pip] 失败：排主线程失败 {e}"));
-        }
-    });
-    Ok(())
-}
-
-/// Windows 画中画的实际落地（跑在主线程事件循环里，见上方注释）。
-#[cfg(windows)]
-fn pip_set_main(app: &AppHandle, player: &Arc<Player>, on: bool) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
-    const PIP: &str = "pip";
-
-    if !on {
-        let back = player.retarget_view_now(main_hwnd(app), false);
-        if let Some(w) = app.get_webview_window(PIP) {
-            hide_pip_window(&w);
-        }
-        append_line(
-            app,
-            &format!("[pip] 已退出，播放宿主窗口挂回主窗口（retarget={back}）"),
-        );
-        let _ = app.emit("pip", false);
-        return Ok(());
-    }
-
-    let Some(win) = app.get_webview_window(PIP) else {
-        return Err("画中画窗口未预建（看启动日志里的 [pip] 预建…）".into());
-    };
-    // 幂等：已经在画中画里（重复点按钮/菜单连点）就直接返回
-    if win.is_visible().unwrap_or(false) {
-        return Ok(());
-    }
-    let main = app.get_webview_window("main").ok_or("主窗口不存在")?;
-    let pos_note = place_pip_top_right_win(app, &main, &win);
-    // 摆放完再显示：不抢焦点（SW_SHOWNOACTIVATE），主窗口的快捷键继续有效
-    show_pip_window(&win)?;
-    let h = win.hwnd().map_err(|e| format!("取画中画窗口句柄失败: {e}"))?;
-    let moved = player.retarget_view_now(h.0 as isize as usize, true);
-    append_line(
-        app,
-        &format!("[pip] 已进入，播放宿主窗口搬到画中画（初始位置 {pos_note} retarget={moved}）"),
-    );
-    Ok(())
-}
-
-/// 画中画窗口被外部请求关闭（Alt+F4 / 任务栏关闭 / 系统关闭）时转成「退出画中画」。
-///
-/// 窗口是启动时预建的、运行期没法再建（见 `precreate_pip_window`），所以只能隐藏不能销毁。
-#[cfg(windows)]
-pub(crate) fn pip_exit_from_window(app: &AppHandle) {
-    use tauri::{Emitter, Manager};
-    let player = {
-        let st = app.state::<AppState>();
-        let g = st.player.lock().unwrap();
-        g.as_ref().map(Arc::clone)
-    };
-    let back = match player {
-        Some(p) => p.retarget_view_now(main_hwnd(app), false),
-        None => false,
-    };
-    if let Some(w) = app.get_webview_window("pip") {
-        hide_pip_window(&w);
-    }
-    append_line(
-        app,
-        &format!("[pip] 画中画窗口被要求关闭，改为退出画中画（retarget={back}）"),
-    );
-    let _ = app.emit("pip", false);
-}
-
-/// 主窗口的 HWND（usize）；拿不到返回 0（`retarget_view_now` 会安全地返回 false）。
-#[cfg(windows)]
-fn main_hwnd(app: &AppHandle) -> usize {
-    use tauri::Manager;
-    app.get_webview_window("main")
-        .and_then(|m| m.hwnd().ok())
-        .map(|h| h.0 as isize as usize)
-        .unwrap_or(0)
-}
-
-/// 显示画中画窗口但不激活（不抢主窗口焦点）。
-#[cfg(windows)]
-fn show_pip_window(win: &tauri::WebviewWindow) -> Result<(), String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
-    };
-    let h = win.hwnd().map_err(|e| format!("取画中画窗口句柄失败: {e}"))?;
-    unsafe {
-        ShowWindow(h.0, SW_SHOWNOACTIVATE);
-        // 置顶 + 不激活；位置已由 place_pip_top_right_win 摆好
-        let _ = SetWindowPos(
-            h.0,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-    Ok(())
-}
-
-/// 隐藏画中画窗口（不销毁：窗口要留着下次再用）。
-#[cfg(windows)]
-fn hide_pip_window(win: &tauri::WebviewWindow) {
-    if let Ok(h) = win.hwnd() {
-        unsafe {
-            let _ = windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                h.0,
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
-            );
-        }
-    }
-}
-
-/// 把画中画窗口摆到主窗口所在显示器的右上角（Windows）。返回一句人话读数写进 `[pip]` 日志。
-#[cfg(windows)]
-fn place_pip_top_right_win(
-    app: &AppHandle,
-    main: &tauri::WebviewWindow,
-    pip: &tauri::WebviewWindow,
-) -> String {
-    const MARGIN: i32 = 16;
-    let mon = main
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(mon) = mon else {
-        return "由系统决定（拿不到显示器信息）".into();
-    };
-    let mp = mon.position();
-    let ms = mon.size();
-    let sw = pip.outer_size().map(|s| s.width as i32).unwrap_or(480);
-    let sh = pip.outer_size().map(|s| s.height as i32).unwrap_or(270);
-    let x = mp.x + ms.width as i32 - sw - MARGIN;
-    let y = mp.y + MARGIN;
-    let _ = pip.set_position(tauri::PhysicalPosition::new(x, y));
-    format!(
-        "右上角 ({x},{y})（屏 {}×{} @({},{})，窗 {sw}×{sh}）",
-        ms.width, ms.height, mp.x, mp.y
-    )
+    Err("NEMO-WIN-904 画中画仅 macOS / Windows 内嵌版支持".into())
 }
 
 // ---------------- 一起看 · 会议窗 ----------------
@@ -1075,18 +1073,18 @@ fn watch_win(app: &AppHandle, msg: &Value) -> Result<Value, String> {
         "open" => {
             let raw = s(msg, "url");
             if raw.is_empty() {
-                return Err("watch-win open 缺 url".into());
+                return Err("NEMO-WIN-905 watch-win open 缺 url".into());
             }
             watch_win_open(app, &raw)
         }
-        other => Err(format!("unknown watch-win op: {other}")),
+        other => Err(format!("NEMO-SYS-001 unknown watch-win op: {other}")),
     }
 }
 
 fn watch_win_open(app: &AppHandle, raw: &str) -> Result<Value, String> {
     let url: tauri::Url = raw
         .parse()
-        .map_err(|e| format!("会议窗地址解析失败: {e}"))?;
+        .map_err(|e| format!("NEMO-WIN-905 会议窗地址解析失败: {e}"))?;
 
     // 已经有窗：换地址 + 拉到台前，**不新建第二个**。
     //
@@ -1096,7 +1094,7 @@ fn watch_win_open(app: &AppHandle, raw: &str) -> Result<Value, String> {
     // 主程序轮询到的存活时间就永远不归零，关掉其中一个也回接不了。
     if let Some(w) = app.get_webview_window(WATCH_LABEL) {
         w.navigate(url)
-            .map_err(|e| format!("会议窗换地址失败: {e}"))?;
+            .map_err(|e| format!("NEMO-WIN-905 会议窗换地址失败: {e}"))?;
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -1122,7 +1120,9 @@ fn watch_win_open(app: &AppHandle, raw: &str) -> Result<Value, String> {
     if saved.is_none() {
         b = b.center();
     }
-    let win = b.build().map_err(|e| format!("建会议窗失败: {e}"))?;
+    let win = b
+        .build()
+        .map_err(|e| format!("NEMO-WIN-905 建会议窗失败: {e}"))?;
 
     if let Some((x, y, w, h)) = saved {
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
@@ -1176,7 +1176,8 @@ fn watch_win_close(app: &AppHandle) -> Result<Value, String> {
         Some(w) => {
             // 关之前先存几何：`close()` 之后窗口就销毁了，`outer_position` 必然 Err。
             watch_save_rect(app);
-            w.close().map_err(|e| format!("关会议窗失败: {e}"))?;
+            w.close()
+                .map_err(|e| format!("NEMO-WIN-905 关会议窗失败: {e}"))?;
             append_line(app, "[watch] 会议窗已关闭（几何已记下）");
         }
         // 幂等：网页「离开房间」与主窗口退出会各发一次，第二次没窗不是错误。
@@ -1308,9 +1309,9 @@ fn open_in_browser(url: &str) -> Result<(), String> {
         let out = std::process::Command::new("/usr/bin/open")
             .arg(url)
             .status()
-            .map_err(|e| format!("起 open 失败：{e}"))?;
+            .map_err(|e| format!("NEMO-WIN-907 起 open 失败：{e}"))?;
         if !out.success() {
-            return Err(format!("open 退出码 {}", out.code().unwrap_or(-1)));
+            return Err(format!("NEMO-WIN-907 open 退出码 {}", out.code().unwrap_or(-1)));
         }
         Ok(())
     }
@@ -1323,7 +1324,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = url;
-        Err("打开浏览器仅 macOS 版实现".into())
+        Err("NEMO-WIN-907 打开浏览器仅 macOS 版实现".into())
     }
 }
 
@@ -1404,14 +1405,16 @@ fn encode_component(s: &str) -> String {
 ///   4. 逐个试，失败要留下**每一次的退出码**，否则排查时只能看到一句笼统的失败。
 fn open_external(url: &str) -> Result<String, String> {
     if !is_absolute_http(url) {
-        return Err(format!("只接受 http/https 绝对地址，收到：{url}"));
+        return Err(format!("NEMO-WIN-908 只接受 http/https 绝对地址，收到：{url}"));
     }
 
     #[cfg(target_os = "macos")]
     {
         let players = external_players();
         if players.is_empty() {
-            return Err("本机没装 IINA / VLC / Infuse（找了 /Applications 与 ~/Applications）".into());
+            return Err(
+                "NEMO-WIN-906 本机没装 IINA / VLC / Infuse（找了 /Applications 与 ~/Applications）".into(),
+            );
         }
 
         let mut failures: Vec<String> = Vec::new();
@@ -1437,7 +1440,7 @@ fn open_external(url: &str) -> Result<String, String> {
                 }
             }
         }
-        return Err(format!("open 全部失败：{}", failures.join("；")));
+        return Err(format!("NEMO-WIN-907 open 全部失败：{}", failures.join("；")));
     }
 
     // Windows（阶段 1）：没有 IINA/VLC 的固定 bundle 体系，external_players() 为空。
@@ -1450,7 +1453,7 @@ fn open_external(url: &str) -> Result<String, String> {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = url;
-        Err("当前平台未实现外部播放器打开".into())
+        Err("NEMO-WIN-907 当前平台未实现外部播放器打开".into())
     }
 }
 
@@ -1512,13 +1515,14 @@ fn normalize_update_info(msg: &Value) -> Result<Value, String> {
         msg.get("url").or_else(|| msg.get("zipURL")),
     );
     if tag.is_empty() || zip_url.is_empty() {
-        return Err("缺少升级信息（tag/url）".into());
+        return Err("NEMO-UPD-506 缺少升级信息（tag/url）".into());
     }
     Ok(json!({ "tag": tag, "zipURL": zip_url }))
 }
 
 #[tauri::command(async)]
-pub fn app_update_check(app: AppHandle) -> Result<Value, String> {
+pub fn app_update_check(app: AppHandle, window: WebviewWindow) -> Result<Value, String> {
+    verify_caller_window(&window)?;
     let current = app_version(&app);
     // 其它平台（非 mac / 非 Windows）：不做应用内更新，且要用 unsupported 字段明说，
     // 否则前端只认 hasUpdate，会把「不支持」显示成「已是最新」。
@@ -1555,11 +1559,14 @@ pub fn app_update_check(app: AppHandle) -> Result<Value, String> {
             Ok(None) => append_line(&app, &format!("[upd] 检查完成 已是最新 current={current}")),
             Err(e) => append_line(&app, &format!("[upd] 检查失败 {e}")),
         }
-        Ok(update_payload(&current, r?))
+        match r {
+            Ok(info) => Ok(update_payload(&current, info)),
+            Err(e) => Err(report_err(&app, "app_update_check", e)),
+        }
     }
 }
 
-fn app_version(app: &AppHandle) -> String {
+pub(crate) fn app_version(app: &AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
@@ -1567,64 +1574,38 @@ fn append_tick_log(app: &AppHandle, msg: &str) {
     append_line(app, msg)
 }
 
-/// tick.log 的单文件上限。超过就滚动一次。
-///
-/// 为什么必须有（2026-12-14）：这个文件是纯 append，没有上限。换台、rect 同步、
-/// 画质档每次都会写行，直播工具又经常一开好几天 —— 累积到几十上百 MB 时，
-/// ①设置页把整个文件读出来展示会卡；②用户报障时还要先想办法把它变回可读大小。
-const LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// 保留几份历史。2 份 = 最多占用 12 MB，够回溯一次「昨天还好好的」。
-const LOG_KEEP: usize = 2;
-/// 每 N 次写入才 stat 一次。rect 同步在拖动窗口时可能每秒十几次，
-/// 每次都 metadata() 是白花的系统调用。
-const LOG_CHECK_EVERY: u32 = 200;
-
-static LOG_WRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// 超限就把 tick.log 滚成 tick.log.1（旧的依次后移，最老的丢弃）。
-fn rotate_log_if_needed(p: &std::path::Path) {
-    let Ok(meta) = std::fs::metadata(p) else { return };
-    if meta.len() < LOG_MAX_BYTES {
-        return;
-    }
-    // 从最老的一档开始往后挪，避免覆盖
-    for i in (1..LOG_KEEP).rev() {
-        let from = p.with_extension(format!("log.{i}"));
-        let to = p.with_extension(format!("log.{}", i + 1));
-        let _ = std::fs::rename(&from, &to);
-    }
-    let _ = std::fs::rename(p, p.with_extension("log.1"));
-}
-
 /// 同一条落盘通道，给别的模块用（菜单启动自述）。分两个名字只是为了让
 /// 「bridge 的 tick 日志」与「其他模块的启动自述」在调用点一看就分得清。
+///
+/// P0 起：转发到 `log::append_line` —— 内部改成「结构化记录 + 原样 tick.log 镜像」，
+/// 签名与语义不变（104 处调用点一行不改）。写盘由独立写线程异步做。
 pub(crate) fn append_line(app: &AppHandle, msg: &str) {
-    let p = paths::data_root(app).join("tick.log");
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    // 轮转检查按次节流：第 1 次写必查（进程刚起来时可能已经是超限的旧文件），
-    // 之后每 LOG_CHECK_EVERY 次查一次。
-    let n = LOG_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if n == 0 || n % LOG_CHECK_EVERY == 0 {
-        rotate_log_if_needed(&p);
-    }
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "[{}] {}", now_ms(), msg);
-    }
+    crate::log::append_line(app, msg);
 }
 
 pub(crate) fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0)
+    crate::log::now_ms()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P0-4：调用方校验 —— 只认同源的 main / pip 窗口。
+    #[test]
+    fn caller_allowed_only_same_origin_main_and_pip() {
+        let ok = "http://127.0.0.1:39107/index.html";
+        assert!(caller_allowed("main", ok, 39107));
+        assert!(caller_allowed("pip", "http://localhost:39107/pip.html", 39107));
+        // 其它 label（会议窗 watch 加载的是远端页）、外部 origin、端口不对、无端口、非 http 一律拒
+        assert!(!caller_allowed("watch", ok, 39107));
+        assert!(!caller_allowed("main", "https://meeting.example/index.html", 39107));
+        assert!(!caller_allowed("main", "http://127.0.0.1:39108/index.html", 39107));
+        assert!(!caller_allowed("main", "http://127.0.0.1/index.html", 39107));
+        assert!(!caller_allowed("main", "http://evil.example:39107/index.html", 39107));
+        // 服务未起（port=0）时一律拒
+        assert!(!caller_allowed("main", ok, 0));
+    }
 
     /// 「检查更新」的返回形状必须是 Swift 版那一套。
     ///

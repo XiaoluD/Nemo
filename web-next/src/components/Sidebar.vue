@@ -525,6 +525,11 @@ onUpdated(() => {
           <div class="nm">{{ r.name }}</div>
           <div class="meta-row">
             <div class="meta">{{ view === 'grid' ? r.cat : r.meta }}</div>
+            <!-- 「回看」标识（2026-12-27 用户要求）：能看回放的台在节目名后挂一枚小胶囊，
+                 与节目指南里已播节目块的 .eg-re 同一套视觉语言（品牌浅底 + 品牌字）。
+                 网格形态（96px 小卡）没地方放，同 .live-chip 一样隐藏；回看能力判定在
+                 34-catchup-domain.js 的 catchupReplayable，与指南角标同一口径。 -->
+            <span v-if="r.replay && view !== 'grid'" class="re-chip" title="支持回看（已播节目可拉进度条）">回看</span>
           </div>
           <div v-show="r.pct !== null" class="prog">
             <div class="prog-fill" :style="{ width: (r.pct || 0) + '%' }"></div>

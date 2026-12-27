@@ -28,10 +28,18 @@
   // 诊断信标：网页看不见自己在哪个壳里，但本地静态服务看得到这次请求。
   // 单看 /__shell?t= 就能分清「垫片没跑 / 跑在浏览器里 / 跑在 Tauri 里」，
   // 后面每一步再各带一个 t 值，出问题时一眼定位断在哪一行。
+  // P0-3：本地服务的敏感路径（/epgrelay、/__shell、/__probe、/cast/index.json、/cast/warm）
+  // 要带本次进程的会话 token。token 由原生 init_script 注入 window.__nemoToken；
+  // 浏览器里没有它（也不该有）—— 请求会 403，但那些信标本来就是给壳内诊断用的。
+  function tokenQuery() {
+    var t = (typeof window !== 'undefined' && window.__nemoToken) || '';
+    return t ? '&nt=' + encodeURIComponent(t) : '';
+  }
+
   function beacon(t, e) {
     try {
       if (typeof fetch !== 'function') return;
-      var q = '/__shell?t=' + t;
+      var q = '/__shell?t=' + t + tokenQuery();
       if (e) q += '&e=' + encodeURIComponent(String(e).slice(0, 300));
       var p = fetch(q, { cache: 'no-store' });
       // 必须吃掉 rejection：信标发不出去不算错误，但留下未处理的 Promise
@@ -199,7 +207,7 @@
           } catch (_) {}
           return;
         }
-        if (typeof window.__mpv === 'function') window.__mpv(p[0], p[1]);
+        if (typeof window.__mpv === 'function') window.__mpv(p[0], p[1], p[2]);
       });
       listen('upd', function (e) {
         var p = e.payload || {};
@@ -223,6 +231,12 @@
       // 网页只跟随，不自己猜 —— 详见 js/52-fs.js 里 applyFsMode 的说明。
       listen('winfs', function (e) {
         if (typeof window.__nemoWinFs === 'function') window.__nemoWinFs(!!e.payload);
+      });
+      // 系统锁屏 / 解锁 / 休眠 / 唤醒（2026-12-27）：原生 power.rs 的观察者只报事实，
+      // 载荷是 kind 字符串（'lock' | 'unlock' | 'sleep' | 'wake'）；
+      // 暂停、存现场、醒来重建流全在 js/45-power.js（加载期就挂好 __nemoPower）。
+      listen('syspower', function (e) {
+        if (typeof window.__nemoPower === 'function') window.__nemoPower(e.payload);
       });
       beacon('events-ok');
     }

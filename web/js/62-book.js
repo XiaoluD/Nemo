@@ -584,9 +584,9 @@ function setupBooking() {
     renderBookList();
     bookEpgRenderer = renderBookEpg;
   } catch (e) {
-    toast('预约面板初始化失败：' + e.message);
+    toast('预约面板初始化失败：' + errText(e));
     try {
-      if (nativeBridge) nativeBridge.postMessage({ action: 'jslog', msg: 'setupBooking: ' + e.message });
+      webLog('setupBooking: ' + e.message, WEB_SETUP_FAIL);
     } catch (_) {}
   }
 }
@@ -600,7 +600,7 @@ function openBookDrawer() {
     fillChannelSelect('bookChannel');
     if (typeof bookEpgRenderer === 'function') bookEpgRenderer();
     renderBookList();
-  } catch (e) { toast('预约面板打开失败：' + e.message); }
+  } catch (e) { toast('预约面板打开失败：' + errText(e)); }
 }
 function closeBookDrawer() {
   closeNotifyDrawer();

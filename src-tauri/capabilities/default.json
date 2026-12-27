@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗口能力清单。网页层是从 127.0.0.1:39107 加载的外部 origin，所以必须用 remote.urls 显式放行，否则 invoke 一律被拒。",
+  "description": "主窗口能力清单。网页层是从回环地址（127.0.0.1 或 127.0.0.2）:39107 加载的外部 origin，所以必须用 remote.urls 显式放行，否则 invoke 一律被拒。P0-4（2026-12-24，Windows 适配 2026-12-27）：只放行固定端口 39107 的回环写法，不再用 127.0.0.1:* / 127.0.0.2:* 通配（随机端口的任意本地页面都能 invoke）。Windows 的回环地址可能是 127.0.0.1 或 127.0.0.2（见 static_server 自检），所以两种字面量各放行一条；固定端口被占退回随机端口时，main.rs 会按实际 host:port 在运行时追加一条同权限 capability（runtime-port），原生桥照常可用。",
   "windows": [
     "main",
     "pip",
@@ -10,13 +10,14 @@
   "remote": {
     "urls": [
       "http://127.0.0.1:39107/*",
-      "http://127.0.0.1:*",
-      "http://127.0.0.2:*"
+      "http://localhost:39107/*",
+      "http://127.0.0.2:39107/*"
     ]
   },
   "permissions": [
     "allow-bridge",
     "allow-app-update-check",
+    "allow-mpv-call",
     "allow-win-zoom-toggle",
     "allow-menu-popup",
     "core:default",

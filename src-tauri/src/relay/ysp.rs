@@ -389,9 +389,15 @@ fn slot_for(id: &str) -> Option<Arc<Mutex<Slot>>> {
 /// `/ysp/<频道>.m3u8`
 pub fn manifest(id: &str) -> Response {
     let Some(ch) = channels::by_id(id) else {
+        crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
+            .subsystem(crate::log::Subsystem::Relay)
+            .emit();
         return Response::text(404, &format!("unknown channel: {id}"));
     };
     let Some(arc) = slot_for(id) else {
+        crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
+            .subsystem(crate::log::Subsystem::Relay)
+            .emit();
         return Response::text(404, &format!("unknown channel: {id}"));
     };
     let t0 = Instant::now();
@@ -462,9 +468,14 @@ pub fn manifest(id: &str) -> Response {
         if forbidden {
             // 「票买到了、清单却 403」在上游正常时几乎不出现，连续出现就是按 token 风控
             st.waf_cooldown_until = Some(Instant::now() + Duration::from_secs(300));
-            super::note(&format!(
+            // tick.log 文案保持原样，只补稳定码与字段（P0 #14）
+            let line = format!(
                 "[ysp] {id} 买票后清单仍 403，疑似上游风控 → 冷却 5 分钟（本频道内不再撞本地）"
-            ));
+            );
+            crate::log::warn_code("NEMO-REL-203", "relay.ticket.forbidden", line.clone())
+                .subsystem(crate::log::Subsystem::Relay)
+                .legacy_line(line)
+                .emit();
         }
         super::note(&format!(
             "[ysp] 清单 {id} 本地刷新{} · 本地路径 {local_ms}ms · 票#{} {}",
@@ -576,6 +587,10 @@ pub fn manifest(id: &str) -> Response {
     let reason = format!("央视频中继暂不可用：本地路径 {local_why}");
     st.fail_reason = reason.clone();
     st.manifest_fail_until = Some(Instant::now() + MANIFEST_FAIL_BACKOFF);
+    crate::log::error("NEMO-REL-204", "relay.manifest.unavailable", reason.clone())
+        .subsystem(crate::log::Subsystem::Relay)
+        .field("channel", id.to_string())
+        .emit();
     super::note(&format!(
         "[ysp] {id} 回 502（{reason}）→ {} 秒内同台不再打上游",
         MANIFEST_FAIL_BACKOFF.as_secs()
@@ -628,9 +643,15 @@ fn describe_playlist(text: &str) -> &'static str {
 /// `/seg/<频道>/<sid>.ts`
 pub fn segment(id: &str, sid: &str) -> Response {
     let Some(ch) = channels::by_id(id) else {
+        crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
+            .subsystem(crate::log::Subsystem::Relay)
+            .emit();
         return Response::text(404, "unknown channel");
     };
     let Some(arc) = slot_for(id) else {
+        crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
+            .subsystem(crate::log::Subsystem::Relay)
+            .emit();
         return Response::text(404, "unknown channel");
     };
     let mut st = arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -688,6 +709,14 @@ pub fn segment(id: &str, sid: &str) -> Response {
     }
     eprintln!("[ysp] 分片 {id}/{sid} 在换票后仍不可用");
     segment_dead(&mut st, id);
+    crate::log::warn_code(
+        "NEMO-REL-205",
+        "relay.segment.unavailable",
+        format!("[ysp] 分片 {id}/{sid} 在换票后仍不可用"),
+    )
+    .subsystem(crate::log::Subsystem::Relay)
+    .legacy_line(format!("[ysp] 分片 {id}/{sid} 在换票后仍不可用"))
+    .emit();
     Response::text(502, "segment unavailable")
 }
 
@@ -865,11 +894,16 @@ fn ingest_manifest(st: &mut Slot, id: &str, urls: &[String]) -> bool {
                 } else {
                     st.mark_sid_dead(&last);
                     manifest = trim_last_segment(&manifest);
-                    eprintln!("[ysp] {id} 最新片 {last} 未就绪 → 已从清单剔除");
+                    crate::log::debug(
+                        "relay.segment.prefetch_failed",
+                        format!("[ysp] {id} 最新片 {last} 未就绪 → 已从清单剔除"),
+                    )
+                    .subsystem(crate::log::Subsystem::Relay)
+                    .code("NEMO-REL-207")
+                    .emit();
                 }
             }
         }
-
         st.manifest = manifest;
         st.manifest_at = Some(Instant::now());
         return true;
@@ -1034,6 +1068,14 @@ fn fetch_segment(st: &mut Slot, id: &str, sid: &str, rounds: u32, max_cand: usiz
                 if r.status != 403 && r.status != 404 { " · 非 403/404，本轮直接放弃" } else { "" }
             ));
             if r.status != 403 && r.status != 404 {
+                crate::log::warn_code(
+                    "NEMO-REL-208",
+                    "relay.upstream.error",
+                    format!("上游分片返回异常状态 {}", r.status),
+                )
+                .subsystem(crate::log::Subsystem::Relay)
+                .field("status", r.status as i64)
+                .emit();
                 return None;
             }
         }
