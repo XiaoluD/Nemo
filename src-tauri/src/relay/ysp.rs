@@ -27,6 +27,45 @@
 //!      本地路径才是实际干活的。
 //! 现在：本地刷新拿不到 30 秒内的清单就回 502「央视频中继暂不可用」，播放端自动重试
 //! （与网页分支「不配远程中继就不映射」同口径）。按频道 300 秒风控冷却不变。
+//!
+//! ## 2026-12-27：时移直播（实验性，`?ts=1`）
+//!
+//! 对齐 akiralereal/iptv v5.30：取票时 `playbacktime = now - 20`，官方回
+//! `*-playback-cdn.ysp.cctv.cn` 的 5 片滑动清单（体感晚 70~90 秒）；同一张票重复拉
+//! 清单窗口随直播边缘滑动。与实时直播各占一个 Slot（`ts:<频道>`），分片地址带 `?ts=1`。
+//! 官方忽略 playbacktime 回实时清单时直接报「未提供时移直播」，不混播。
+//!
+//! ## 2026-12-27（二）：解析域名时 IPv4 优先
+//!
+//! 时移分片实测：`*-playback-cdn.ysp.cctv.cn` 在本机经 IPv6（`2409:8c4c:…`）TCP 能连上、
+//! 也回了 200，但读 body 读到 100~700KB 就被对端 reset（`Connection reset by peer`）；
+//! 同一条 URL 走 IPv4 完整 2MB+ 收完。macOS 的 getaddrinfo 把 IPv6 排前面，ureq 按返回
+//! 顺序连上第一个能连的地址（见 ureq `stream.rs::connect_host`），连上 IPv6 之后不会再换，
+//! 于是表现为「有的片拿到、有的片半截失败」（`http_get_with` 读 body 出错返回 None）。
+//! 这里只调整解析结果的顺序（IPv4 在前，没有 IPv4 时仍回退 IPv6），不丢弃任何地址。
+//!
+//! 只排 IPv4 还不够：该域名解析出十几个 IPv4 边缘节点，固定解析顺序 = 每次重试都撞同一台
+//! 节点，所以解析器每次解析都把 IPv4 段循环左移一位：连接失败重连 / 下一个候选请求会落到
+//! 下一台节点。（当时以为是「个别节点坏」；后续定位见下面「（三）」——其实是**时间窗**
+//! 问题。轮转保留，作为多节点多一条活路。）
+//!
+//! ## 2026-12-27（三）：时移分片「坏窗口」与本地快路（缓存 / 窗口校验 / 冷却）
+//!
+//! 后续排查发现：`*-playback-cdn.ysp.cctv.cn` 的分片失败**与票据/请求头/URL 形态/IP 节点
+//! 都无关**，而是上游 CDN 侧按时间成窗出现的：坏窗口里，同一地址无论 IPv4/IPv6、主备
+//! host、`curl` 还是 `ureq`、Rust 还是 Python 的票据，都是 HTTP 200 读到几十 KB~1MB 后
+//! `Connection reset by peer`；好窗口里同一地址钉死任一 IP 连打十几次全部 200 完整。
+//! 这解释了 App 侧的表现：起播/换台/重载清单那二三十秒里 mpv 会对同一片密集重试，
+//! 「失败 → 重试 → 再失败」既拖长卡顿又让坏窗口显得更坏，随后自己进入稳定期。
+//!
+//! 上游改不了，就在中继这一侧止损，时移槽（`st.timeshift`）加三条本地快路：
+//!   ① 分片缓存（`seg_cache`，最近 `SEG_CACHE_LIMIT` 片）：mpv 跳片/重载清单后常把同一片
+//!      再要一遍，命中直接回内存，不再打上游；
+//!   ② 窗口校验（`in_window`）：sid 不在当前改写清单里（已滑出 5 片窗口）就直接 502，
+//!      让播放器跳过并重载清单，不去上游白撞一次必败的请求；
+//!   ③ 失败冷却（`TIMESHIFT_COOLDOWN`）：连续 `TIMESHIFT_CONSEC_FAILS` 次失败后 1.5 秒内
+//!      分片请求秒回 502、不打上游，打断密集重试的雪崩。
+//! 实时槽的这些路径完全不动（实时分片没有这套窗口语义，保持原逻辑）。
 
 use crate::relay::{channels, ticket, Response};
 use std::collections::{HashMap, VecDeque};
@@ -41,8 +80,23 @@ const SID_MAP_LIMIT: usize = 200;
 const TICKET_BUDGET: usize = 18;
 /// 两次买票的最小间隔。
 const TICKET_GAP: Duration = Duration::from_millis(1500);
+/// 时移直播（2026-12-27）：取票时 `playbacktime = now - 20s`，返回官方时移通道
+/// （`*-playback-cdn.ysp.cctv.cn`）的 5 片滑动清单（约 25 秒窗口）。20 秒取自
+/// akiralereal/iptv v5.30 实测：加上窗口与播放器缓冲，体感比实时晚 70~90 秒。
+/// 同一张票反复拉清单会跟着直播边缘滑动，延迟不会越拖越久。
+const TIMESHIFT_OFFSET_SECS: u64 = 20;
+/// 时移分片缓存保留片数：mpv 跳片/重载清单时会把同一片再要一遍，直接回内存里的那份，
+/// 不再打上游（时移 CDN 对同一地址的密集重复请求很容易直接 reset）。
+const SEG_CACHE_LIMIT: usize = 4;
+/// 时移连续失败几次就进入短暂冷却（cool-down）。
+const TIMESHIFT_CONSEC_FAILS: u32 = 2;
+/// 冷却时长。冷却期内分片请求秒回 502（不打上游），让播放器尽快跳到下一片并重载清单，
+/// 同时也给上游节点/限流留出恢复时间 —— 否则「失败→重试→再失败」会滚成几十秒的雪崩。
+const TIMESHIFT_COOLDOWN: Duration = Duration::from_millis(1500);
 
 struct Slot {
+    /// 本槽是否是时移直播（决定取票的 playbacktime 与改写后的分片是否带 ?ts=1）
+    timeshift: bool,
     manifest: String,
     manifest_at: Option<Instant>,
     /// 票根目录，分片就挂在这下面。
@@ -55,7 +109,15 @@ struct Slot {
     prefer: String,
     prefetched_sid: String,
     prefetched: Option<Vec<u8>>,
+    /// 时移槽的分片缓存（最近几片，sid → 数据）：同一片被重复点名时直接回内存
+    seg_cache: VecDeque<(String, Vec<u8>)>,
+    /// 时移槽连续失败计数（成功一次清零）
+    consec_fails: u32,
+    /// 时移槽冷却到什么时候（冷却期内分片请求不打上游，直接 502）
+    cooldown_until: Option<Instant>,
     last_error: String,
+    /// 最近一次取分片失败时各候选地址的结果（诊断用，随 NEMO-REL-205 带出）。
+    seg_diag: String,
     /// 上一次发起刷新的时刻（失败也记，用于节流）。
     last_attempt_at: Option<Instant>,
     /// 当前持有票据的主/备清单地址，空 = 手里没票。
@@ -75,6 +137,7 @@ struct Slot {
 impl Default for Slot {
     fn default() -> Self {
         Slot {
+            timeshift: false,
             manifest: String::new(),
             manifest_at: None,
             dir: String::new(),
@@ -84,7 +147,11 @@ impl Default for Slot {
             prefer: String::new(),
             prefetched_sid: String::new(),
             prefetched: None,
+            seg_cache: VecDeque::new(),
+            consec_fails: 0,
+            cooldown_until: None,
             last_error: String::new(),
+            seg_diag: String::new(),
             last_attempt_at: None,
             urls: Vec::new(),
             first_sid: String::new(),
@@ -99,34 +166,38 @@ impl Default for Slot {
     }
 }
 
-type SlotMap = HashMap<&'static str, Arc<Mutex<Slot>>>;
+type SlotMap = HashMap<String, Arc<Mutex<Slot>>>;
 
 fn slots() -> &'static Mutex<SlotMap> {
     static SLOTS: OnceLock<Mutex<SlotMap>> = OnceLock::new();
     SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn slot_for(id: &str) -> Option<Arc<Mutex<Slot>>> {
+/// 实时与时移各占一个槽：票据、清单窗口、sid 映射都按模式分开，切换开关互不污染。
+fn slot_for(id: &str, timeshift: bool) -> Option<Arc<Mutex<Slot>>> {
     let ch = channels::by_id(id)?;
+    let key = if timeshift { format!("ts:{}", ch.id) } else { ch.id.to_string() };
     let mut map = slots().lock().unwrap_or_else(|e| e.into_inner());
     Some(
-        map.entry(ch.id)
-            .or_insert_with(|| Arc::new(Mutex::new(Slot::default())))
+        map.entry(key)
+            .or_insert_with(|| {
+                Arc::new(Mutex::new(Slot { timeshift, ..Slot::default() }))
+            })
             .clone(),
     )
 }
 
 // MARK: - 路由入口
 
-/// `/ysp/<频道>.m3u8`
-pub fn manifest(id: &str) -> Response {
+/// `/ysp/<频道>.m3u8`（`timeshift=true` 对应 `?ts=1`，走官方时移通道）
+pub fn manifest(id: &str, timeshift: bool) -> Response {
     let Some(ch) = channels::by_id(id) else {
         crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
             .subsystem(crate::log::Subsystem::Relay)
             .emit();
         return Response::text(404, &format!("unknown channel: {id}"));
     };
-    let Some(arc) = slot_for(id) else {
+    let Some(arc) = slot_for(id, timeshift) else {
         crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
             .subsystem(crate::log::Subsystem::Relay)
             .emit();
@@ -166,7 +237,8 @@ pub fn manifest(id: &str) -> Response {
                 .emit();
         }
         super::note(&format!(
-            "[ysp] 清单 {id} 本地刷新{} · 本地路径 {local_ms}ms · 票#{} {}",
+            "[ysp] 清单 {id}{} 本地刷新{} · 本地路径 {local_ms}ms · 票#{} {}",
+            if timeshift { "（时移）" } else { "" },
             if ok { "成功" } else { "失败" },
             st.tickets,
             if ok { String::new() } else { format!("错误={}", st.last_error) }
@@ -195,15 +267,15 @@ pub fn manifest(id: &str) -> Response {
     Response::text(502, &body)
 }
 
-/// `/seg/<频道>/<sid>.ts`
-pub fn segment(id: &str, sid: &str) -> Response {
+/// `/seg/<频道>/<sid>.ts`（时移槽的地址带 `?ts=1`）
+pub fn segment(id: &str, sid: &str, timeshift: bool) -> Response {
     let Some(ch) = channels::by_id(id) else {
         crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
             .subsystem(crate::log::Subsystem::Relay)
             .emit();
         return Response::text(404, "unknown channel");
     };
-    let Some(arc) = slot_for(id) else {
+    let Some(arc) = slot_for(id, timeshift) else {
         crate::log::warn_code("NEMO-REL-201", "relay.channel.unknown", format!("unknown channel: {id}"))
             .subsystem(crate::log::Subsystem::Relay)
             .emit();
@@ -211,31 +283,71 @@ pub fn segment(id: &str, sid: &str) -> Response {
     };
     let mut st = arc.lock().unwrap_or_else(|e| e.into_inner());
 
+    // 时移（2026-12-27 三）：先走本地快路，别让一次失败滚成雪崩。
+    //  ① 分片缓存：mpv 跳片/重载清单后常把同一片再要一遍，直接回内存里那份，
+    //     不再打上游（实测上游对密集重复请求会直接 reset 连接）；
+    //  ② 不在当前窗口里的旧片：上游已经拿不到了（读 body 中途 reset），直接 502
+    //     让播放器跳过并重载清单，不去上游白撞；
+    //  ③ 冷却期：刚刚连续失败过就先歇 1.5 秒，冷却期内秒回 502，不再打上游。
+    if st.timeshift {
+        if let Some(data) = st.seg_cache.iter().find(|(k, _)| k == sid).map(|(_, v)| v.clone()) {
+            return Response::ts(data);
+        }
+        let cooling = cooling_down(st.cooldown_until, Instant::now());
+        if !in_window(&st.manifest, id, sid) || cooling {
+            return Response::text(502, "segment unavailable");
+        }
+    }
+
     if let Some(data) = fetch_segment(&mut st, sid, 2) {
+        if st.timeshift {
+            st.consec_fails = 0;
+            st.cooldown_until = None;
+            cache_segment(&mut st, sid, &data);
+        }
         return Response::ts(data);
     }
 
-    // 两轮全灭：这张票所在的 CDN 家族这一侧都不给这片。换一张票会落到另一家 CDN，
-    // 目录 hash 也跟着变 —— 这是唯一能拿到「另一家那份拷贝」的办法。
-    // 票据复用下 refresh 默认复用旧票，所以必须先显式弃票。
-    st.urls.clear();
-    st.first_sid.clear();
-    st.same_window = 0;
-    st.reticket += 1;
-    refresh(&mut st, ch);
+    // 时移（2026-12-27）：不换票重试。时移的分片是 5 片滑动窗口（约 25 秒），mpv 偶尔会
+    // 追一片已经滑出窗口的旧分片 —— 上游对这种 URL 是读 body 中途 reset/SIGPIPE 式失败
+    // （`读 body 失败: Connection reset by peer / Invalid argument`），换票只会把窗口再
+    // 往前推、旧片更拿不回来，白烧一张票（连续失败几秒就能把 18 张/分钟的票池撞满，
+    // 连清单都刷新不了）。与上游 v5.30 同口径：时移 attempts=1，直接 502 让播放器跳过
+    // 这一段、重载清单拿新窗口。实时槽保留原来的「换票换 CDN 家族」逻辑不变。
+    if !st.timeshift {
+        // 两轮全灭：这张票所在的 CDN 家族这一侧都不给这片。换一张票会落到另一家 CDN，
+        // 目录 hash 也跟着变 —— 这是唯一能拿到「另一家那份拷贝」的办法。
+        // 票据复用下 refresh 默认复用旧票，所以必须先显式弃票。
+        st.urls.clear();
+        st.first_sid.clear();
+        st.same_window = 0;
+        st.reticket += 1;
+        refresh(&mut st, ch);
 
-    if let Some(data) = fetch_segment(&mut st, sid, 2) {
-        return Response::ts(data);
+        if let Some(data) = fetch_segment(&mut st, sid, 2) {
+            return Response::ts(data);
+        }
+    } else {
+        // 时移失败计数：连续两次失败就冷却一小会儿（见 TIMESHIFT_COOLDOWN）
+        st.consec_fails += 1;
+        if st.consec_fails >= TIMESHIFT_CONSEC_FAILS {
+            st.consec_fails = 0;
+            st.cooldown_until = Some(Instant::now() + TIMESHIFT_COOLDOWN);
+        }
     }
-    eprintln!("[ysp] 分片 {id}/{sid} 在换票后仍不可用");
-    crate::log::warn_code(
-        "NEMO-REL-205",
-        "relay.segment.unavailable",
-        format!("[ysp] 分片 {id}/{sid} 在换票后仍不可用"),
-    )
-    .subsystem(crate::log::Subsystem::Relay)
-    .legacy_line(format!("[ysp] 分片 {id}/{sid} 在换票后仍不可用"))
-    .emit();
+    let why = if st.seg_diag.is_empty() { String::new() } else { format!("（{}）", st.seg_diag) };
+    // 时移槽失败不换票（见上），文案别再写「换票后」误导排查
+    let line = if st.timeshift {
+        format!("[ysp] 分片 {id}/{sid} 时移取不到（不换票重试）")
+    } else {
+        format!("[ysp] 分片 {id}/{sid} 在换票后仍不可用")
+    };
+    eprintln!("{line}{why}");
+    crate::log::warn_code("NEMO-REL-205", "relay.segment.unavailable", line.clone())
+        .subsystem(crate::log::Subsystem::Relay)
+        .field("candidates", st.seg_diag.clone())
+        .legacy_line(format!("{line}{why}"))
+        .emit();
     Response::text(502, "segment unavailable")
 }
 
@@ -274,7 +386,7 @@ fn refresh(st: &mut Slot, ch: &channels::YspChannel) -> bool {
         st.last_error = format!("票池已满（每分钟上限 {TICKET_BUDGET} 张）");
         return false;
     }
-    let (urls, error) = request_play_urls(ch);
+    let (urls, error) = request_play_urls_for(ch, st.timeshift);
     if urls.is_empty() {
         st.fail += 1;
         st.last_error = error;
@@ -374,7 +486,11 @@ fn rewrite(text: &str, base: &str, id: &str, st: &mut Slot) -> String {
             st.sid_keys.push_back(sid.clone());
         }
         st.sid_map.insert(sid.clone(), (absolute, Instant::now()));
-        *line = format!("/seg/{id}/{sid}.ts");
+        *line = if st.timeshift {
+            format!("/seg/{id}/{sid}.ts?ts=1")
+        } else {
+            format!("/seg/{id}/{sid}.ts")
+        };
     }
 
     while st.sid_keys.len() > SID_MAP_LIMIT {
@@ -427,7 +543,37 @@ fn last_sid_in(manifest: &str, id: &str) -> Option<String> {
         .map(str::trim)
         .filter(|l| l.starts_with(&prefix))
         .next_back()
-        .map(|l| l[prefix.len()..].trim_end_matches(".ts").to_string())
+        .map(|l| {
+            l[prefix.len()..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(".ts")
+                .to_string()
+        })
+}
+
+/// 时移分片缓存：只留最近几片（更早的已滑出窗口，用不到了）。
+fn cache_segment(st: &mut Slot, sid: &str, data: &[u8]) {
+    if let Some(pos) = st.seg_cache.iter().position(|(k, _)| k == sid) {
+        st.seg_cache.remove(pos);
+    }
+    st.seg_cache.push_back((sid.to_string(), data.to_vec()));
+    while st.seg_cache.len() > SEG_CACHE_LIMIT {
+        st.seg_cache.pop_front();
+    }
+}
+
+/// 这个 sid 还在当前改写后的清单窗口里吗（整行精确匹配，不做子串匹配：
+/// sid 都是纯数字，但清单里可能同时有别的行包含同样片段）。
+fn in_window(manifest: &str, id: &str, sid: &str) -> bool {
+    let want = format!("/seg/{id}/{sid}.ts?ts=1");
+    manifest.lines().any(|l| l.trim() == want)
+}
+
+/// 冷却是否还在生效。抽出来只为单测能直接验证（Instant 不能凭空构造）。
+fn cooling_down(until: Option<Instant>, now: Instant) -> bool {
+    until.map(|t| now < t).unwrap_or(false)
 }
 
 // MARK: - 分片
@@ -445,23 +591,34 @@ fn fetch_segment(st: &mut Slot, sid: &str, rounds: u32) -> Option<Vec<u8>> {
         return None;
     }
 
+    let mut diag: Vec<String> = Vec::new();
     for round in 0..rounds {
         if round > 0 {
             std::thread::sleep(Duration::from_millis(700 * round as u64));
         }
         for url in &urls {
-            let Some(r) = http_get(url, 12) else { continue };
+            let host = host_of(url);
+            let r = match http_get_result(url, 12, &SEG_HEADERS) {
+                Ok(r) => r,
+                Err(e) => {
+                    diag.push(format!("{host}:{e}"));
+                    continue;
+                }
+            };
             if r.status == 200 {
                 // 上游偶尔给「200 + 半截 body」，比 content-length 短就换下一个候选，
                 // 否则播放器拿到截断 TS（表现为 Packet corrupt）
                 if let Some(len) = r.content_length {
                     if len != r.body.len() {
+                        diag.push(format!("{host}:200 半截 {}≠{}", r.body.len(), len));
                         continue;
                     }
                 }
-                st.prefer = host_of(url);
+                st.seg_diag.clear();
+                st.prefer = host;
                 return Some(r.body);
             }
+            diag.push(format!("{host}:{}", r.status));
             if r.status != 403 && r.status != 404 {
                 crate::log::warn_code(
                     "NEMO-REL-208",
@@ -471,10 +628,12 @@ fn fetch_segment(st: &mut Slot, sid: &str, rounds: u32) -> Option<Vec<u8>> {
                 .subsystem(crate::log::Subsystem::Relay)
                 .field("status", r.status as i64)
                 .emit();
+                st.seg_diag = diag.join(" | ");
                 return None;
             }
         }
     }
+    st.seg_diag = diag.join(" | ");
     None
 }
 
@@ -535,10 +694,26 @@ fn flip_host(url: &str) -> Option<String> {
 /// 抽成独立函数只为一件事：让探针能拿到**同一个**地址去单独复验（见 probe_manifest_http）。
 #[cfg(test)]
 fn ticket_url(ch: &channels::YspChannel) -> String {
-    ticket_url_for(ch, &ticket::make(ch.cnlid))
+    ticket_url_for(ch, &ticket::make(ch.cnlid), false)
 }
 
-fn ticket_url_for(ch: &channels::YspChannel, t: &ticket::Ticket) -> String {
+/// 时移直播的 `playbacktime`：实时固定 "0"；时移取「当前时刻 - 20 秒」（不小于 1）。
+fn playbacktime_value(timeshift: bool, now_secs: u64) -> String {
+    if timeshift {
+        now_secs.saturating_sub(TIMESHIFT_OFFSET_SECS).max(1).to_string()
+    } else {
+        "0".to_string()
+    }
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn ticket_url_for(ch: &channels::YspChannel, t: &ticket::Ticket, timeshift: bool) -> String {
     // ⚠️ 必须带 base64 padding：Swift 版用的是 `Data(...).base64EncodedString()`，
     // 产出 `…KQ==`。这里原来用了去 padding 的 `base64_url`，是两边取票请求**唯一**
     // 的字节差异（2026-12-13 逐字段 diff 出来的），而它足以让上游签回一张
@@ -585,7 +760,7 @@ fn ticket_url_for(ch: &channels::YspChannel, t: &ticket::Ticket) -> String {
         ("guid", t.guid.clone()),
         ("fntick", t.timestamp.to_string()),
         ("flowid", t.flow_id.clone()),
-        ("playbacktime", "0".into()),
+        ("playbacktime", playbacktime_value(timeshift, unix_now_secs())),
     ];
     let query = params
         .iter()
@@ -596,12 +771,12 @@ fn ticket_url_for(ch: &channels::YspChannel, t: &ticket::Ticket) -> String {
 }
 
 /// 调官方直播接口拿主/备两份播放地址。字段和顺序照客户端真实请求，少一个都可能被拒。
-fn request_play_urls(ch: &channels::YspChannel) -> (Vec<String>, String) {
-    request_play_urls_with(ch, &ticket::make(ch.cnlid))
+fn request_play_urls_for(ch: &channels::YspChannel, timeshift: bool) -> (Vec<String>, String) {
+    request_play_urls_with(ch, &ticket::make(ch.cnlid), timeshift)
 }
 
-fn request_play_urls_with(ch: &channels::YspChannel, t: &ticket::Ticket) -> (Vec<String>, String) {
-    let url = ticket_url_for(ch, t);
+fn request_play_urls_with(ch: &channels::YspChannel, t: &ticket::Ticket, timeshift: bool) -> (Vec<String>, String) {
+    let url = ticket_url_for(ch, t, timeshift);
 
     let Some(r) = http_get_with(
         &url,
@@ -626,7 +801,9 @@ fn request_play_urls_with(ch: &channels::YspChannel, t: &ticket::Ticket) -> (Vec
             // iretcode=8 是上游对该频道当前没有节目，属「这个台此刻没播」，不是故障
             return (
                 Vec::new(),
-                if code == 8 {
+                if timeshift && code == 12 {
+                    "该频道或当前节目不支持时移直播（版权限制）".to_string()
+                } else if code == 8 {
                     format!("该频道当前没有节目（{info}）")
                 } else {
                     format!("接口拒绝 {code}：{info}")
@@ -672,11 +849,35 @@ fn request_play_urls_with(ch: &channels::YspChannel, t: &ticket::Ticket) -> (Vec
         }
         unique.push(value);
     }
+    if timeshift {
+        // 官方有时会忽略 playbacktime 直接回实时清单：不拦住就等于「开了时移还在播实时」。
+        // 这与 akiralereal/iptv v5.30 同口径，只认 *-playback-cdn.ysp.cctv.cn。
+        unique.retain(|u| is_timeshift_url(u));
+        if unique.is_empty() {
+            return (Vec::new(), "官方未提供该频道或当前节目的时移直播".into());
+        }
+    }
     if unique.is_empty() {
         (Vec::new(), "接口没给可用的 HLS 地址".into())
     } else {
         (unique, String::new())
     }
+}
+
+/// 时移入口的硬校验：官方时移 CDN 域名以 `-playback-cdn.ysp.cctv.cn` 结尾。
+fn is_timeshift_url(value: &str) -> bool {
+    if !is_official_media_url(value) {
+        return false;
+    }
+    let rest = value.strip_prefix("https://").unwrap_or("");
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host.ends_with("-playback-cdn.ysp.cctv.cn")
 }
 
 fn is_official_media_url(value: &str) -> bool {
@@ -700,16 +901,14 @@ struct HttpResp {
     content_length: Option<usize>,
 }
 
+const SEG_HEADERS: [(&str, &str); 3] = [
+    ("Accept", "application/vnd.apple.mpegurl,application/json,*/*"),
+    ("Referer", "https://live.cctv.cn/"),
+    ("User-Agent", "qqlive"),
+];
+
 fn http_get(url: &str, timeout_secs: u64) -> Option<HttpResp> {
-    http_get_with(
-        url,
-        timeout_secs,
-        &[
-            ("Accept", "application/vnd.apple.mpegurl,application/json,*/*"),
-            ("Referer", "https://live.cctv.cn/"),
-            ("User-Agent", "qqlive"),
-        ],
-    )
+    http_get_with(url, timeout_secs, &SEG_HEADERS)
 }
 
 /// 显式不走系统代理：央视频是大陆限定服务，用户开着 Clash 类代理时取票/分片会从境外
@@ -721,12 +920,57 @@ fn http_get(url: &str, timeout_secs: u64) -> Option<HttpResp> {
 /// 一次换台至少两次请求（清单 + 首片），光握手白扔 100~300ms。
 /// 池化后同一主机走 keep-alive，第二次起直接复用连接。
 /// Swift 版一直是一条 `URLSession`（`httpMaximumConnectionsPerHost = 4`），没有这个问题。
+/// 把解析结果排成「IPv4 在前，IPv6 在后」，同族内保持原顺序（稳定排序）。
+/// 抽成纯函数只为单测：真解析依赖 DNS，单测只验排序规则。
+fn sort_ipv4_first(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    let mut out = addrs;
+    out.sort_by_key(|a| a.is_ipv6());
+    out
+}
+
+/// 把排好序（IPv4 前缀 + IPv6 尾部）的列表里的 IPv4 段循环左移 `start` 位，IPv6 段不动。
+/// 纯函数，便于单测轮转规则。
+fn rotate_ipv4(sorted: Vec<std::net::SocketAddr>, start: usize) -> Vec<std::net::SocketAddr> {
+    let n = sorted.iter().take_while(|a| a.is_ipv4()).count();
+    if n <= 1 {
+        return sorted;
+    }
+    let start = start % n;
+    let mut out = Vec::with_capacity(sorted.len());
+    out.extend(sorted[..n].iter().cycle().skip(start).take(n).cloned());
+    out.extend(sorted[n..].iter().cloned());
+    out
+}
+
+/// ureq 自定义解析器：IPv4 排在前面，并且每解析一次就轮转一个起点（见文件头 2026-12-27 二）。
+///
+/// 光把 IPv4 排前面还不够：这台机器上 `*-playback-cdn.ysp.cctv.cn` 解析出十几个 IPv4
+/// 边缘节点，其中部分节点对时移分片会在读 body 中途 reset（`os error 54` / EINVAL），
+/// 而同一条 URL 换一个节点（curl -4 落到 111.48.204.37）就完整 200。ureq 按解析顺序
+/// 只连第一个能连上的地址，固定顺序 = 固定撞同一个坏节点；连接失败后 ureq 会重新解析
+/// 再连，轮转起点让「重试/下一个候选」自然落到别的节点上。
+fn prefer_ipv4_resolver(netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    use std::net::ToSocketAddrs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let addrs: Vec<std::net::SocketAddr> = netloc.to_socket_addrs()?.collect();
+    let sorted = sort_ipv4_first(addrs);
+    let n_v4 = sorted.iter().take_while(|a| a.is_ipv4()).count();
+    if n_v4 <= 1 {
+        return Ok(sorted);
+    }
+    let start = NEXT.fetch_add(1, Ordering::Relaxed);
+    Ok(rotate_ipv4(sorted, start))
+}
+
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
         ureq::AgentBuilder::new()
             // 兜底总超时；每次请求还会用 `.timeout()` 单独收紧
             .timeout(Duration::from_secs(20))
+            // IPv4 优先（见文件头 2026-12-27 二）：时移分片经 IPv6 会被中途 reset
+            .resolver(prefer_ipv4_resolver)
             .build()
         // ⚠️ 不要再用「换 TLS 栈」来解释本地清单 403（2026-12-13 已证伪，别再走一遍）：
         //   · ureq 默认后端是 rustls。只往 Cargo.toml 加 `native-tls` **完全无效** ——
@@ -742,6 +986,12 @@ fn agent() -> &'static ureq::Agent {
 }
 
 fn http_get_with(url: &str, timeout_secs: u64, headers: &[(&str, &str)]) -> Option<HttpResp> {
+    http_get_result(url, timeout_secs, headers).ok()
+}
+
+/// 与 `http_get_with` 同一条路，失败时把原因带回来（分片失败的诊断日志要区分
+/// 连接被 reset / 超时 / 读 body 半截，光一个 None 什么都看不出来）。
+fn http_get_result(url: &str, timeout_secs: u64, headers: &[(&str, &str)]) -> Result<HttpResp, String> {
     let mut req = agent().get(url).timeout(Duration::from_secs(timeout_secs));
     for (k, v) in headers {
         req = req.set(k, v);
@@ -751,7 +1001,7 @@ fn http_get_with(url: &str, timeout_secs: u64, headers: &[(&str, &str)]) -> Opti
         Ok(r) => r,
         // 4xx/5xx 在 ureq 里是 Err(Status)：状态码对我们是有意义的（403 要换边），不能当失败丢掉
         Err(ureq::Error::Status(_, r)) => r,
-        Err(_) => return None,
+        Err(e) => return Err(short_err(&e.to_string())),
     };
 
     let status = resp.status();
@@ -762,10 +1012,20 @@ fn http_get_with(url: &str, timeout_secs: u64, headers: &[(&str, &str)]) -> Opti
     let mut body = Vec::new();
     use std::io::Read;
     // 分片 2 MB 上下，给 8 MB 上限足够，也拦住「无限大响应」这种坑
-    if resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut body).is_err() {
-        return None;
+    if let Err(e) = resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut body) {
+        return Err(format!("读 body 失败: {}", short_err(&e.to_string())));
     }
-    Some(HttpResp { status, body, final_url, content_length })
+    Ok(HttpResp { status, body, final_url, content_length })
+}
+
+/// 压成一行、限长，别把整段错误链塞进 tick.log。
+fn short_err(s: &str) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 60 {
+        format!("{}…", one.chars().take(60).collect::<String>())
+    } else {
+        one
+    }
 }
 
 // MARK: - 预算（票池 / 限频）
@@ -897,6 +1157,13 @@ fn percent_encode(value: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 调试探针落盘：写失败就打印一句，不吞错（R1 纪律：不要 `let _ =` 静默丢错）。
+    fn dump_probe_file(path: &str, data: impl AsRef<[u8]>) {
+        if let Err(e) = std::fs::write(path, data) {
+            println!("[dump] 写 {path} 失败: {e}");
+        }
+    }
+
     #[test]
     fn segment_id_extracts_trailing_number() {
         assert_eq!(
@@ -996,6 +1263,134 @@ mod tests {
         rewrite(&text, "https://h.cn/a/x.m3u8", "cctv1", &mut st);
         assert_eq!(st.sid_keys.len(), SID_MAP_LIMIT);
         assert_eq!(st.sid_map.len(), SID_MAP_LIMIT);
+    }
+
+    #[test]
+    fn playbacktime_is_live_zero_and_timeshift_trails_clock() {
+        assert_eq!(playbacktime_value(false, 1_798_385_000), "0");
+        assert_eq!(playbacktime_value(true, 1_798_385_000), "1798384980");
+        // 时钟未同步到 1970 之后也不该下溢成天文数字
+        assert_eq!(playbacktime_value(true, 5), "1");
+    }
+
+    #[test]
+    fn timeshift_url_must_be_official_playback_cdn() {
+        assert!(is_timeshift_url("https://tlivecloud-playback-cdn.ysp.cctv.cn/a/b.m3u8?x=1"));
+        assert!(is_timeshift_url("https://bktlivecloud-playback-cdn.ysp.cctv.cn/a/b.m3u8"));
+        // 实时 CDN 不算时移；伪装域名与非 https 一律拒绝
+        assert!(!is_timeshift_url("https://live-dtocnc-cdn.ysp.cctv.cn/a/b.m3u8"));
+        assert!(!is_timeshift_url("https://evil-playback-cdn.ysp.cctv.cn.evil.com/a.m3u8"));
+        assert!(!is_timeshift_url("http://tlivecloud-playback-cdn.ysp.cctv.cn/a/b.m3u8"));
+    }
+
+    #[test]
+    fn rewrite_timeshift_appends_query_and_tail_parser_ignores_it() {
+        let mut st = Slot { timeshift: true, ..Slot::default() };
+        let text = "#EXTM3U\n#EXTINF:5,\n2024078203-100.ts\n#EXTINF:5,\n2024078203-101.ts\n";
+        let out = rewrite(text, "https://tlivecloud-playback-cdn.ysp.cctv.cn/a/b/index.m3u8", "hnws", &mut st);
+        assert!(out.contains("/seg/hnws/100.ts?ts=1"));
+        assert!(out.contains("/seg/hnws/101.ts?ts=1"));
+        // 预取逻辑按 last_sid_in 找最新片，必须能从带 ?ts=1 的行里取出 sid
+        assert_eq!(last_sid_in(&out, "hnws").as_deref(), Some("101"));
+        // 实时槽仍是不带查询串的老形态
+        let mut live = Slot::default();
+        let out2 = rewrite(text, "https://live-dtocnc-cdn.ysp.cctv.cn/a/b/index.m3u8", "hnws", &mut live);
+        assert!(out2.contains("/seg/hnws/100.ts\n"));
+        assert_eq!(last_sid_in(&out2, "hnws").as_deref(), Some("101"));
+    }
+
+    #[test]
+    fn seg_cache_keeps_recent_and_moves_hit_to_tail() {
+        let mut st = Slot::default();
+        for i in 100..104u32 {
+            cache_segment(&mut st, &i.to_string(), &[i as u8]);
+        }
+        assert_eq!(st.seg_cache.len(), SEG_CACHE_LIMIT);
+        // 再收一片：最旧的 100 被淘汰
+        cache_segment(&mut st, "104", &[104]);
+        assert_eq!(st.seg_cache.len(), SEG_CACHE_LIMIT);
+        assert!(st.seg_cache.iter().all(|(k, _)| k != "100"));
+        assert_eq!(st.seg_cache.back().map(|(k, _)| k.as_str()), Some("104"));
+        // 重复收已存在的片：去重且挪到队尾（保持「最近使用」顺序）
+        cache_segment(&mut st, "102", &[9, 9]);
+        assert_eq!(st.seg_cache.len(), SEG_CACHE_LIMIT);
+        assert_eq!(
+            st.seg_cache.back().map(|(k, v)| (k.as_str(), v.as_slice())),
+            Some(("102", &[9u8, 9][..]))
+        );
+        assert_eq!(st.seg_cache.iter().filter(|(k, _)| k == "102").count(), 1);
+    }
+
+    #[test]
+    fn in_window_matches_whole_rewritten_line_only() {
+        let manifest = "#EXTM3U\n#EXTINF:5,\n/seg/hnws/100.ts?ts=1\n#EXTINF:5,\n/seg/hnws/101.ts?ts=1\n";
+        assert!(in_window(manifest, "hnws", "101"));
+        assert!(!in_window(manifest, "hnws", "99"));
+        // 子串 / 别的频道 / 实时形态（不带 ?ts=1）都不算「在窗口里」
+        assert!(!in_window(manifest, "hnws", "10"));
+        assert!(!in_window(manifest, "cctv1", "101"));
+        let live = "#EXTM3U\n/seg/hnws/101.ts\n";
+        assert!(!in_window(live, "hnws", "101"));
+    }
+
+    #[test]
+    fn cooldown_window_is_bounded() {
+        let now = Instant::now();
+        assert!(!cooling_down(None, now));
+        assert!(cooling_down(Some(now + Duration::from_millis(1500)), now));
+        assert!(!cooling_down(Some(now), now));
+        assert!(!cooling_down(Some(now.checked_sub(Duration::from_secs(1)).unwrap_or(now)), now));
+    }
+
+    #[test]
+    #[ignore = "要联网，手动跑；验证 agent 是否真的走 IPv4"]
+    fn probe_agent_ipv4_downloads_segment() {
+        for f in ["/tmp/urls4.txt", "/tmp/urls3.txt"] {
+            let Ok(urls) = std::fs::read_to_string(f) else { continue };
+            for (i, u) in urls.lines().enumerate() {
+                if u.is_empty() { continue; }
+                let r = http_get_result(u, 15, &SEG_HEADERS);
+                match r {
+                    Ok(x) => println!("[probe] {}#{} status={} len={} cl={:?}", f, i, x.status, x.body.len(), x.content_length),
+                    Err(e) => println!("[probe] {}#{} ERR {}", f, i, e),
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "要联网，手动跑；看解析顺序"]
+    fn probe_resolver_order() {
+        let a = prefer_ipv4_resolver("tlivecloud-playback-cdn.ysp.cctv.cn:443").unwrap();
+        for x in &a { println!("[resolver] {} ipv6={}", x, x.is_ipv6()); }
+    }
+
+    /// 解析结果排序：IPv4 必须排在 IPv6 前面（否则时移分片会先连 IPv6 被中途 reset），
+    /// 同族内顺序保持不变，且 IPv6 不能被丢掉（没有 IPv4 时还要靠它兜底）。
+    #[test]
+    fn resolver_puts_ipv4_before_ipv6_and_keeps_all() {
+        use std::net::SocketAddr;
+        let v6a: SocketAddr = "[2409:8c4c:e00:211d:3f::7]:443".parse().unwrap();
+        let v4a: SocketAddr = "111.47.228.52:443".parse().unwrap();
+        let v6b: SocketAddr = "[::1]:443".parse().unwrap();
+        let v4b: SocketAddr = "111.4.224.109:443".parse().unwrap();
+        let out = sort_ipv4_first(vec![v6a, v4a, v6b, v4b]);
+        assert_eq!(out, vec![v4a, v4b, v6a, v6b]);
+        // 纯 IPv6 时原样返回，不变成空列表
+        assert_eq!(sort_ipv4_first(vec![v6a, v6b]), vec![v6a, v6b]);
+        // 本机回环走真实解析：127.0.0.1 的 IPv4 不会丢
+        let loopback = prefer_ipv4_resolver("127.0.0.1:39107").unwrap();
+        assert!(loopback.iter().any(|a| a.is_ipv4()));
+
+        // 轮转：IPv4 段循环左移，IPv6 尾巴不动；越界回绕
+        let v4a: SocketAddr = "111.47.228.52:443".parse().unwrap();
+        let v4b: SocketAddr = "111.4.224.109:443".parse().unwrap();
+        let v4c: SocketAddr = "111.48.204.37:443".parse().unwrap();
+        let base = vec![v4a, v4b, v4c, v6a];
+        assert_eq!(rotate_ipv4(base.clone(), 0), vec![v4a, v4b, v4c, v6a]);
+        assert_eq!(rotate_ipv4(base.clone(), 1), vec![v4b, v4c, v4a, v6a]);
+        assert_eq!(rotate_ipv4(base.clone(), 3), vec![v4a, v4b, v4c, v6a]);
+        assert_eq!(rotate_ipv4(vec![v6a, v6b], 2), vec![v6a, v6b]);
     }
 
     /// 同进程内借用 Swift 的票：调 Swift CLI 造一张新票（不经过它调接口），
@@ -1150,7 +1545,7 @@ mod tests {
         println!("[借票] 这张票签出 {age} 秒前（票有时效，>60 秒就没意义了）");
 
         for (label, t) in [("原版票", foreign), ("自家票", ticket::make(ch.cnlid))] {
-            let url = ticket_url_for(&ch, &t);
+            let url = ticket_url_for(&ch, &t, false);
             let Some(r) = http_get_with(&url, 10, &[("User-Agent", "qqlive"), ("Accept", "application/json")]) else {
                 println!("[借票] {label} 取票接口连不上");
                 continue;
@@ -1225,7 +1620,7 @@ mod tests {
                 .unwrap_or(-1);
             println!("[单发] 接口 iretcode={code} {}", &text[..text.len().min(90)]);
         }
-        let (urls, err) = request_play_urls(ch);
+        let (urls, err) = request_play_urls_for(ch, false);
         let api_ms = t0.elapsed().as_millis();
         if urls.is_empty() {
             println!("[单发] 取票失败 {api_ms}ms：{err}");
@@ -1361,7 +1756,7 @@ mod tests {
                 ("自家票据", ticket::make(ch.cnlid)),
                 ("Swift 票据", foreign.clone().unwrap_or_else(|| ticket::make(ch.cnlid))),
             ] {
-                let api = ticket_url_for(ch, &t);
+                let api = ticket_url_for(ch, &t, false);
                 let _ = std::fs::write("/tmp/kt-rust-api.txt", &api);
                 match agent().get(&api).set("User-Agent", "qqlive").set("Accept", "application/json").call() {
                     Ok(r) => {
@@ -1371,7 +1766,7 @@ mod tests {
                     }
                     Err(e) => println!("\n=== {id} {label} 取票接口错误 {e}"),
                 }
-                let (urls, err) = request_play_urls_with(ch, &t);
+                let (urls, err) = request_play_urls_with(ch, &t, false);
                 println!("    {label}：{} 个地址 {}", urls.len(), if urls.is_empty() { &err } else { "" });
                 let mint_only = std::path::Path::new("/tmp/kt-mint-only").exists();
                 for u in urls.iter().take(1) {
@@ -1390,6 +1785,135 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// 把一个分片地址逐个 IP 钉死下载（/tmp/one_url.txt），定位「哪些边缘节点会中途 reset」。
+    #[test]
+    #[ignore = "要联网；按 IP 逐个下载 /tmp/one_url.txt 里的地址"]
+    fn probe_url_by_ip() {
+        use std::net::ToSocketAddrs;
+        let Ok(url) = std::fs::read_to_string("/tmp/one_url.txt") else { return };
+        let url = url.trim().to_string();
+        let host = host_of(&url);
+        let mut addrs: Vec<std::net::SocketAddr> = match format!("{host}:443").to_socket_addrs() {
+            Ok(a) => a.collect(),
+            Err(e) => { println!("[byip] 解析失败 {e}"); return; }
+        };
+        addrs.sort_by_key(|a| a.is_ipv6());
+        for a in addrs.into_iter().filter(|a| a.is_ipv4()) {
+            let pinned = a;
+            let ag = ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(20))
+                .resolver(move |_: &str| Ok(vec![pinned]))
+                .build();
+            let mut req = ag.get(&url).timeout(Duration::from_secs(12));
+            for (k, v) in SEG_HEADERS {
+                req = req.set(k, v);
+            }
+            let t0 = Instant::now();
+            let out = match req.call() {
+                Ok(r) => {
+                    let cl = r.header("Content-Length").and_then(|v| v.parse::<usize>().ok());
+                    let mut body = Vec::new();
+                    use std::io::Read;
+                    match r.into_reader().take(8 * 1024 * 1024).read_to_end(&mut body) {
+                        Ok(_) => format!("200 {} cl={:?} ok={}", body.len(), cl, cl.map(|c| c == body.len()).unwrap_or(true)),
+                        Err(e) => format!("200 读 body 失败: {}", short_err(&e.to_string())),
+                    }
+                }
+                Err(ureq::Error::Status(code, _)) => format!("HTTP {code}"),
+                Err(e) => format!("错误 {}", short_err(&e.to_string())),
+            };
+            println!("[byip] {a:<24} {}ms {}", t0.elapsed().as_millis(), out);
+        }
+    }
+
+    /// 把自家票据的取票接口原始响应落盘（/tmp/rs_api.json），与 Python 版 /tmp/py_api.json 对比字段。
+    #[test]
+    #[ignore = "要联网，手动跑；对比取票响应字段"]
+    fn probe_ticket_json() {
+        let Some(ch) = channels::by_id("hnws") else { return };
+        let t = ticket::make(ch.cnlid);
+        let api = ticket_url_for(ch, &t, true);
+        dump_probe_file("/tmp/rs_query.txt", api.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default());
+        if let Some(r) = http_get_with(&api, 12, &[("User-Agent", "qqlive"), ("Accept", "application/json")]) {
+            dump_probe_file("/tmp/rs_api.json", &r.body);
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&r.body) {
+                let keys: Vec<&String> = json.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+                println!("[api] keys={keys:?}");
+                let mut us = String::new();
+                if let Some(u) = json.get("playurl").and_then(|v| v.as_str()) { us.push_str(u); us.push('\n'); }
+                if let Some(arr) = json.get("backurl_list").and_then(|v| v.as_array()) {
+                    for it in arr {
+                        let u = it.as_str().map(|s| s.to_string()).or_else(|| it.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()));
+                        if let Some(u) = u { us.push_str(&u); us.push('\n'); }
+                    }
+                }
+                dump_probe_file("/tmp/rs_urls.txt", &us);
+                for k in ["irencode", "iretcode", "errinfo", "cdn_name", "playback", "http_header", "vkey_renew_interval"] {
+                    if let Some(v) = json.get(k) {
+                        println!("[api] {k} = {}", v.to_string().chars().take(150).collect::<String>());
+                    }
+                }
+            }
+        } else {
+            println!("[api] 取票失败");
+        }
+    }
+
+    /// 时移整链路复现：取票 → 清单 → 逐片下载，把每步的细节打出来。
+    /// 排查「App 里时移分片一直读 body 失败、但直接 curl 同一批新地址却 200」用。
+    #[test]
+    #[ignore = "要联网，手动跑；时移整链路逐片打印"]
+    fn probe_timeshift_cycle() {
+        let Some(ch) = channels::by_id("hnws") else { return };
+        let mut st = Slot { timeshift: true, ..Slot::default() };
+        for round in 0..4 {
+            let t0 = Instant::now();
+            let ok = refresh(&mut st, ch);
+            println!(
+                "[cycle] round={round} ok={ok} took={}ms tickets={} prefetched_sid={:?} first_sid={} err={}",
+                t0.elapsed().as_millis(),
+                st.tickets,
+                st.prefetched_sid,
+                st.first_sid,
+                st.last_error
+            );
+            let sids: Vec<String> = st
+                .manifest
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("/seg/"))
+                .filter_map(|l| l.rsplit('/').next().and_then(|t| t.split('.').next()).map(str::to_string))
+                .collect();
+            println!("   manifest sids: {sids:?}");
+            let mut dump = String::new();
+            for sid in &sids {
+                if let Some((u, at)) = st.sid_map.get(sid) {
+                    let tail: String = u.chars().rev().take(110).collect::<String>().chars().rev().collect();
+                    println!("   map {sid} age={}ms …{tail}", age(Some(*at)).as_millis());
+                    dump.push_str(u);
+                    dump.push('\n');
+                }
+            }
+            dump_probe_file("/tmp/tscycle_urls.txt", &dump);
+            for sid in &sids.clone() {
+                let t1 = Instant::now();
+                let got = fetch_segment(&mut st, sid, 2);
+                match got {
+                    Some(b) => println!("   fetch {sid} → {} 字节 · {}ms", b.len(), t1.elapsed().as_millis()),
+                    None => {
+                        println!("   fetch {sid} → 失败 {}ms diag={}", t1.elapsed().as_millis(), st.seg_diag);
+                        for sid in &sids {
+                            if let Some((u, _)) = st.sid_map.get(sid) {
+                                println!("     dump {sid}: {u}");
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(4));
         }
     }
 }

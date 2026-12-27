@@ -113,10 +113,18 @@ function resolvePlayUrl(url) {
   if (/^\/cast\/[a-z0-9]+\.m3u8$/.test(path)) return location.origin + path;
   if (!yspIds) return url;
   let m = /^\/ysp\/([a-z0-9]+)\.m3u8$/.exec(path);
-  if (m && yspIds.has(m[1])) return location.origin + path;
+  if (m && yspIds.has(m[1])) return location.origin + path + yspRelayQuery();
   m = /ysp-([a-z0-9]+)\.m3u8$/.exec(path);
   if (!m || !yspIds.has(m[1])) return url;
-  return location.origin + '/ysp/' + m[1] + '.m3u8';
+  return location.origin + '/ysp/' + m[1] + '.m3u8' + yspRelayQuery();
+}
+
+/* 时移直播开关（settings.yspTimeshift，2026-12-27 实验性）：App 内中继地址挂 ?ts=1
+ * 即走官方时移通道（见 src-tauri/src/relay/ysp.rs）。只在每次 resolvePlayUrl 时读取，
+ * 正在播的地址不回溯，停播/换台后重新解析才按新设置走；网页远程中继不认这个参数，
+ * 上面 !window.__yspRelay 的分支原样返回，不受影响。 */
+function yspRelayQuery() {
+  return (typeof settings !== 'undefined' && settings.yspTimeshift) ? '?ts=1' : '';
 }
 
 /* 线路是否只有 App 内嵌内核（libmpv）才播得了（2026-12-24）：

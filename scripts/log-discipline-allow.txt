@@ -96,17 +96,17 @@ src-tauri/src/recording.rs:709 编译期抑制未用告警：绑定保留供平�
 src-tauri/src/recording.rs:874 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
 src-tauri/src/recording.rs:1104 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
 src-tauri/src/relay/mod.rs:35 OnceLock 注册：仅首次生效，无失败语义
-src-tauri/src/relay/ysp.rs:1006 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
-src-tauri/src/relay/ysp.rs:1034 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1062 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
-src-tauri/src/relay/ysp.rs:1063 调试探针文件（/tmp/kt-*）：仅开发期诊断，失败不影响功能
-src-tauri/src/relay/ysp.rs:1072 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1331 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1332 调试探针 HTTP 回显，仅诊断用途
-src-tauri/src/relay/ysp.rs:1345 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1365 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1369 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1380 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1401 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1429 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1457 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1458 调试探针文件（/tmp/kt-*）：仅开发期诊断，失败不影响功能
+src-tauri/src/relay/ysp.rs:1467 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1726 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1727 调试探针 HTTP 回显，仅诊断用途
+src-tauri/src/relay/ysp.rs:1740 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1760 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1764 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1775 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
 src-tauri/src/remux.rs:184 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
 src-tauri/src/remux.rs:213 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
 src-tauri/src/remux.rs:223 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
@@ -139,8 +139,8 @@ web/js/17-settings-ui.js:133 存量空 catch：非关键路径兜底，失败不
 web/js/17-settings-ui.js:181 存量空 catch：非关键路径兜底，失败不改变用户可见结果
 web/js/17-settings-ui.js:248 UI 刷新/可选钩子：回调失败不阻断当前操作
 web/js/17-settings-ui.js:280 可选功能/数据加载失败走空值，界面仍可用
-web/js/17-settings-ui.js:1265 localStorage 写满/隐私模式：状态降级为仅内存，不阻断操作
-web/js/17-settings-ui.js:1375 可选功能/数据加载失败走空值，界面仍可用
+web/js/17-settings-ui.js:1308 localStorage 写满/隐私模式：状态降级为仅内存，不阻断操作
+web/js/17-settings-ui.js:1418 可选功能/数据加载失败走空值，界面仍可用
 web/js/18-app-update.js:275 失败后补记 webLog：webLog 自身抛错时忽略（已有 toast 提示）
 web/js/19-railbar.js:255 UI 刷新/可选钩子：回调失败不阻断当前操作
 web/js/19a-layout-themes.js:139 UI 刷新/可选钩子：回调失败不阻断当前操作
@@ -163,11 +163,11 @@ web/js/81-watch-media.js:360 释放资源/清理 UI：已释放时抛错无副�
 web/js/82-watch-room.js:44 释放资源/清理 UI：已释放时抛错无副作用
 web/js/83-watch-share.js:151 释放资源/清理 UI：已释放时抛错无副作用
 web/js/83-watch-share.js:152 释放资源/清理 UI：已释放时抛错无副作用
-web/js/85-epggrid.js:58 UI 刷新/可选钩子：回调失败不阻断当前操作
-web/js/85-epggrid.js:320 UI 刷新/可选钩子：回调失败不阻断当前操作
-web/js/85-epggrid.js:336 UI 刷新/可选钩子：回调失败不阻断当前操作
-web/js/85-epggrid.js:477 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:59 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:327 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:343 UI 刷新/可选钩子：回调失败不阻断当前操作
+web/js/85-epggrid.js:483 UI 刷新/可选钩子：回调失败不阻断当前操作
 web/js/87-guide-ai-pane.js:258 可选功能/数据加载失败走空值，界面仍可用
 web/js/87-guide-ai-pane.js:266 可选功能/数据加载失败走空值，界面仍可用
-web/js/88-guide-shell.js:458 释放资源/清理 UI：已释放时抛错无副作用
+web/js/88-guide-shell.js:477 释放资源/清理 UI：已释放时抛错无副作用
 web/js/99-boot.js:77 启动时挂 playing 监听：video 元素不存在就跳过

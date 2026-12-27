@@ -67,7 +67,11 @@ const SETTINGS_DEFAULTS = Object.freeze({
     // guideAI=false 退回旧版独立抽屉 + 旧 AI 对话抽屉（回退开关，见 02-架构 §6）；
     // guideAiCol 记 AI 常驻栏是否展开（FR-1.3：折叠态进 settings，不新建存储键）。
     // guideAiW 记 AI 常驻栏被用户拖拽后的宽度（px，0=未拖拽，走 CSS 响应式默认宽度）。
-    guideAI: true, guideAiCol: true, guideAiW: 0
+    guideAI: true, guideAiCol: true, guideAiW: 0,
+    // yspTimeshift：央视频 /ysp 中继改走官方时移通道（实验性，2026-12-27 对齐
+    // akiralereal/iptv v5.30）。默认 false＝实时直播；开启后每次起播的 /ysp 地址带
+    // ?ts=1，Rust 中继取票时把 playbacktime 改成「当前 -20 秒」。对正在播的流不回溯。
+    yspTimeshift: false
   });
 const settings = Object.assign({}, SETTINGS_DEFAULTS, storedSettings);
 // hq 早期是布尔开关（true=标准、false=关），归一成三档的字符串，兼容已存的旧值

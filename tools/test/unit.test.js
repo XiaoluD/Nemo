@@ -42,6 +42,25 @@ test('normName 空值安全', () => {
   assert.strictEqual(normName(undefined), '');
 });
 
+test('normName 去掉更多成对括号里的后缀（{} 「」 『』 《》 与全角括号）', () => {
+  const normName = g('normName');
+  // akiralereal/iptv v5.22 的括号集：自定义 M3U 常见「睛彩竞技「移动」」这类名字，
+  // 剥不干净会让 EPG 匹配落到另一个键上
+  assert.strictEqual(normName('睛彩竞技「移动」'), '睛彩竞技');
+  assert.strictEqual(normName('CCTV1《高清》'), 'cctv1');
+  assert.strictEqual(normName('浙江卫视{4K}'), '浙江卫视');
+  assert.strictEqual(normName('湖南卫视『超清』'), '湖南卫视');
+  assert.strictEqual(normName('北京卫视［测试］'), '北京卫视');
+  assert.strictEqual(normName('深圳卫视｛720p｝'), '深圳卫视');
+  assert.strictEqual(normName('广东卫视〖备用〗'), '广东卫视');
+  assert.strictEqual(normName('江苏卫视〔线路2〕'), '江苏卫视');
+  assert.strictEqual(normName('东方卫视〈高清〉'), '东方卫视');
+  // 括号在名字中间也按既有口径去掉
+  assert.strictEqual(normName('CCTV5(体育)高清'), 'cctv5');
+  // 只有半边括号时不动（不能误把正常字吃掉）
+  assert.strictEqual(normName('CCTV1「移动'), 'cctv1「移动');
+});
+
 /* ---------- EPG 别名（2026-12-07 修过字符类范围 bug） ---------- */
 
 test('epgAlias 把带后缀的 CCTV 归一到台号', () => {
@@ -569,4 +588,47 @@ test('休眠→唤醒重建（模拟）：直播重取流、回看重开并续�
   bus.emit(EV.firstFrame);
   await flush();
   assert.strictEqual(ev('powerScene'), null);
+});
+
+test('resolvePlayUrl 时移开关：App 中继地址按设置挂 ?ts=1，关掉回实时', () => {
+  const c = load();
+  c.evalIn("window.__yspRelay = true; yspIds = new Set(['cctv1']);");
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8', '默认关闭＝原样实时中继地址');
+  c.evalIn('settings.yspTimeshift = true;');
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8?ts=1');
+  // 官方形状 ysp-cctv1.m3u8 也走同一开关
+  assert.strictEqual(c.evalIn("resolvePlayUrl('https://live-dtocnc-cdn.ysp.cctv.cn/ysp-cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8?ts=1');
+  // 不在中继支持名单里的地址不动
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/vip-cctv1.m3u8')"), '/ysp/vip-cctv1.m3u8');
+  c.evalIn('settings.yspTimeshift = false;');
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8', '关掉后下次起播恢复实时');
+});
+
+test('settings 默认包含 yspTimeshift=false 且可随 SETTINGS_DEFAULTS 重置', () => {
+  const c = load();
+  const out = JSON.parse(c.evalIn(`JSON.stringify({
+    has: Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, 'yspTimeshift'),
+    def: SETTINGS_DEFAULTS.yspTimeshift,
+    now: settings.yspTimeshift,
+  })`));
+  assert.strictEqual(out.has, true);
+  assert.strictEqual(out.def, false, '时移直播是实验开关，默认必须关闭');
+  assert.strictEqual(out.now, false);
+});
+
+test('记录规则里本机 ysp 中继地址的自愈正则接受 ?ts=1', () => {
+  const c = load();
+  const re = /^https?:\/\/127\.0\.0\.1:\d+(\/ysp\/[a-z0-9]+\.m3u8(?:\?ts=1)?)$/;
+  const m1 = re.exec('http://127.0.0.1:39107/ysp/cctv1.m3u8');
+  const m2 = re.exec('http://127.0.0.1:39109/ysp/cctv1.m3u8?ts=1');
+  assert.ok(m1 && m1[1] === '/ysp/cctv1.m3u8');
+  assert.ok(m2 && m2[1] === '/ysp/cctv1.m3u8?ts=1');
+  assert.strictEqual(re.exec('http://127.0.0.1:39107/ysp/cctv1.m3u8?x=1'), null);
+  // 同一套正则口径必须真的写在 60-rec.js 里（防「测试改了源码没改」）
+  const recSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../web/js/60-rec.js'), 'utf8');
+  assert.ok(recSrc.includes('m3u8(?:\\?ts=1)?'), '60-rec.js 的规则自愈正则要接受 ?ts=1');
 });
