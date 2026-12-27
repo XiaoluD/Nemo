@@ -1819,11 +1819,10 @@ pub fn app_update_check(app: AppHandle, window: WebviewWindow) -> Result<Value, 
             Ok(None) => append_line(&app, &format!("[upd] 检查完成 已是最新 current={current}")),
             Err(e) => append_line(&app, &format!("[upd] 检查失败 {e}")),
         }
-        Ok(update_payload(&current, r?))
-    }
-    match r {
-        Ok(info) => Ok(update_payload(&current, info)),
-        Err(e) => Err(report_err(&app, "app_update_check", e)),
+        match r {
+            Ok(info) => Ok(update_payload(&current, info)),
+            Err(e) => Err(report_err(&app, "app_update_check", e)),
+        }
     }
 }
 
