@@ -241,6 +241,9 @@
 <script src="./js/35-source-panel-ui.js"></script>
 <script src="./js/36-epg-ui.js"></script>
 <script src="./js/40-playback.js"></script>
+<!-- 锁屏 / 休眠 / 唤醒：锁屏暂停、休眠存现场停播、醒来重建流并回到回看原位。
+     只订阅事件与登记 window.__nemoPower，顶层不碰 DOM（单测沙箱直接加载）。 -->
+<script src="./js/45-power.js"></script>
 <script src="./js/50-bindings.js"></script>
 <script src="./js/51-keys.js"></script>
 <script src="./js/52-fs.js"></script>

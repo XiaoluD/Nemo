@@ -92,6 +92,15 @@ function renderSrcSwitch() {
   });
 }
 
+/* 最近一次回看起播的时间范围（毫秒 {start, stop}）；直播起播清空。
+ * 锁屏/休眠后重建回看（45-power）要用同一档节目的起止时间重新拼地址，而通用 catchup
+ * 模板是清单头自定义的（常见 ?playbackbegin=yyyyMMddHHmmss&playbackend=…），没法从地址
+ * 通用反解；央视频 ?playbacktime= 秒虽能反解，两条路统一从这里取更省事。 */
+let replayRangeNow = null;
+function currentReplayRange() {
+  return replayRangeNow;
+}
+
 function playChannel(ch, src, auto) {
   castWaitSeq += 1;   // 作废上一条还在等待的投屏冷启动轮询（见 playCastRoute）
   if (!auto) playerFailedUrls = null;   // 主动点击清空失败线路记录；自动换线保留
@@ -108,6 +117,8 @@ function playChannel(ch, src, auto) {
   // liveUrl 才是频道原线路——收藏/历史/上次频道/一起看都要记原线路，
   // 否则回看一次后「上次频道」会记成回看地址，下次启动找不到频道。
   const liveUrl = ch.liveUrl || ch.url;
+  // 直播起播清掉上一次回看留下的时间范围（回看由 startReplay 在调本函数前写好）
+  if (!ch.liveUrl || ch.liveUrl === ch.url) replayRangeNow = null;
   // 会议窗口「共享小丑鱼窗口」免系统选择器：把当前频道写进 localStorage
   // （同源同 WKWebsiteDataStore，主窗口和会议窗共享），meeting.html 据此拉流 captureStream
   store.setJson(STORE_KEYS.meetingCurrent, { name: ch.name, url: liveUrl });
@@ -292,11 +303,13 @@ async function startReplay(ch, start, stop, src) {
       }
     } catch (e) { /* 预检没连上就交给 mpv 再试一次 */ }
     if (seq !== castWaitSeq) return false;
+    replayRangeNow = { start, stop };
     playChannel(Object.assign({}, ch, { url, liveUrl }), src, true);
     setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
     return true;
   }
   if (!channelSupportsCatchup(ch)) { toast('该频道不支持回看'); return false; }
+  replayRangeNow = { start, stop };
   playChannel(Object.assign({}, ch, { url: catchupUrl(ch, start, stop), liveUrl }), src, true);
   setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
   return true;

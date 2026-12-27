@@ -485,6 +485,11 @@ fn main() {
                 hotkeys::self_test(handle.clone(), win.clone());
             }
 
+            // ---- 4b. 锁屏 / 休眠 / 唤醒监听（2026-12-27）----
+            // 必须在主线程注册（NSWorkspace / NSDistributedNotificationCenter 的通知靠主 runloop 投递）。
+            // 原生只在收到事件时 emit `syspower`；暂停、存进度、醒来重建流都在网页层（45-power.js）。
+            crate::power::install_power_listeners(handle.clone());
+
             // ---- 5. 启动健康标记（P0-5 自更新的回滚判据）----
             // 换包脚本把新包拷到位、拉起后，会在 45 秒内等这个标记；等不到就把旧包换回去。
             // 「健康」的判据不是进程还活着（崩在窗口出来之前也算活着过），而是**网页真的跑起来了**：
@@ -532,6 +537,8 @@ fn main() {
                 if !recording::has_active() {
                     // 没有在途工作：顺手把电源断言放了（幂等），直接退（日志收尾）
                     crate::power::set_recording_active(false);
+                    // 播放档位同样显式释放：不依赖 caffeinate -w 随进程退出的那点延迟
+                    crate::power::set_playback_active(false);
                     log::crash::mark_clean_exit();
                     log::flush(300);
                     return;

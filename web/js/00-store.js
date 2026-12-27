@@ -29,6 +29,9 @@ const STORE_KEYS = {
   aiCfg: 'nemo-ai-cfg',
   aiChat: 'nemo-ai-chat',
   guideShare: 'nemo-guide-share',
+  // 锁屏/休眠前保存的播放现场（45-power）：仅作诊断残留与进程重启后的留档，
+  // 自动续播只在同一次运行内做（重启后由「恢复上次频道」接管）
+  powerScene: 'nemo-power-scene',
 };
 
 const store = {
@@ -100,6 +103,7 @@ const LEGACY_STORE_KEYS = {
   aiCfg: 'kaitai-ai-cfg',
   aiChat: 'kaitai-ai-chat',
   guideShare: 'kaitai-guide-share',
+  powerScene: 'kaitai-power-scene',
 };
 (function migrateLegacyStoreKeys() {
   try {

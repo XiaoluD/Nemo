@@ -238,11 +238,8 @@ function bindAll() {
     pbWake();
     if ($('pause').disabled) return;
     if (mpvOn) {
-      mpvPaused = !mpvPaused;
-      mpvCall('pause', { paused: mpvPaused });
-      // 层级翻转后网页盖在 mpv 之上：暂停图标直接压在画面上，
-      // 不再需要「暂停就藏 mpv 层」的 overlay 指令（已整体退役）
-      setPauseUI(mpvPaused);
+      // 状态 + 内核 + 界面三件事一起做（10-mpv-pip 的 setMpvPaused，45-power 锁屏也用同一入口）
+      setMpvPaused(!mpvPaused);
       return;
     }
     const video = $('video');

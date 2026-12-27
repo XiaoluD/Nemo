@@ -124,6 +124,9 @@ struct Shared {
     notify: Notify,
     view: Arc<view::MpvView>,
     playing: AtomicBool,
+    /// 网页侧最后一次 `pause` op 的状态（true = 用户暂停）。
+    /// 与 playing 一起决定「播放中」电源档位（见 refresh_power）；换文件/停止时一并复位。
+    paused: AtomicBool,
     /// 出过第一帧没有。之前视图是隐藏的，让网页的「正在连接…」盖着。
     got_first: AtomicBool,
     /// 第几次 loadfile。「12 秒没首帧」的计时器靠它作废自己 ——
@@ -244,6 +247,14 @@ impl FrameSlot {
 impl Shared {
     fn emit(&self, kind: &str, text: String) {
         (self.notify)(kind, text, None);
+    }
+
+    /// 播放电源档位（2026-12-27）：正在播放且未暂停 → 持有防息屏/防休眠断言；其余一律释放。
+    /// 所有会改变「在不在播」的路径（loadfile / pause / stop / end-file / loadfile 失败）
+    /// 都在改完 playing/paused 后调这里；power::set_playback_active 自身幂等，重复调无开销。
+    fn refresh_power(&self) {
+        let on = self.playing.load(Ordering::SeqCst) && !self.paused.load(Ordering::SeqCst);
+        crate::power::set_playback_active(on);
     }
     fn current_op(&self) -> Option<String> {
         self.current_op.lock().ok().and_then(|g| g.clone())
@@ -522,6 +533,7 @@ impl Player {
             notify,
             view: Arc::clone(&mpv_view),
             playing: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             got_first: AtomicBool::new(false),
             load_seq: AtomicU64::new(0),
             load_started_ms: AtomicI64::new(0),
@@ -654,6 +666,9 @@ impl Player {
         let h = self.handle as *mut c_void;
         // 换台：清去重，等第一帧再替换画面（不再先隐藏，见下方注释）
         self.shared.playing.store(true, Ordering::SeqCst);
+        // 换台/重新起播：mpv 载入新文件会复位暂停态，这里同步清零并重新评估电源档位
+        self.shared.paused.store(false, Ordering::SeqCst);
+        self.shared.refresh_power();
         self.shared.got_first.store(false, Ordering::SeqCst);
         // 上一台还没来得及上屏的那一格首帧要一并作废（2026-12-14 加「最新帧优先」时补）：
         // 留着它，新台的第一帧会被当成「已经揭过盖」，视图就一直 hidden。
@@ -705,6 +720,9 @@ impl Player {
         if rc < 0 {
             let msg = err_str(lib, rc);
             eprintln!("[mpv] loadfile 失败: {msg}");
+            // 命令都没发出去：不是在播了。不置 false 的话电源断言会一直挂着（且渲染线程空转）
+            self.shared.playing.store(false, Ordering::SeqCst);
+            self.shared.refresh_power();
             // 同族失败点一律走 NemoError → 日志 + `nemo-err` 报障卡（QA B-02）。
             // detail 保留旧的日志文案前缀（`loadfile 失败: …`）：jsonl 的 msg 与迁移前同文。
             self.shared.report_fail(
@@ -753,6 +771,7 @@ impl Player {
 
     pub fn stop(&self) {
         self.shared.playing.store(false, Ordering::SeqCst);
+        self.shared.refresh_power();
         // 落一行：`stop` 是「播放中 → 变黑」最快的路径（网页 resetPlayer / 切外部播放器都走它），
         // 而它会顺手把 render_loop 停摆。没有这一行时，「开机自动播的那个台一直黑」
         // 在 tick.log 里看不出任何痕迹 —— 只有一条 loadfile，然后什么都没有。
@@ -767,6 +786,9 @@ impl Player {
         };
         let v = ffi::cstr(if paused { "yes" } else { "no" });
         unsafe { (lib.mpv_set_property_string)(self.handle as *mut c_void, ffi::cstr("pause").as_ptr(), v.as_ptr()) };
+        // 暂停即让出防息屏/防休眠断言，继续播放再拿回来（「只在播放中持有」）
+        self.shared.paused.store(paused, Ordering::SeqCst);
+        self.shared.refresh_power();
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -1209,6 +1231,7 @@ fn event_loop(handle: usize, shared: Arc<Shared>) {
                 // 画面重新隐藏（播放视图 hidden=true，一帧都不上新台）。
                 if action != EndAction::Silent {
                     shared.playing.store(false, Ordering::SeqCst);
+                    shared.refresh_power();
                     let view = Arc::clone(&shared.view);
                     let app = shared.app.clone();
                     let _ = app.run_on_main_thread(move || view.set_hidden(true));

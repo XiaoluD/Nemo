@@ -483,9 +483,16 @@ function yspRelayHeal(relayUrl, failText) {
 let replayTimer = null;   // 轮询定时器（非空 = 正在回看；链式 setTimeout，见 replayTick）
 let replayGen = 0;        // 停表代际：停表/切台时 +1，旧一轮回调据此退出
 let replayDur = 0;        // 本档总时长（秒），来自 media 快照的 dur
+let replayPos = 0;        // 当前播放位置（秒，最近一次快照/seek 的目标值）；锁屏/休眠存现场用
 let replayDrag = false;   // 用户正拖着滑块：轮询不回来抢滑块位置（50-bindings 置位）
 let replayNudge = 0;      // 绕开 setopt 去重缓存的递增小尾巴（见上）
 let replayHold = 0;       // seek 后短暂静默：等 mpv 真跳过去，免得旧 pos 把滑块拽回去
+
+/* 回看当前位置（秒）：45-power 在锁屏/休眠时要把进度存进现场，醒来再跳回这里。
+   只读出口，状态仍只有本文件能写（与 failedPlayUrls 同一约定）。 */
+function replayCurrentPos() {
+  return replayPos;
+}
 /* 回看地址判定：worker 生成的清单地址带 playbacktime（40-playback startReplay 拼接） */
 function replayIsUrl(url) {
   return /[?&]playbacktime=/.test(String(url || ''));
@@ -505,6 +512,7 @@ function replayBarHide() {
   replayGen += 1;
   if (replayTimer) { clearTimeout(replayTimer); replayTimer = null; }
   replayDur = 0;
+  replayPos = 0;
   replayDrag = false;
   replayHold = 0;
   const bar = $('seekbar');
@@ -545,7 +553,10 @@ function replayOnMedia() {
   const dur = Number(m.dur);
   if (isFinite(dur) && dur > 0 && (replayDur <= 0 || Math.abs(dur - replayDur) > replayDur * 0.02)) replayDur = dur;
   const pos = Number(m.pos);
-  if (isFinite(pos) && pos >= 0) replayPaint(pos);
+  if (isFinite(pos) && pos >= 0) {
+    replayPos = pos;
+    replayPaint(pos);
+  }
 }
 
 /* 首帧后调用：条已显示（replayBarReset 做的）且还没起表，就排第一轮。
@@ -582,12 +593,25 @@ async function replaySeekTo(sec) {
   const v = (want + replayNudge / 100000).toFixed(4);
   replayHold = Date.now() + 800;   // 这 800ms 内轮询不覆盖读数，避免旧 time-pos 闪回
   await mpvCall('setopt', { key: 'time-pos', value: v });
+  replayPos = want;
   replayPaint(want);
 }
 
 /* ---------- 暂停 / 音量（两条播放路径共用） ---------- */
 
 let mpvPaused = false;
+/* 设置内嵌内核暂停态的唯一入口（2026-12-27 收口）：
+ * 改状态 + 发内核 + 刷界面三件事永远一起做 —— 原先暂停键自己写了这三行，
+ * 45-power 的锁屏暂停/解锁续播再抄一遍就会漏掉某一处（漏了界面图标不翻转，
+ * 用户以为没暂停）。内核空闲（mpvOn=false）时不动，返回 false。
+ * 注意：暂停会经 Rust 侧 refresh_power 释放「播放中」电源档位（不再挡息屏）。 */
+function setMpvPaused(paused) {
+  if (!mpvOn) return false;
+  mpvPaused = !!paused;
+  mpvCall('pause', { paused: mpvPaused });
+  setPauseUI(mpvPaused);
+  return true;
+}
 const VOL_KEY = STORE_KEYS.vol;
 
 function curVol() {

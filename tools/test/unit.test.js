@@ -361,3 +361,212 @@ test('EV 事件名唯一', () => {
   const vals = Object.values(EV);
   assert.strictEqual(new Set(vals).size, vals.length);
 });
+
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+/* ---------- 锁屏 / 休眠 / 唤醒（2026-12-27，web/js/45-power.js） ---------- */
+
+test('powerNext：锁屏只暂停正在播的内容，解锁自动续播', () => {
+  const powerNext = g('powerNext');
+  const pl = plain;
+  const s0 = { locked: false, sceneKind: null, pausedByLock: false };
+  // 正在播（未暂停）→ 先存现场再暂停（顺序不能反：先暂停会把 userPaused 记成 true），
+  // 并标记为「本模块按的暂停」，解锁才自动续播
+  const a = powerNext(s0, 'lock', { media: true, paused: false, hasCurrent: true });
+  assert.deepStrictEqual(pl(a.actions), ['snapshot', 'pause']);
+  assert.strictEqual(a.snapshotReason, 'lock');
+  assert.strictEqual(a.userPaused, false);
+  assert.deepStrictEqual(pl(a.state), { locked: true, sceneKind: 'lock', pausedByLock: true });
+  // 重复的 lock 事件（系统偶发双发）：已暂停且是 pausedByLock，不再动作
+  const dup = powerNext(a.state, 'lock', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(dup.actions), []);
+  // 解锁 → 只恢复本模块按的暂停
+  const b = powerNext(a.state, 'unlock', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(b.actions), ['resume']);
+  assert.deepStrictEqual(pl(b.state), { locked: false, sceneKind: null, pausedByLock: false });
+});
+
+test('powerNext：用户自己暂停着的内容不因锁屏/解锁改变播放状态', () => {
+  const powerNext = g('powerNext');
+  const pl = plain;
+  const s0 = { locked: false, sceneKind: null, pausedByLock: false };
+  // 用户手按暂停：锁屏不动它（不存现场、不标 pausedByLock）
+  const a = powerNext(s0, 'lock', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(a.actions), []);
+  assert.strictEqual(a.state.sceneKind, null);
+  assert.strictEqual(a.state.pausedByLock, false);
+  // 解锁也不能替用户 resume
+  const b = powerNext(a.state, 'unlock', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(b.actions), []);
+  assert.strictEqual(b.state.pausedByLock, false);
+});
+
+test('powerNext：休眠一定存现场并停播；醒来未锁屏直接重建，锁屏则等解锁', () => {
+  const powerNext = g('powerNext');
+  const pl = plain;
+  // 锁屏暂停后进入休眠：升级为休眠现场，userPaused 仍为 false（解锁后要自动续播）
+  const locked = { locked: true, sceneKind: 'lock', pausedByLock: true };
+  const s1 = powerNext(locked, 'sleep', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(s1.actions), ['snapshot', 'stop']);
+  assert.strictEqual(s1.snapshotReason, 'sleep');
+  assert.strictEqual(s1.userPaused, false);
+  assert.deepStrictEqual(pl(s1.state), { locked: true, sceneKind: 'sleep', pausedByLock: false });
+  // 用户自己暂停着进入休眠：同样停播，但记录 userPaused=true（醒来保持暂停）
+  const s2 = powerNext({ locked: false, sceneKind: null, pausedByLock: false }, 'sleep', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(s2.actions), ['snapshot', 'stop']);
+  assert.strictEqual(s2.userPaused, true);
+  // 醒来且屏幕没锁：直接重建
+  const w1 = powerNext({ locked: false, sceneKind: 'sleep', pausedByLock: false }, 'wake', { media: false, paused: false, hasCurrent: true });
+  assert.deepStrictEqual(pl(w1.actions), ['rebuild']);
+  assert.strictEqual(w1.state.sceneKind, null);
+  // 醒来但屏幕还锁着：暂缓，现场留着等 unlock（否则锁屏界面会被播放档断言一直点亮）
+  const w2 = powerNext({ locked: true, sceneKind: 'sleep', pausedByLock: false }, 'wake', { media: false, paused: false, hasCurrent: true });
+  assert.deepStrictEqual(pl(w2.actions), ['defer']);
+  assert.strictEqual(w2.state.sceneKind, 'sleep');
+  // unlock → 重建
+  const u = powerNext(w2.state, 'unlock', { media: false, paused: false, hasCurrent: true });
+  assert.deepStrictEqual(pl(u.actions), ['rebuild']);
+  assert.strictEqual(u.state.locked, false);
+  assert.strictEqual(u.state.sceneKind, null);
+});
+
+test('powerNext：没有播放时不存现场；漏了 sleep 事件的锁屏暂停醒来转重建；重建中又锁屏作废重建', () => {
+  const powerNext = g('powerNext');
+  const pl = plain;
+  const idle = { locked: false, sceneKind: null, pausedByLock: false };
+  // 空闲（没在播）：锁屏/休眠都不产生动作（不写无意义现场）
+  assert.deepStrictEqual(pl(powerNext(idle, 'lock', { media: false, paused: false, hasCurrent: true }).actions), []);
+  assert.deepStrictEqual(pl(powerNext(idle, 'sleep', { media: false, paused: false, hasCurrent: true }).actions), []);
+  // 锁屏暂停着却收到了 wake（sleep 事件丢了）：暂停的流多半已断，转成重建现场（仍锁着就暂缓）
+  const wLocked = powerNext({ locked: true, sceneKind: 'lock', pausedByLock: true }, 'wake', { media: true, paused: true, hasCurrent: true });
+  assert.deepStrictEqual(pl(wLocked.actions), ['snapshot', 'stop', 'defer']);
+  assert.strictEqual(wLocked.snapshotReason, 'sleep');
+  assert.strictEqual(wLocked.state.sceneKind, 'sleep');
+  assert.strictEqual(wLocked.userPaused, false);
+  // 休眠重建进行中又锁屏：作废重建，现场保留（sceneKind 仍是 sleep，等下次解锁）
+  const cancel = powerNext({ locked: false, sceneKind: 'sleep', pausedByLock: false }, 'lock', { media: false, paused: false, hasCurrent: true });
+  assert.deepStrictEqual(pl(cancel.actions), ['cancel']);
+  assert.strictEqual(cancel.state.sceneKind, 'sleep');
+  assert.strictEqual(cancel.state.pausedByLock, false);
+});
+
+test('powerReplayRange：回看起止时刻解析（范围优先，央视频地址兜底反解）', () => {
+  const powerReplayRange = g('powerReplayRange');
+  const pl = plain;
+  // 央视频投屏地址：query 是秒，返回毫秒
+  const u = 'http://127.0.0.1:5000/cctv1.m3u8?playbacktime=1798344600&playbackend=1798345200';
+  assert.deepStrictEqual(pl(powerReplayRange(u, null)), { start: 1798344600000, stop: 1798345200000 });
+  // 起播时记下的范围优先（通用 catchup 模板是 yyyyMMddHHmmss，无法从地址通用反解）
+  assert.deepStrictEqual(
+    pl(powerReplayRange('http://x/y.m3u8?playbackbegin=20261227120000', { start: 1000, stop: 2000 })),
+    { start: 1000, stop: 2000 }
+  );
+  // 直播地址 / 坏参数一律 null
+  assert.strictEqual(powerReplayRange('http://x/live.m3u8', null), null);
+  assert.strictEqual(powerReplayRange('http://x/a.m3u8?playbacktime=100&playbackend=100', null), null);
+  assert.strictEqual(powerReplayRange('', { start: 0, stop: 0 }), null);
+  assert.strictEqual(powerReplayRange(null, null), null);
+});
+
+test('powerResumePlan：直播重取流、回看重开并续点、缺失起止退回直播', () => {
+  const powerResumePlan = g('powerResumePlan');
+  const pl = plain;
+  assert.strictEqual(powerResumePlan(null), null);
+  // 直播
+  assert.deepStrictEqual(pl(powerResumePlan({ liveUrl: 'http://a/tv.m3u8', replay: false })), { kind: 'live', paused: false });
+  // 回看：起止 + 进度 + 保持暂停
+  assert.deepStrictEqual(
+    pl(powerResumePlan({ liveUrl: 'http://a/tv.m3u8', replay: true, start: 1000, stop: 2000, pos: 42.5, userPaused: true })),
+    { kind: 'replay', start: 1000, stop: 2000, seekTo: 42.5, paused: true }
+  );
+  // 回看起止缺失（老现场/脏数据）：退回直播，不把用户晾在错误提示上
+  assert.deepStrictEqual(
+    pl(powerResumePlan({ liveUrl: 'http://a/tv.m3u8', replay: true, start: 0, stop: 0 })),
+    { kind: 'live', paused: false }
+  );
+});
+
+test('__nemoPower：未知事件/缺载荷不抛错，无播放时锁屏只记状态不存现场', () => {
+  const { sandbox } = ctx;
+  const state = g('powerState');
+  const scene = () => ctx.evalIn('powerScene');
+  assert.doesNotThrow(() => sandbox.__nemoPower('bogus'));
+  assert.doesNotThrow(() => sandbox.__nemoPower(undefined));
+  assert.strictEqual(state.locked, false);
+  // 沙箱里没有正在播的内容（mpvOn=false、<video> 无 src）：锁屏不产生现场
+  sandbox.__nemoPower('lock');
+  assert.strictEqual(state.locked, true);
+  assert.strictEqual(state.sceneKind, null);
+  assert.strictEqual(scene(), null);
+  // 休眠同理：不写无意义现场
+  sandbox.__nemoPower('sleep');
+  assert.strictEqual(state.sceneKind, null);
+  assert.strictEqual(scene(), null);
+  sandbox.__nemoPower('unlock');
+  assert.strictEqual(state.locked, false);
+});
+
+test('休眠→唤醒重建（模拟）：直播重取流、回看重开并续点、首帧后清现场', async () => {
+  // 独立沙箱：要替换 playChannel/startReplay 观察「重建时到底调了什么」，不能污染其它用例
+  const c = load();
+  const s = c.sandbox;
+  const ev = (code) => c.evalIn(code);
+  const bus = c.get('bus');
+  const EV = c.get('EV');
+  const K = c.get('STORE_KEYS');
+  const flush = () => new Promise((r) => setTimeout(r, 20));
+  // 沙箱默认用假定时器（永不触发）；重建里只有 powerWaitFirstFrame 需要真定时器兜底，
+  // 超时在成功路径上会被 clearTimeout 清掉；powerSleep 直接换成立即 resolve，测试不等待
+  s.setTimeout = setTimeout;
+  s.clearTimeout = clearTimeout;
+  ev(`
+    powerSleep = function () { return Promise.resolve(); };
+    hasEmbeddedPlayer = true;
+    mpvOn = true; mpvPaused = false;
+    state.activeSource = { id: 'builtin', name: '内置' };
+    __sim = [];
+    playChannel = function (ch) { __sim.push('live:' + ch.url); mpvOn = true; };
+    startReplay = function (ch, start, stop) {
+      __sim.push('replay:' + ch.name + ':' + ch.liveUrl + ':' + start + ':' + stop);
+      mpvOn = true;
+      return Promise.resolve(true);
+    };
+    replayCurrentPos = function () { return 37.5; };
+    state.current = { name: 'CCTV6电影', group: '央视频', url: '/ysp/cctv6.m3u8' };
+  `);
+
+  // 直播：休眠存现场并停播；唤醒（未锁屏）直接重建，首帧后现场清空
+  s.__nemoPower('sleep');
+  assert.strictEqual(ev('mpvOn'), false, '休眠必须停播（释放电源断言，系统才睡得下去）');
+  assert.strictEqual(c.get('powerState').sceneKind, 'sleep');
+  assert.ok(s.localStorage.getItem(K.powerScene), '现场要落盘');
+  s.__nemoPower('wake');
+  await flush();
+  assert.deepStrictEqual(plain(s.__sim), ['live:/ysp/cctv6.m3u8'], '直播重建要重新走 playChannel 取流');
+  c.get('bus').emit(EV.firstFrame);
+  await flush();
+  assert.strictEqual(ev('powerScene'), null);
+  assert.strictEqual(s.localStorage.getItem(K.powerScene), null, '首帧后现场与落盘都要清掉');
+
+  // 回看：现场带起止与进度；唤醒走 startReplay 重开同一档，media 快照给出总时长后跳到原位置
+  ev(`state.current = {
+    name: 'CCTV1综合', group: '央视频', liveUrl: '/ysp/cctv1.m3u8',
+    url: 'http://127.0.0.1:55843/cctv1.m3u8?playbacktime=1798344600&playbackend=1798345200'
+  }; mpvOn = true; mpvPaused = false; __sim = [];`);
+  s.__nemoPower('sleep');
+  const sc = c.get('powerScene');
+  assert.strictEqual(sc.replay, true);
+  assert.strictEqual(sc.pos, 37.5);
+  assert.strictEqual(sc.start, 1798344600000);
+  assert.strictEqual(sc.stop, 1798345200000);
+  s.__nemoPower('wake');
+  await flush();
+  assert.deepStrictEqual(plain(s.__sim), ['replay:CCTV1综合:/ysp/cctv1.m3u8:1798344600000:1798345200000']);
+  ev('replayDur = 300; replayPos = 0;');
+  bus.emit(EV.mpvMedia);
+  await flush();
+  assert.ok(Math.abs(ev('replayPos') - 37.5) < 0.01, '拿回总时长后应跳回原位置，实际=' + ev('replayPos'));
+  bus.emit(EV.firstFrame);
+  await flush();
+  assert.strictEqual(ev('powerScene'), null);
+});

@@ -97,9 +97,9 @@ test('postMessage → invoke(bridge)，返回值原样透传', async () => {
   assert.strictEqual(win.__nemoShell, 'tauri2');
 });
 
-test('五个反向事件都接到老全局函数上', () => {
+test('六个反向事件都接到老全局函数上', () => {
   const { win, listeners } = env({});
-  for (const name of ['mpv', 'upd', 'updErr', 'menu', 'winfs']) {
+  for (const name of ['mpv', 'upd', 'updErr', 'menu', 'winfs', 'syspower']) {
     assert.strictEqual(typeof listeners[name], 'function', `缺少事件 ${name}`);
   }
 
@@ -111,6 +111,9 @@ test('五个反向事件都接到老全局函数上', () => {
   // 2026-12-13 新加：窗口全屏状态由原生广播，网页只跟随（applyFsMode 是唯一写入口）。
   // 载荷是布尔，垫片统一 `!!e.payload` 收边 —— 原生那边发的是 `emit("winfs", fs)`。
   win.__nemoWinFs = (on) => seen.push(['winfs', on]);
+  // 2026-12-27 新加：系统锁屏/解锁/休眠/唤醒（原生 power.rs 观察者 emit("syspower", kind)），
+  // 载荷是 kind 字符串，处置全在 45-power 的 __nemoPower 里。
+  win.__nemoPower = (kind) => seen.push(['syspower', kind]);
 
   listeners.mpv({ payload: ['media', '{"w":1920}'] });
   listeners.upd({ payload: { stage: 'download', done: 10, total: 100 } });
@@ -119,6 +122,9 @@ test('五个反向事件都接到老全局函数上', () => {
   listeners.winfs({ payload: true });
   listeners.winfs({ payload: false });
   listeners.winfs({ payload: undefined });   // 载荷缺失也不能抛
+  listeners.syspower({ payload: 'lock' });
+  listeners.syspower({ payload: 'wake' });
+  listeners.syspower({ payload: undefined });   // 载荷缺失也不能抛（__nemoPower 自己会挡）
 
   assert.deepStrictEqual(seen, [
     ['mpv', 'media', '{"w":1920}'],
@@ -128,6 +134,9 @@ test('五个反向事件都接到老全局函数上', () => {
     ['winfs', true],
     ['winfs', false],
     ['winfs', false],
+    ['syspower', 'lock'],
+    ['syspower', 'wake'],
+    ['syspower', undefined],
   ]);
 });
 

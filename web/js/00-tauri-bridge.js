@@ -237,6 +237,12 @@
       listen('winfs', function (e) {
         if (typeof window.__nemoWinFs === 'function') window.__nemoWinFs(!!e.payload);
       });
+      // 系统锁屏 / 解锁 / 休眠 / 唤醒（2026-12-27）：原生 power.rs 的观察者只报事实，
+      // 载荷是 kind 字符串（'lock' | 'unlock' | 'sleep' | 'wake'）；
+      // 暂停、存现场、醒来重建流全在 js/45-power.js（加载期就挂好 __nemoPower）。
+      listen('syspower', function (e) {
+        if (typeof window.__nemoPower === 'function') window.__nemoPower(e.payload);
+      });
       beacon('events-ok');
     }
 

@@ -61,6 +61,10 @@ function makeElement(tag) {
     querySelector: () => null, querySelectorAll: () => [],
     getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0 }),
     focus() {}, blur() {}, click() {},
+    /* <video> 的最低限度媒体方法：resetPlayer() 会调 video.pause()/removeAttribute('src')/video.load()，
+     * 缺了会让 stop→resetPlayer 抛 TypeError（被 __nemoPower 的 try/catch 吞掉，表现成「休眠没停播」）。
+     * 桩要跟着代码用的 API 走，不给业务代码加判空掩盖。 */
+    play: () => Promise.resolve(), pause() {}, load() {},
     offsetParent: null, offsetWidth: 0, offsetHeight: 0,
     textContent: '', innerHTML: '', value: '', hidden: false, disabled: false,
   };
