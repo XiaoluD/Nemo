@@ -228,6 +228,22 @@ test('epgDayLabel 支持昨天/前天（过去 7 天回看）', () => {
   assert.ok(epgDayLabel(0).startsWith('今天 '));
 });
 
+test('节目指南分类下拉只列清单里真实存在的分类（不再出现空的「央视」）', () => {
+  // 2026-12-27 用户反馈：节目指南选分类后「0 个频道 / 该分类暂无节目单」。
+  // 根因：下拉选项来自写死的 CATS，而内置清单的分组叫「央视频」——「央视」永远为空，
+  // 「央视频」反而选不到。现在选项由 guideCatList() 按聚合结果（categoryOrder）生成。
+  const guideCatList = g('guideCatList');
+  ctx.evalIn("state.aggregated = [{ name: 'CCTV1综合', cat: '央视频' }, { name: '湖南卫视4K', cat: '卫视' }, { name: '荆门新闻综合', cat: '地方台' }, { name: 'CGTN英语', cat: '海外频道' }]; state.customCats = new Set();");
+  const out = Array.from(guideCatList());
+  assert.ok(out.includes('央视频'), '真实分类「央视频」必须可选');
+  assert.ok(out.includes('卫视'));
+  assert.ok(out.includes('地方台'));
+  assert.ok(out.includes('海外频道'));
+  assert.ok(!out.includes('央视'), '不存在的「央视」不能出现在下拉里');
+  assert.ok(!out.includes('收藏') && !out.includes('最近观看'), '临时快捷分类不进节目指南');
+  assert.strictEqual(new Set(out).size, out.length, '分类不重复');
+});
+
 test('catchupUrl 按模板替换起止时间', () => {
   const catchupUrl = g('catchupUrl');
   const ch = { url: 'http://live.example/cctv1.m3u8?channel=cctv1' };

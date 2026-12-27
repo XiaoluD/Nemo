@@ -160,6 +160,9 @@ function listModel(qRaw) {
       fav: isFav(a.cat, a.name),
       meta,
       pct,
+      // 频道列表的「回看」标识（2026-12-27 用户要求）：与节目指南已播块的角标同一判定，
+      // 能回看的台（央视频 17 套 + 清单声明且探测通过的源）在频道卡片上挂一枚小胶囊
+      replay: typeof catchupReplayable === 'function' ? catchupReplayable(pick.ch) === true : false,
       ch: pick.ch,
       src: pick.src,
     });

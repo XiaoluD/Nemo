@@ -1026,6 +1026,22 @@ body.compact .chan { padding: 4px 10px; }
      会把分组行挤短。 */
 .meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .meta-row .meta { min-width: 0; }
+/* 频道列表的「回看」标识（2026-12-27 用户要求）：能回看的台在节目名后挂一枚小胶囊。
+   与节目指南已播块的 .eg-re 同一套视觉（品牌浅底 + 品牌字 + 600 字重 + micro 字号）；
+   flex:none 不参与压缩，标题过长时截断的是左侧 .meta。 */
+.re-chip {
+  flex: none;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-brand);
+  background: var(--color-brand-soft);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.chan.on .re-chip { color: var(--chan-on-ink); opacity: .9; }
+.chans.grid-mode .re-chip { display: none; }
 
 .live-chip {
   position: absolute;
