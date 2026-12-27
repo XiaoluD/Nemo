@@ -1,7 +1,7 @@
 ---
 area: playback
 type: feature
-since: v2.1.6
+since: v2.1.7
 ---
 
 央视频回看：CCTV1–10、CCTV14–17、CCTV4K / 16 4K / 8K 共 17 套支持最近 7 天回看，节目单与节目指南里点已播节目就能看整档。

@@ -1,7 +1,7 @@
 ---
 area: playback
 type: feature
-since: v2.1.6
+since: v2.1.7
 ---
 
 播放中锁屏 / 休眠自动暂停与停播，唤醒解锁后自动续播并恢复回看进度。
