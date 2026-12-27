@@ -270,6 +270,26 @@ function bindAll() {
 
   $('video').addEventListener('play', () => { setPauseUI(false); pbWake(); });
 
+  // 回看进度条（2026-12-27）：拖动中只预览时间（replayDrag 置位，轮询不回写滑块），
+  // 松手（change）才发 seek —— 拖一下就跨桥 seek 一次，连续拖动不会把 mpv 拖到卡。
+  // 键盘调范围条同样触发 input + change，逻辑一致。滑块 0..10000 是千分比。
+  const seekRange = $('seekRange');
+  if (seekRange) {
+    seekRange.addEventListener('input', () => {
+      if (!(replayDur > 0)) return;
+      replayDrag = true;
+      replayPaint((Number(seekRange.value) / 10000) * replayDur);
+      pbWake();
+    });
+    seekRange.addEventListener('change', () => {
+      if (!(replayDur > 0)) { replayDrag = false; return; }
+      const sec = (Number(seekRange.value) / 10000) * replayDur;
+      replayDrag = false;
+      replaySeekTo(sec);
+      pbWake();
+    });
+  }
+
   $('vol').addEventListener('input', (e) => { applyVolume(+e.target.value || 0, true); pbWake(); });
 
   $('volico').addEventListener('click', (e) => { e.stopPropagation(); toggleMute(); });

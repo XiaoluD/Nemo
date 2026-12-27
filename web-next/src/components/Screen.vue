@@ -65,6 +65,17 @@
        实心而不是描边：20px 下 1.8 描边的细节会糊成一团，标准播放器（YouTube / IINA /
        QuickTime）在两个传输键上都是实心块。 -->
   <div class="playbar" id="playbar">
+    <!-- 回看进度条（2026-12-27）：只在播放回看（节目标题栏/节目指南里点已播节目）时出现，
+         hidden 由 10-mpv-pip 的 replayBarReset / replayBarHide 翻转，读数由 replayPaint 写。
+         绝对定位在 .playbar 顶部的 30px 渐变留白里：不参与下方按钮的 flex 排布，
+         按钮位置一个像素都不动；.playbar 的定位/影院让位/TV 隐藏/pb-idle 淡出自动沿用。
+         保持本组件「全静态」约束（不引 ref），所以这里只有骨架，值是命令式写进去的。 -->
+    <div class="seekbar" id="seekbar" hidden>
+      <span class="seek-t" id="seekCur">0:00</span>
+      <input class="seek-range" id="seekRange" type="range" min="0" max="10000" step="1" value="0"
+        aria-label="回看进度" title="拖动调节回看进度">
+      <span class="seek-t" id="seekDur">--:--</span>
+    </div>
     <button id="pause" class="ctl" disabled title="暂停 / 继续（空格）" aria-label="暂停">
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/><rect x="13.2" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/></svg>
     </button>

@@ -1417,6 +1417,28 @@ html.native .nowbar { position: relative; z-index: 1; }
 .playbar #volico:hover { background: rgba(255,255,255,.16); color: var(--color-ink-inv); }
 .playbar .volwrap.muted #volico { color: var(--color-danger); }
 .playbar #vol { width: 74px; accent-color: rgba(255,255,255,.95); }
+/* 回看进度条（2026-12-27）：回放节目时可拖动的进度条 + 两侧时间读数。
+   绝对定位在 .playbar 顶部 30px 的渐变留白里：不参与下方按钮的 flex 排布（按钮像素不动），
+   又天然沿用 .playbar 的定位 / 影院布局左让位 / TV 布局隐藏 / pb-idle 淡出，不用各写一遍。
+   hidden 要显式压回 display:none —— 上面的 display:flex 会把 UA 的 [hidden] 规则盖掉。 */
+.playbar .seekbar {
+  position: absolute;
+  left: 14px; right: 14px; top: 3px;
+  display: flex; align-items: center; gap: 8px;
+  height: 22px;
+  color: rgba(255,255,255,.88);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+}
+.playbar .seekbar[hidden] { display: none; }
+.playbar .seekbar .seek-t {
+  flex: 0 0 42px; text-align: center; user-select: none;
+}
+.playbar .seekbar .seek-range {
+  flex: 1; min-width: 0; height: 4px; margin: 0;
+  accent-color: rgba(255,255,255,.95);
+  cursor: pointer;
+}
 body.pb-idle .playbar:not(:focus-within) { opacity: 0; pointer-events: none; }
 body.fs-mode .nowbar { display: none; }
 .nowbar {

@@ -89,6 +89,28 @@ test('EPG 名称对照：地方台别名把节目注册到清单频道名下（2
   assert.strictEqual(m3.has('宜昌三峡综合'), false);
 });
 
+/* ---------- 回看进度条（2026-12-27） ---------- */
+
+test('回看进度条：回看地址判定与时间读数', () => {
+  const replayIsUrl = g('replayIsUrl');
+  const replayClock = g('replayClock');
+  // 只有带 playbacktime 的央视频回看清单地址才显示进度条；直播与普通地址不显示
+  assert.strictEqual(replayIsUrl('http://127.0.0.1:5000/cctv1.m3u8?playbacktime=1798344600&playbackend=1798345200'), true);
+  assert.strictEqual(replayIsUrl('http://127.0.0.1:5000/cctv1.m3u8'), false);
+  assert.strictEqual(replayIsUrl('/cast/cctv1.m3u8'), false);
+  assert.strictEqual(replayIsUrl(''), false);
+  assert.strictEqual(replayIsUrl(null), false);
+  // 不足 1 小时 m:ss，跨小时 h:mm:ss；负数/NaN 归零
+  assert.strictEqual(replayClock(0), '0:00');
+  assert.strictEqual(replayClock(59), '0:59');
+  assert.strictEqual(replayClock(61), '1:01');
+  assert.strictEqual(replayClock(3599), '59:59');
+  assert.strictEqual(replayClock(3600), '1:00:00');
+  assert.strictEqual(replayClock(21600), '6:00:00');
+  assert.strictEqual(replayClock(-5), '0:00');
+  assert.strictEqual(replayClock(NaN), '0:00');
+});
+
 /* ---------- 清晰度标签 ---------- */
 
 test('qualTag 提取清晰度标记', () => {
