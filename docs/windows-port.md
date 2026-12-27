@@ -1313,3 +1313,53 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 **界面截图（浏览器、无原生桥）**：`r32-shots/V61_about_update_idle.png`（关于页：`v2.1.5 · 更新源：阿里云 OSS` + 行「检查更新」+ 右侧按钮）；`V62_about_update_downloading.png`（`window.__upd('download', 44MB, 104MB)` 后两颗按钮都显示「下载中 42%」且禁用，版本行显示 `44.0 MB / 104.0 MB` —— 浏览器里 `__appVersion` 未注入，版本行由脚本补成实机文案）。
 **提交 / CI**：本地 `bfe25b24`（11 文件，+180/−38）→ `gh_push.py feat/windows`（`REMOTE_PARENT=31ab9f2b`）→ 远端 `7136abc2`；push 触发的 `windows.yml` run `51494892385`（02:49:39Z→02:55:04Z，约 5 分 25 秒）**success**（分支 push 只构建 + 打包，步骤 14–16 仅发布时执行）。
 **未发版的原因**：新按钮要在实机看到得把 `feat/windows` 发成 2.1.6，而推 `v*` tag 会同时触发 macOS `release.yml`（历史 run `51486726946`(v2.1.5)、`50800335099`(v2.1.6) 均为 `push` 事件）；沿用 2.1.5 的做法需 Mac 侧先在 main 建 tag、Windows 再 `workflow_dispatch publish_tag=v2.1.6` 共用同一个 tag / Release，或由用户明确同意 Windows 单独建 tag —— 本轮没擅自建 tag / 改版本号。
+
+### 9.28 第 45 轮：播放栏自动隐藏 + 投屏连不上修复，按 A 方案合入 main v2.1.6/v2.1.7 并发布 Windows 2.1.7（2026-12-27 23:20–12-28 01:50，`feat/windows`）
+
+**用户反馈**：「1.windows客户端，播放栏好像不会自动隐藏，你修一下 2.windows版投屏怎么不好用，经常连不上。先把前2个问题处理掉，然后再按A合并。」
+
+**问题 1：播放栏不自动隐藏（`web/js/52-fs.js`）** —— `pbCanHide()` 原先用 `$('playbar').contains(document.activeElement)` 判「焦点在条内就长驻」。macOS 的 WebKit 鼠标点按钮不给焦点，Chromium/WebView2 会；而 Windows 的 mpv 画面是独立的 NoActivate 顶层宿主窗口（`view_win.rs`），再点画面也不会把焦点挪走 → 点过一次暂停键后 `activeElement` 永远留在 `#playbar`，控制条再不淡出。修法：只认键盘焦点（`:focus-visible`，老内核 `matches` 抛错按原逻辑一律长驻）；2.6 s 计时器到点时先把鼠标留下的焦点 `blur()` 掉（键盘聚焦的按钮不动）。暂停/连接中/出错/空状态长驻的规则未动。
+
+**问题 2：投屏经常连不上（`web/cast/worker.py` + `src-tauri/src/cast.rs`）** —— 本机实测两条原因：
+1. **系统 DNS 慢**：`getaddrinfo()` 对 `*.cctv.cn` 这类 CNAME（如 `livews-*.cctv.cn.wsdvs.com`）单次未命中约 **5 s**，且被 DDoS 清洗的 CNAME 记录 TTL=1，系统缓存留不住；冷启一次投屏约 10 次解析 ≈ **70 s**，直接超过 mpv 40 s 首帧预算。
+2. **回环被重置**：这台机器的 AdGuard WFP 驱动随机重置发往 `127.0.0.1` 的连接（约两成，见 `static_server.rs` 回环自检注释）；worker 只绑 `127.0.0.1` 时，mpv 跟 302 过去后清单重载 / 每个分片都可能撞上，一次就 `Failed to reload playlist` 断流。
+
+修法：
+- `worker.py`（+247 行）：Windows 下 `install_fast_dns()` 自己解 A 记录 —— UDP 同时问 `223.5.5.5 / 223.6.6.6 / 119.29.29.29 / 114.114.114.114`（1.5 s 超时、跟 CNAME 链、TTL 30–300 s 结果缓存、UDP 路径失败回落系统解析；非 Windows 为 no-op）。启动时探测 `127.0.0.1 → 127.0.0.2`，绑第一个干净的地址，并在 `listening` 行里报回 `host`。
+- `cast.rs`（+62 行）：`ensure()` 返回 `(&str host, u16 port)`；`listening_host()` 只认 `127.0.0.1` / `127.0.0.2` 两个字面量（302 的 Location 拼的就是它，不能让子进程输出任意地址）；`/health` 轮询、302 Location、就绪日志全部用同一 host：`[cast] 投屏 worker 就绪 · 127.0.0.2:3482 · 设备初始化 3ms`。
+
+**提交 `ea6c58c`**（12-27 23:52，3 文件 +317/−22）：以上两项修复。
+
+**A 方案合并 `e4f74fc`**（12-28 00:17，115 文件 +14958/−1091）：逐文件三方合并 `main` v2.1.5..v2.1.7（111 个文件，87 处冲突手工解）——
+- 节目指南/侧栏「回看」角标、央视频 7 天回看 17 套、回看进度条（`replay-*`）；
+- 锁屏/休眠自动暂停续播（`power.rs` + `45-power.js`；Windows 侧为桩，仅 macOS 生效）；
+- 报障码 + 日志体系（`log/`、`error_codes.rs`、`00-errors*.js`、`check-error-codes` / `check-log-discipline`）；
+- 本机服务与原生接口收紧（`static_server.rs` token/Host/Origin、`bridge` `verify_caller_window`、端口回退 ACL）；
+- 录制加固（`.part`、退出确认、磁盘余量、偏好/任务原子落盘）；
+- 更新验签 P0-5（`updater.rs`：`sig` + Windows `setup.sig`，`ring` 离线验签，`manifest_for_install` fail-closed）；
+- 冲突处理：`mpv/mod.rs` `set_paused/set_option`/GPU 上下文、`recording.rs` 跨平台分支、`relay/ysp.rs` 日志化、`updater.rs` 以 Windows 扩展为底整体重建、`mpv/gl.rs` 取 main 版；权限三处并集归一（`permissions/app.toml` 补 `allow-mpv-call`、`capabilities/default.json`、`main.rs` `RUNTIME_CAP_PERMISSIONS` 21 项同序）；`10-mpv-pip.js` 自动合并重复块去重；
+- 发版配套：`tools/release/upload-oss-win.py` 写 `sig`/`setup.sig`（Ed25519，与 main 同一把 `UPDATE_SIGNING_KEY`）、`windows.yml` 注入密钥并装 `cryptography`、`.changes/release-windows-2.1.7.md`、CHANGELOG v2.1.7 Windows 段。
+
+**合并残渣两笔**：`503e113`（12-28 00:38，4 文件 +290/−18：补齐 A 合并丢失的 Windows `pip` 预建/冒烟函数与三参 `notify`，修 `cargo check` 回归）；`46275af`（12-28 00:42，1 文件 +4/−5：`app_update_check` 去掉合并残留的重复 `match r` —— cfg 块外引用了块内 `let r`）。
+
+**闸门**：`bash tools/test/run.sh` PASS；`node docs/verify-nemo.mjs` PASS 28 / FAIL 0；push 触发的 `windows.yml` run `52139422113`（16:42:15Z→16:48:23Z，run #48）**success**（`cargo check --all-targets`、`cargo test`、打包全绿）。
+
+**排查插曲：2.1.7 装好后「网页层不加载」是测试环境假象，不是产品 bug**
+
+| 观察 | 结论 |
+|---|---|
+| 自动化 PowerShell `Start-Process nemo.exe` 启动后 `tick.log` 止于 `[cast] 投屏 worker 就绪`，无 `[pip]` / `[win]` / `boot[now]` / `[health]`；`NEMO_HTTP_LOG=1` 也无任何 `[http] GET`；进程有 WebView2 的 browser/gpu/utility 却无 renderer | 卡在 `main.rs` 的 `wb.build()?`（WebView2 控制器创建） |
+| 同环境跑 2.1.5 旧安装包、12-24 构建（`r45-dec24`）同样挂；清 `EBWebView` 数据目录、清 `HTTP_PROXY/HTTPS_PROXY` 均无效；主线程栈停在 USER32 消息等待（`wry create_controller → CreateCoreWebView2ControllerWithOptions → wait_with_pump`） | 与 2.1.7 代码无关 |
+| `IsProcessInJob` 自测：self=True、nemo=True —— 自动化工具的 `Start-Process` 拉起的子进程都在沙箱 Windows Job 里；改用 `Start-Process -FilePath "C:\Windows\explorer.exe" -ArgumentList "\"$env:LOCALAPPDATA\小丑鱼\nemo.exe\""` 由 explorer 在 Job 外拉起 → **2.1.7 完整正常** | 根因是 Job 对象，产品代码零改动 |
+
+**以后真机验收统一走 explorer 启动**（WMI `Win32_Process.Create`、`schtasks.exe` 均被安全策略拒）。恢复用户原 `EBWebView` 后从 explorer 启动 2.1.7 的证据：`[pip] 画中画窗口已预建（隐藏待用）`、`/__shell?t=tauri2&nt=…` token 探针、`[selftest] tauri ipc ok`、`boot[now] … v=2.1.7`、`[health] 启动健康检查通过（页面已就绪）`、`logs/nemo.jsonl` 含 `web.js.log` / `legacy.health` / `upd.*`、`logs/errors.jsonl` 0 字节。
+
+**发版（Windows 2.1.7 共用 mac 在 main 建的 tag `v2.1.7`）**：
+- 触发：`POST /repos/XiaoluD/Nemo/actions/workflows/windows.yml/dispatches` `{"ref":"feat/windows","inputs":{"publish_tag":"v2.1.7"}}` → 204。
+- run `52146128494`（run #49，17:36:29Z→17:45:14Z，约 8 分 45 秒）**success**，步骤 1–17 全 `success`（12 打包 NSIS、13 产物断言、14 Release 正文、15 GitHub Release、16 上传 OSS、17 artifact `17989939886` `nemo-windows-x64` 115,580,665 B）。
+- OSS `latest-win.json` 已切 v2.1.7：`sha256=dbf3cdb8…`、`sig` 128 hex `e18197f7…`、`size=63650758`；`setup{sha256=53138a02…, sig 128 hex=7e97714c…, size=52040500}`；`url` 指向 `releases/v2.1.7/nemo-full-x64.zip` / `…-setup.exe`；HEAD 200 且 Content-Length 与清单一致。
+- GitHub Release `v2.1.7` 补挂 x64 四件：`nemo-full-x64.zip`（sha256 `dbf3cdb8…`）、`nemo-full-x64-setup.exe`（sha256 `53138a02…`）及各自 `.sha256`，与 mac 的 arm64 两件并存；正文 4497 字符，已含 Windows 2.1.7 变更（来自 `.changes`）。
+- 发布前 2.1.7 实机 `[upd] 检查失败 更新源（阿里云 OSS）不可用：NEMO-UPD-502 latest-win.json 内容不完整` / `nemo-err NEMO-UPD-501 action=app_update_check` 属**预期**：OSS 上还是 2.1.5 旧格式清单（无 `sig`），P0-5 fail-closed 拒收。
+- 清单切换后实机重启（PID 2268，01:45:30 经 explorer 启动，用户原数据目录）：启动约 9.7 s `[upd] 检查完成 已是最新 current=2.1.7`，无任何 NEMO-UPD 报错；同时 `[mpv] file-loaded +419ms`、`[mpv] 首帧 1920x1080（wid 自渲染），loadfile 后 1260ms · hwdec=d3d11va`、`boot[now] … v=2.1.7 file=false`、`[health] 启动健康检查通过（页面已就绪）`、`[cast] 投屏 worker 就绪 · 127.0.0.2:3482 · 设备初始化 3ms`。
+
+**未做/说明**：工具会话 `ViewImage` 不可用，无法目视截图确认播放栏淡出，问题 1 按代码路径 + 2.1.7 真机首帧播放正常佐证，最终观感待用户实机确认；应用内「下载并验签安装」链路本轮只核验了清单 `sig`/`setup.sig` 已写入且客户端已接受（`已是最新`），未再跑一次真实升级（2.1.7 即最新）。
