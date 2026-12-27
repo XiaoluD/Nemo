@@ -288,7 +288,7 @@ function openGuide(opts) {
   egCloseSettingsView();          // 视图互斥：设置视图开着先收起（GUIDE-VIEW）
   $('epgGridScrim').hidden = false;
   egApplyView(true);
-  if (!(EG.day >= 0 && EG.day <= 6)) EG.day = 0;
+  if (!(EG.day >= -7 && EG.day <= 6)) EG.day = 0;
   // AI 栏：显式 opts.ai 优先并持久化；否则按上次保存的展开态
   if (opts.ai != null) guideApplyAiCol(!!opts.ai, opts.ai !== settings.guideAiCol);
   else guideApplyAiCol(settings.guideAiCol !== false, false);
@@ -425,7 +425,7 @@ function guideReveal(channel, start, stop, title, flash) {
     const t0 = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime();
     const ds = new Date(start);
     const shift = Math.round((new Date(ds.getFullYear(), ds.getMonth(), ds.getDate()).getTime() - t0) / 86400000);
-    if (shift >= 0 && shift <= 6 && shift !== EG.day) {
+    if (shift >= -7 && shift <= 6 && shift !== EG.day) {
       EG.day = shift;
       renderEpgGrid();
       hit = guideFindInRows(channel, start);

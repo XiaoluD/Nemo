@@ -171,6 +171,35 @@ test('buildM3U 生成的清单能被 parseM3U 读回（往返一致）', () => {
 
 /* ---------- 回看模板 ---------- */
 
+test('yspCatchupSlug：央视频 7 天回看台号识别（2026-12-27）', async () => {
+  const c = load();
+  const slugOf = c.get('yspCatchupSlug');
+  c.evalIn('hasEmbeddedPlayer = true');
+  // 投屏线路直接命中
+  assert.strictEqual(slugOf({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8' }), 'cctv1');
+  assert.strictEqual(slugOf({ name: 'CCTV5+体育赛事', url: '/cast/cctv5p.m3u8' }), 'cctv5p');
+  // 当前走 /ysp/ 中继时，同频道聚合里的投屏线路也能回看
+  c.evalIn("state.aggregated = [{ name: 'CCTV2财经', items: [{ ch: { url: '/cast/cctv2.m3u8' } }, { ch: { url: '/ysp/cctv2.m3u8' } }] }]");
+  assert.strictEqual(slugOf({ name: 'CCTV2财经', url: '/ysp/cctv2.m3u8' }), 'cctv2');
+  // 被版权方拦的台（CCTV11）与 CGTN 六套不进回看名单
+  assert.strictEqual(slugOf({ name: 'CCTV11戏曲', url: '/cast/cctv11.m3u8' }), '');
+  assert.strictEqual(slugOf({ name: 'CGTN英语', url: '/cast/cgtn.m3u8' }), '');
+  // 直连线路按台名兜底
+  assert.strictEqual(slugOf({ name: 'CCTV1综合', url: 'https://example.com/live.m3u8' }), 'cctv1');
+  // 回看能力判定：名单内直接为真，不依赖通用回看模板（老源全是 catchup="none"）
+  const supported = await c.get('catchupSupported')({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8', catchup: 'none' });
+  assert.strictEqual(supported, true);
+  c.evalIn('hasEmbeddedPlayer = false');
+  assert.strictEqual(slugOf({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8' }), '');
+});
+
+test('epgDayLabel 支持昨天/前天（过去 7 天回看）', () => {
+  const epgDayLabel = g('epgDayLabel');
+  assert.ok(epgDayLabel(-1).startsWith('昨天 '));
+  assert.ok(epgDayLabel(-2).startsWith('前天 '));
+  assert.ok(epgDayLabel(0).startsWith('今天 '));
+});
+
 test('catchupUrl 按模板替换起止时间', () => {
   const catchupUrl = g('catchupUrl');
   const ch = { url: 'http://live.example/cctv1.m3u8?channel=cctv1' };

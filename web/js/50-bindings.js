@@ -220,7 +220,7 @@ function bindAll() {
 
   $('retry').addEventListener('click', () => {
     if (!state.current) return;
-    setOverlay('正在重试…', state.current.url, false);
+    setOverlay('正在重试…', state.current.liveUrl || state.current.url, false);
     resetPlayer();
     enablePause(true);
     stateW.yspRetried(null);   // 手动重试也给中继线路一次自动重连额度（与 playChannel 对齐）

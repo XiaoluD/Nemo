@@ -100,9 +100,9 @@ async function loadEpg(force) {
     });
   }
   // 内存裁剪：XMLTV 全量约 7 天 × 116 频道，数万条节目对象常驻 JS 堆。
-  // 节目单面板（整档渲染 + 已播回看）最多用到现在往前 12 小时，
-  // 预约/录制对齐用的也是近几天 → 过滤到 [now-12h, now+6d]，堆减一半以上。
-  const keepFrom = Date.now() - 12 * 3600 * 1000;
+  // 节目单面板/节目指南要支持「过去 7 天回看」（央视频回看可回溯 7 天），
+  // 过滤窗口放宽到 [now-7d, now+6d]（fanmingming 源本身就带过去 7 天节目）。
+  const keepFrom = Date.now() - 7 * 24 * 3600 * 1000;
   const keepTo = Date.now() + 6 * 24 * 3600 * 1000;
   map.forEach((list, key) => {
     list.sort((a, b) => a.start - b.start);

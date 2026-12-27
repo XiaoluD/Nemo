@@ -273,6 +273,12 @@ window.__mpv = function (kind, text, code) {
     mpvOn = false;
     stopMpvRectWatch();
     $('pause').disabled = true;
+    const replayUrl = state.current ? resolvePlayUrl(state.current.url) : '';
+    // 回看是整档节目的 VOD 清单，播到结尾收到 EOF 是正常结束，不能提示「这个台没有新数据了」
+    if (/[?&]playbacktime=/.test(replayUrl)) {
+      setOverlay('回看结束', '这档节目已播完，可以换台或继续回看别的节目。', false, null, true);
+      return;
+    }
     // 直播没有「播完」这回事：中继线路收到 EOF，是中继回退链给了一段非清单文本
     // （v1.8.x 裸 302 到远程中继时，远程被风控会回 200+错误文本，mpv 当清单解析
     // 失败按流结束处理，2026-12-03 用户截图实锤）。和 fail 一样自动补一枪，

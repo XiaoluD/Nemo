@@ -22,6 +22,40 @@ function channelSupportsCatchup(ch) {
   return (state.playlistMeta && state.playlistMeta.catchup) === 'append';
 }
 
+/* ---------- 央视频 7 天回看（2026-12-27） ----------
+ * 央视频投屏 worker（web/cast/worker.py）的 /cast/<台>.m3u8 接 ?playbacktime=<起>&playbackend=<止>
+ * 就能回看过去 7 天：worker 向 bkliveinfo 换时移地址，再把分片序号外推拼成整档节目的 VOD 清单。
+ * 只列实测可回看的 17 台——CCTV11/12/13 与 CGTN 六套被版权方拦（iretcode 12），不进名单；
+ * CCTV10 偶发时段限制，由 worker 返回中文原因、播放层预检时直接提示。
+ * 回看只在 App 内嵌内核（hasEmbeddedPlayer）下可用：网页版没有 /cast 本地 worker。 */
+const YSP_CATCHUP_SLUGS = new Set([
+  'cctv1', 'cctv2', 'cctv3', 'cctv4', 'cctv5', 'cctv5p', 'cctv7', 'cctv8', 'cctv9', 'cctv10',
+  'cctv14', 'cctv15', 'cctv16', 'cctv17', 'cctv4k', 'cctv164k', 'cctv8k',
+]);
+
+/* 频道 → 央视频回看台号（不能回看返回空串）：
+ *   ① 当前线路就是 /cast/<台>.m3u8；② 同频道聚合里的投屏线路（/ysp/ 中继或直连源在播时也能回看）；
+ *   ③ 按台名兜底（CCTV1综合 / CCTV5+体育赛事 / CCTV4K…）。 */
+function yspCatchupSlug(ch) {
+  if (!ch || typeof hasEmbeddedPlayer === 'undefined' || !hasEmbeddedPlayer) return '';
+  const castSlug = (u) => {
+    const m = /^\/cast\/([a-z0-9]+)\.m3u8$/i.exec(String(u || '').split('?')[0]);
+    return m && YSP_CATCHUP_SLUGS.has(m[1]) ? m[1] : '';
+  };
+  const direct = castSlug(ch.url);
+  if (direct) return direct;
+  const entry = (state.aggregated || []).find((a) => normName(a.name) === normName(ch.name));
+  if (entry) {
+    for (const it of entry.items || []) {
+      const slug = it && it.ch && castSlug(it.ch.url);
+      if (slug) return slug;
+    }
+  }
+  const alias = epgAlias(ch.tvgId || ch.name) || epgAlias(ch.name);
+  const slug = alias === 'cctv5+' ? 'cctv5p' : alias;
+  return YSP_CATCHUP_SLUGS.has(slug) ? slug : '';
+}
+
 /* 回看能力探测：清单头声明 append 不代表回放端真支持。
  * 实测 akira relay 会忽略 playbackbegin/playseek，直接回直播清单 —— 用一次请求验证：
  * 返回清单首片时间贴近请求起点（±3 分钟）才算真回看，结果缓存 24 小时 */
@@ -52,6 +86,8 @@ async function probeCatchup(ch) {
 }
 
 async function catchupSupported(ch) {
+  // 央视频回看由内置 worker 保证（名单内的台 7 天可用），不走通用探测
+  if (yspCatchupSlug(ch)) return true;
   if (!channelSupportsCatchup(ch)) return false;
   if (catchupProbe !== null) return catchupProbe;
   catchupProbe = await probeCatchup(ch);

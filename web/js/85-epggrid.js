@@ -15,7 +15,7 @@
 
 const EG = {
   open: false,
-  day: 0,        // 0=今天 … 6（XMLTV 预载窗口）
+  day: 0,        // 0=今天；-7..-1=过去 7 天（回看），1..6（XMLTV 预载窗口）
   zoom: 0,       // 0=粗粒度 3px/min（约8h视野），1=细粒度 6px/min（约4h视野）
   rows: [],      // [{a, pick, list}]
   pxPerMin: 2,
@@ -43,7 +43,8 @@ function egDayRange() {
 }
 
 function egDayText() {
-  return EG.day === 0 ? '今天' : EG.day === 1 ? '明天' : epgDayLabel(EG.day);
+  return EG.day === 0 ? '今天' : EG.day === 1 ? '明天'
+    : EG.day === -1 ? '昨天' : epgDayLabel(EG.day);
 }
 
 /* 视图态（GUIDE-VIEW，2026-12-16）：与设置视图（SET-VIEW 的 body.settings-view）同构 ——
@@ -378,8 +379,7 @@ function egShowDetail(start, stop, title, rowIdx) {
   const q = (id) => det.querySelector('#' + id);
   if (q('egReplay')) q('egReplay').addEventListener('click', () => {
     closeEpgGrid();
-    playChannel(Object.assign({}, ch, { url: catchupUrl(ch, start, stop) }), row.pick.src, true);
-    setOverlay('回看中', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
+    startReplay(ch, start, stop, row.pick.src);
   });
   if (q('egBook')) q('egBook').addEventListener('click', (e) => {
     if (egIsBooked(ch.name, start)) return;   // 已预约：不重复弹「已有预约」
@@ -415,7 +415,7 @@ function egShowDetailBySel(channel, start) {
 
 /* 日期/缩放/回到现在的公共动作：旧版工具条与工作区工具条共用（88 直接调这些函数） */
 function egDayShift(delta) {
-  EG.day = Math.min(6, Math.max(0, EG.day + delta));
+  EG.day = Math.min(6, Math.max(-7, EG.day + delta));
   const lbl = $('egDayLabel');
   if (lbl) lbl.textContent = egDayText();
   renderEpgGrid();

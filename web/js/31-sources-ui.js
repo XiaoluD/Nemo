@@ -156,7 +156,7 @@ function listModel(qRaw) {
       cat: a.cat,
       logo: a.logo || '',
       fallback: a.fallbackLogo || '',
-      playing: !!(state.current && a.items.some((it) => it.ch.url === state.current.url)),
+      playing: !!(state.current && a.items.some((it) => it.ch.url === (state.current.liveUrl || state.current.url))),
       fav: isFav(a.cat, a.name),
       meta,
       pct,
@@ -202,7 +202,7 @@ function listModel(qRaw) {
 
   let now = null;
   if (state.current && !q) {
-    const curUrl = state.current.url;
+    const curUrl = state.current.liveUrl || state.current.url;   // 回看中也要认出原频道
     const a = state.aggregated.find((x) => x.items.some((it) => it.ch.url === curUrl));
     if (a) {
       const np = state.epg ? nowProgram(state.current) : null;
@@ -262,7 +262,7 @@ function renderChannelList() {
 function nowCat() {
   const ch = state.current;
   if (!ch) return '';
-  const agg = state.aggregated.find((a) => a.items.some((it) => it.ch.url === ch.url));
+  const agg = state.aggregated.find((a) => a.items.some((it) => it.ch.url === (ch.liveUrl || ch.url)));
   return agg ? agg.cat : (ch.group || '');
 }
 

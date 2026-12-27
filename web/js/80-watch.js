@@ -225,7 +225,7 @@ function watchRenderFollow() {
     if (labelCount[label]) { labelCount[label] += 1; label += ' ' + labelCount[label]; }
     else labelCount[label] = 1;
     const b = document.createElement('button');
-    b.className = 'watch-route' + (state.current && state.current.url === it.ch.url ? ' on' : '');
+    b.className = 'watch-route' + (state.current && (state.current.liveUrl || state.current.url) === it.ch.url ? ' on' : '');
     b.textContent = label;
     b.title = '切换到「' + it.src.name + '」的线路：' + it.ch.url;
     b.addEventListener('click', () => {
