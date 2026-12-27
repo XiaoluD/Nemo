@@ -17,21 +17,41 @@ function fsWake() {
 }
 
 /* ---------- 画面内控制条自动隐藏（.playbar → body.pb-idle，2.6s 同节奏） ----------
-   淡出必须同时满足：正在播 + 无状态浮层 + 无抽屉 + 焦点不在条内。
-   暂停/连接中/出错/空状态时控制条长驻——通用播放器惯例，暂停键永远点得到。 */
+   淡出必须同时满足：正在播 + 无状态浮层 + 无抽屉 + 键盘焦点不在条内。
+   暂停/连接中/出错/空状态时控制条长驻——通用播放器惯例，暂停键永远点得到。
+   2026-12-27 Windows：鼠标点过的按钮在 Chromium/WebView2 上会留下焦点（macOS 的 WebKit
+   点按钮不聚焦，所以 mac 上没这毛病），而 Windows 的 mpv 画面是独立的 NoActivate 顶层
+   宿主窗口（view_win.rs），再点画面不会把焦点挪走 —— 于是「点过一次暂停键」之后
+   activeElement 永远留在 #playbar 里，控制条再不淡出。修法：只认键盘焦点
+   （:focus-visible）；计时器到点时先把鼠标留下的焦点 blur 掉（键盘聚焦的按钮不动）。 */
 let pbIdleTimer = null;
+
+function pbFocusVisible(el) {
+  try { return el.matches(':focus-visible'); } catch (e) { return true; } // 老内核：按原逻辑一律长驻
+}
+
+function pbPlaying() {
+  return mpvOn ? !mpvPaused : (!$('video').paused && !$('video').ended);
+}
 
 function pbCanHide() {
   if (!$('overlay').classList.contains('hide')) return false;      // 空状态 / 连接中 / 出错（浮层兜底）
   if (anyDrawerOpen()) return false;                               // 抽屉开着：用户在操作
-  if ($('playbar').contains(document.activeElement)) return false; // 焦点在控制条内（键盘可达性）
-  return mpvOn ? !mpvPaused : (!$('video').paused && !$('video').ended);
+  const ae = document.activeElement;
+  if (ae && $('playbar').contains(ae) && pbFocusVisible(ae)) return false; // 键盘焦点在控制条内（键盘可达性）
+  return pbPlaying();
 }
 
 function pbWake() {
   document.body.classList.remove('pb-idle');
   clearTimeout(pbIdleTimer);
-  pbIdleTimer = setTimeout(() => { if (pbCanHide()) document.body.classList.add('pb-idle'); }, 2600);
+  pbIdleTimer = setTimeout(() => {
+    const ae = document.activeElement;
+    if (pbPlaying() && ae && $('playbar').contains(ae) && !pbFocusVisible(ae)) {
+      try { ae.blur(); } catch (e) {}   // 鼠标点出来的焦点不算「人在条内」；CSS 的 :focus-within 也跟着放行
+    }
+    if (pbCanHide()) document.body.classList.add('pb-idle');
+  }, 2600);
 }
 
 /* ---------- 播放器全屏：**窗口状态是唯一事实来源**（2026-12-13 重做） ----------

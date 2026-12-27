@@ -7,16 +7,22 @@
 //!
 //! 这里只做三件事，**不代理分片**：
 //!   1. 懒启动：第一次有人要 `/cast/<台>.m3u8` 才 `python3 -B web/cast/worker.py <data>`，
-//!      读它 stdout 第一行 `{"kind":"listening","port":N}`（冷启 10~15 秒）。
+//!      读它 stdout 第一行 `{"kind":"listening","port":N,"host":"…"}`（冷启几秒）。
 //!   2. 302 跳转：worker 自己会按请求的 Host 头把清单里的分片地址写成
-//!      `http://127.0.0.1:<worker端口>/proxy.ts?=…`（base64 的签名上游地址），mpv 直接去
+//!      `http://<host>:<worker端口>/proxy.ts?=…`（base64 的签名上游地址），mpv 直接去
 //!      worker 循环回环端口取分片即可，Rust 侧一个字节都不用搬。
 //!   3. 兜底：worker 空闲约 3 分钟会自行退出；下次请求发现子进程没了就重拉，失败退避 15 秒。
+//!
+//! **回环地址（2026-12-27）**：这台 Windows 上 AdGuard 的 WFP 驱动会随机重置发往
+//! `127.0.0.1` 的连接（约两成，见 static_server.rs 的回环自检注释）。mpv 跟着 302 到
+//! worker 之后，清单重载和每个分片都打这个地址，撞上一次就 `Failed to reload playlist`
+//! 断流。所以 worker 自己探测 `127.0.0.1 → 127.0.0.2`，绑第一个干净的地址并在
+//! `listening` 行里报回来；这里 `/health` 轮询与 302 的 Location 都用同一个 host。
 //!
 //! 端点（2026-12-23 补冷启动引导）：`/cast/index.json` 非阻塞状态（`ready` / `starting`，
 //! ensure 占着锁时立刻回 starting=true）、`/cast/warm` 后台预热立即返回、`/cast/<台>.m3u8` 302。
 //!
-//! 只绑 127.0.0.1、不读登录态、不写 tick.log 以外的任何东西；数据目录
+//! 只绑回环（127.0.0.1 或 127.0.0.2）、不读登录态、不写 tick.log 以外的任何东西；数据目录
 //! `…/Application Support/top.wusi321.nemo/cast-device`（设备身份 + 票缓存）。
 
 use std::io::{BufRead, BufReader};
@@ -41,8 +47,18 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 #[derive(Default)]
 struct State {
     child: Option<Child>,
+    host: Option<String>,
     port: Option<u16>,
     failed_at: Option<Instant>,
+}
+
+/// `listening` 行里的 `host` 只认这两个回环字面量；缺省/其它值一律落回 127.0.0.1
+/// （302 的 Location 拼的就是它，不能让子进程输出任意地址）。
+fn listening_host(v: &serde_json::Value) -> String {
+    match v.get("host").and_then(|h| h.as_str()) {
+        Some("127.0.0.2") => "127.0.0.2".to_string(),
+        _ => "127.0.0.1".to_string(),
+    }
 }
 
 fn state() -> &'static Mutex<State> {
@@ -112,21 +128,22 @@ fn python_bin() -> Option<(String, Vec<&'static str>)> {
     }
 }
 
-/// 确保 worker 在跑，返回它的回环端口。
-pub fn ensure(web_root: &Path, data_root: &Path) -> Result<u16, String> {
+/// 确保 worker 在跑，返回它的回环地址与端口（`("127.0.0.1" | "127.0.0.2", port)`）。
+pub fn ensure(web_root: &Path, data_root: &Path) -> Result<(String, u16), String> {
     let mut st = state().lock().map_err(|_| "cast state poisoned".to_string())?;
 
     // 1) 已经在跑？
     if let Some(child) = st.child.as_mut() {
         match child.try_wait() {
             Ok(None) => {
-                if let Some(p) = st.port {
-                    return Ok(p);
+                if let (Some(h), Some(p)) = (st.host.clone(), st.port) {
+                    return Ok((h, p));
                 }
             }
             // 已退出（空闲回收/被杀）：清掉状态，按需重拉
             Ok(Some(_)) | Err(_) => {
                 st.child = None;
+                st.host = None;
                 st.port = None;
             }
         }
@@ -213,30 +230,33 @@ pub fn ensure(web_root: &Path, data_root: &Path) -> Result<u16, String> {
     };
     match got {
         Ok(line) => {
-            let port = serde_json::from_str::<serde_json::Value>(line.trim())
-                .ok()
+            let parsed = serde_json::from_str::<serde_json::Value>(line.trim()).ok();
+            let port = parsed
+                .as_ref()
                 .and_then(|v| v.get("port").and_then(|p| p.as_u64()))
                 .map(|p| p as u16);
+            let host = parsed.as_ref().map(listening_host).unwrap_or_else(|| "127.0.0.1".to_string());
             match port {
                 Some(p) => {
                     // 「listening」只代表 HTTP 端口起来了；设备身份注册 + 首次换票还要几秒
                     // （实测全新数据目录 ~18 秒，之后 /health 才 ready）。这里等它 ready 再
                     // 把 302 交出去 —— 否则 mpv 拿到的是 503「device service preparing」。
                     let t0 = Instant::now();
-                    if !wait_ready(p) {
+                    if !wait_ready(&host, p) {
                         let _ = child.kill();
                         let _ = child.wait();
                         st.failed_at = Some(Instant::now());
                         return Err("投屏 worker 设备服务未就绪".into());
                     }
                     st.child = Some(child);
+                    st.host = Some(host.clone());
                     st.port = Some(p);
                     st.failed_at = None;
                     crate::relay::note(&format!(
-                        "[cast] 投屏 worker 就绪 · 端口 {p} · 设备初始化 {}ms",
+                        "[cast] 投屏 worker 就绪 · {host}:{p} · 设备初始化 {}ms",
                         t0.elapsed().as_millis()
                     ));
-                    Ok(p)
+                    Ok((host, p))
                 }
                 None => {
                     let _ = child.kill();
@@ -260,9 +280,10 @@ pub fn ensure(web_root: &Path, data_root: &Path) -> Result<u16, String> {
 }
 
 /// 轮询 worker 的 `/health`（`{"ready":true}`）直到设备服务就绪；超时返回 false。
-fn wait_ready(port: u16) -> bool {
+/// 必须用 worker 报回来的那个回环地址（见模块头「回环地址」）。
+fn wait_ready(host: &str, port: u16) -> bool {
     let deadline = Instant::now() + START_TIMEOUT;
-    let url = format!("http://127.0.0.1:{port}/health");
+    let url = format!("http://{host}:{port}/health");
     loop {
         if let Ok(resp) = ureq::get(&url).timeout(Duration::from_secs(2)).call() {
             if let Ok(text) = resp.into_string() {
@@ -344,7 +365,7 @@ pub fn reply(target: &str, web_root: &Path, data_root: &Path) -> Option<Reply> {
                 return Some(Reply::NotFound);
             }
             match ensure(web_root, data_root) {
-                Ok(p) => Some(Reply::Redirect(format!("http://127.0.0.1:{p}/{slug}.m3u8"))),
+                Ok((host, p)) => Some(Reply::Redirect(format!("http://{host}:{p}/{slug}.m3u8"))),
                 Err(e) => Some(Reply::Error(503, e)),
             }
         }
@@ -388,5 +409,16 @@ mod tests {
         }
         assert!(matches!(reply("/cast/warm?from=ui", root, data), Some(Reply::Json(_))), "warm 应立即回 JSON");
         assert!(matches!(reply("/cast/cctv1.mp4", root, data), Some(Reply::NotFound) | None));
+    }
+
+    #[test]
+    fn listening_line_host_is_whitelisted() {
+        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert_eq!(listening_host(&v(r#"{"kind":"listening","port":1486,"host":"127.0.0.2"}"#)), "127.0.0.2");
+        // 老 worker 不带 host 字段 → 127.0.0.1
+        assert_eq!(listening_host(&v(r#"{"kind":"listening","port":1486}"#)), "127.0.0.1");
+        // 非白名单值不许进 302 的 Location
+        assert_eq!(listening_host(&v(r#"{"kind":"listening","port":1486,"host":"0.0.0.0"}"#)), "127.0.0.1");
+        assert_eq!(listening_host(&v(r#"{"kind":"listening","port":1486,"host":"evil.example"}"#)), "127.0.0.1");
     }
 }
