@@ -94,6 +94,14 @@ async function catchupSupported(ch) {
   return catchupProbe;
 }
 
+/* 同步版回看判定（节目指南网格渲染用，不能 await 探测）：
+ * 央视频名单台直接算可回看；其余源看清单声明 + 已探测缓存（未探测过不算） */
+function catchupReplayable(ch) {
+  if (yspCatchupSlug(ch)) return true;
+  if (!channelSupportsCatchup(ch)) return false;
+  return catchupProbe === true;
+}
+
 /* 快捷操作小图标（内联 SVG，currentColor 随块配色） */
 /* 全天横向时间轴（节目单主视图，纯横轴）：当天 0–24h 一条轴，8px/分钟，
    块内两行（时段 + 标题），正在播带红徽标与进度条；

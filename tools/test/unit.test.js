@@ -189,7 +189,13 @@ test('yspCatchupSlug：央视频 7 天回看台号识别（2026-12-27）', async
   // 回看能力判定：名单内直接为真，不依赖通用回看模板（老源全是 catchup="none"）
   const supported = await c.get('catchupSupported')({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8', catchup: 'none' });
   assert.strictEqual(supported, true);
+  // 同步判定（节目指南网格渲染用，不能 await）：名单内为真，版权受限台/普通源为假
+  const replayable = c.get('catchupReplayable');
+  assert.strictEqual(replayable({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8', catchup: 'none' }), true);
+  assert.strictEqual(replayable({ name: 'CCTV11戏曲', url: '/cast/cctv11.m3u8', catchup: 'none' }), false);
+  assert.strictEqual(replayable({ name: '地方台', url: 'https://example.com/a.m3u8', catchup: 'none' }), false);
   c.evalIn('hasEmbeddedPlayer = false');
+  assert.strictEqual(replayable({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8' }), false);
   assert.strictEqual(slugOf({ name: 'CCTV1综合', url: '/cast/cctv1.m3u8' }), '');
 });
 

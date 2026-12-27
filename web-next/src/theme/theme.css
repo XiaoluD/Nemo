@@ -2061,6 +2061,16 @@ html[data-theme='dark'] {
 }
 .eg-block.past { opacity: .45; }
 .eg-block.past:hover { opacity: .8; }
+/* 已播 + 可回看：块右上角「回看」角标（2026-12-27），已播块略提亮、右侧留角标位 */
+.eg-block.past.has-re { opacity: .68; padding-right: 36px; }
+.eg-block.past.has-re:hover { opacity: .92; }
+.eg-re {
+  position: absolute; top: 1px; right: 5px;
+  font-size: var(--text-micro); font-weight: 600;
+  color: var(--color-brand); background: var(--color-brand-soft);
+  border-radius: var(--radius-pill); padding: 0 4px;
+  line-height: 1.5; pointer-events: none;
+}
 .eg-block.next { background: var(--epg-next-bg); border-color: var(--epg-next-edge); color: var(--color-ink-2); }
 .eg-ops {
   position: absolute; left: 4px; top: 50%;

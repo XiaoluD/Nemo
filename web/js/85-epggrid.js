@@ -231,6 +231,9 @@ function renderEpgGrid() {
   const bookedSet = EG.guideMode ? egBookedSet() : null;
   let rowsHtml = '';
   EG.rows.forEach(({ a, pick, list }, idx) => {
+    // 这一行（频道）能不能回看：央视频 17 套直接可回看；其余看清单声明 + 已探测缓存。
+    // 节目块左上角挂「回看」角标，已播节目一眼能看出点得动（2026-12-27 用户要求）。
+    const rowCanReplay = typeof catchupReplayable === 'function' && catchupReplayable(pick.ch);
     let blocks = '';
     for (const p of list) {
       if (p.stop <= EG.winStart || p.start >= EG.winEnd) continue;   // 窗口外不建 DOM（窗口化）
@@ -243,6 +246,9 @@ function renderEpgGrid() {
       // 窄块挂上会把节目标题挤成 0 宽（实测第一排 now 块 108px → 标题完全不可见），宁可不要标也要露出名字
       const wide = w > 120;
       const live = cls === 'now' && wide ? '<span class="eg-live">直播</span>' : '';
+      // 已播 + 可回看：块右上角挂「回看」标（宽块才挂，窄块放不下会和标题挤）
+      const reOk = cls === 'past' && rowCanReplay && w >= 56;
+      const re = reOk ? '<span class="eg-re">回看</span>' : '';
       // 快捷图标常显：预约 / 录制（块 >120px 即放，图标区 36px 常态预留，点击直接执行）
       const booked = egIsBooked(pick.ch.name, p.start);
       const ops = cls !== 'past' && wide ? '<span class="eg-ops">' +
@@ -261,16 +267,16 @@ function renderEpgGrid() {
       // 时间前缀要占位（11px 等宽数字 ≈ 27px + gap 4），只在内容区还剩 ≥86px（放下时间后标题还有 ~55px）时才放；
       // 否则窄块（如第一排正在播 102px）只留标题，不让刚修好的「看不到节目名」回流。
       const bw = Math.max(3, w - 3);
-      const tmRoom = bw - 2 - (ops ? 36 : 8) - (live ? 46 : 8);
+      const tmRoom = bw - 2 - (ops ? 36 : 8) - (live ? 46 : 8) - (re ? 34 : 0);
       const tm = tmRoom >= 86 ? '<span class="eg-tm">' + hm(p.start) + '</span>' : '';
       // 04 进度底线（2026-12-17 合入）：正在播块底 2px 进度条按已播比例实心（--eg-prog；30s 定时器推进）
       const prog = cls === 'now'
         ? Math.max(0, Math.min(100, (now - p.start) / Math.max(1, p.stop - p.start) * 100)).toFixed(1) + '%'
         : '';
-      blocks += '<div class="eg-block ' + cls + (ops ? ' has-ops' : '') + (live ? ' has-live' : '') + gExtra + '" style="left:' + left.toFixed(1) + 'px;width:' + bw.toFixed(1) + 'px' + (prog ? ';--eg-prog:' + prog : '') + '"' +
+      blocks += '<div class="eg-block ' + cls + (ops ? ' has-ops' : '') + (live ? ' has-live' : '') + (re ? ' has-re' : '') + gExtra + '" style="left:' + left.toFixed(1) + 'px;width:' + bw.toFixed(1) + 'px' + (prog ? ';--eg-prog:' + prog : '') + '"' +
         ' data-s="' + p.start + '" data-e="' + p.stop + '" data-t="' + escapeHtml(p.title || '') + '"' +
-        ' data-row="' + idx + '" title="' + escapeHtml(a.name + ' ' + hm(p.start) + '–' + hm(p.stop) + ' ' + (p.title || '')) + '">' +
-        live + ops + bk + tm + '<span class="eg-bt">' + (p.title || '') + '</span></div>';
+        ' data-row="' + idx + '" title="' + escapeHtml(a.name + ' ' + hm(p.start) + '–' + hm(p.stop) + ' ' + (p.title || '') + (reOk ? ' · 可回看' : '')) + '">' +
+        live + ops + bk + re + tm + '<span class="eg-bt">' + (p.title || '') + '</span></div>';
     }
     rowsHtml += '<div class="eg-row" data-idx="' + idx + '">' +
       '<div class="eg-chan"><span class="eg-no">' + (idx + 1) + '</span>' +
