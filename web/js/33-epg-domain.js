@@ -53,7 +53,12 @@ async function fetchEpgOne(url) {
   doc.querySelectorAll('channel').forEach((c) => {
     const id = c.getAttribute('id');
     const dn = c.querySelector('display-name');
-    if (id && dn && dn.textContent.trim()) nameOf.set(id, dn.textContent.trim());
+    const text = dn && dn.textContent.trim();
+    if (!id || !text) return;
+    // 同一个 id 可能有多个 <channel>（fanmingming 的 CGTN阿拉伯语 就有两条：
+    // display-name 分别是「CGTN阿拉伯语」「CGTN阿拉伯」）——后一条会把前一条覆盖掉，
+    // 节目挂在 id 上，按「CGTN阿拉伯语」去查永远落空（2026-12-27 排查）。优先与 id 同名的那条。
+    if (!nameOf.has(id) || text === id) nameOf.set(id, text);
   });
   const map = new Map();
   doc.querySelectorAll('programme').forEach((node) => {
@@ -125,6 +130,7 @@ async function loadEpg(force) {
     if (a && a !== k && !map.has(a)) aliasAdd.push([a, list]);
   });
   aliasAdd.forEach(([a, list]) => map.set(a, list));
+  epgApplyNamePairs(map);
   stateW.epg({ map, fetchedAt: Date.now(), from });
   /* 广播事实：节目单到了。信息条那条「正在播」的节目名靠它立刻刷新——
      没有这条的话，起播时 EPG 还没到，节目名要等到 30s 的 ticker 才会出现。 */
@@ -152,6 +158,33 @@ function epgAlias(name) {
   m = /^cctv(\d+)(\+|plus|p)?/.exec(n);
   if (m) return 'cctv' + m[1] + (m[2] ? '+' : '');
   return n;
+}
+
+/* 清单频道名 ↔ EPG 里的称呼对照（2026-12-27：用户反馈「地方台很多没有节目表」）。
+   失效原因是两边叫法不同，节目其实有——实测浙江教科在 EPG 叫「浙江教科影视」、
+   宜昌三峡综合叫「宜昌综合」、宜昌三峡文旅生活叫「宜昌旅游生活」、CGTN阿拉伯语
+   在 112114 系源里叫「CGTN阿语」（fanmingming 那条重复 id 已在 fetchEpgOne 处理）。
+   键 = 本项目清单频道名，值 = EPG 侧候选名（按顺序取第一个有节目的）。
+   生效方式：loadEpg 合并完成后注册到清单频道名键下，epgListFor 与各处
+   `map.get(normName(name))` 的直查一并命中，不用每个调用点改一遍。 */
+const EPG_NAME_PAIRS = [
+  ['浙江教科', ['浙江教科影视']],
+  ['宜昌三峡综合', ['宜昌综合']],
+  ['宜昌三峡文旅生活', ['宜昌旅游生活']],
+  ['CGTN阿拉伯语', ['CGTN阿语', 'CGTN阿拉伯']],
+];
+
+/* 把 EPG 名下的节目列表登记到清单频道名键下（不覆盖已存在的直查键） */
+function epgApplyNamePairs(map) {
+  EPG_NAME_PAIRS.forEach(([ours, aliases]) => {
+    const k = normName(ours);
+    if (map.has(k)) return;
+    for (const a of aliases) {
+      const v = map.get(normName(a));
+      if (v && v.length) { map.set(k, v); return; }
+    }
+  });
+  return map;
 }
 
 /* 频道的节目列表（全站统一入口）：tvg-id 键 → 频道名键 → 两者 CCTV 归一化键。

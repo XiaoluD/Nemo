@@ -66,6 +66,29 @@ test('epgAlias 非 CCTV 频道退回 normName', () => {
   assert.strictEqual(epgAlias('凤凰中文'), '凤凰中文');
 });
 
+test('EPG 名称对照：地方台别名把节目注册到清单频道名下（2026-12-27）', () => {
+  const apply = g('epgApplyNamePairs');
+  const prog = [{ start: 1, stop: 2, title: 'x' }];
+  const m = new Map([
+    ['浙江教科影视', prog], ['宜昌综合', prog], ['宜昌旅游生活', prog], ['cgtn阿语', prog],
+  ]);
+  apply(m);
+  // 清单里的叫法 → EPG 侧叫法，四台都要能直查命中
+  assert.strictEqual(m.get('浙江教科'), prog);
+  assert.strictEqual(m.get('宜昌三峡综合'), prog);
+  assert.strictEqual(m.get('宜昌三峡文旅生活'), prog);
+  assert.strictEqual(m.get('cgtn阿拉伯语'), prog);
+  // 已存在的直查键（同名的真实 EPG 频道）不能被别名覆盖
+  const own = [{ start: 3, stop: 4, title: 'own' }];
+  const m2 = new Map([['浙江教科', own], ['浙江教科影视', prog]]);
+  apply(m2);
+  assert.strictEqual(m2.get('浙江教科'), own);
+  // EPG 侧没有对应节目（空数组/缺失）时不能注册空键
+  const m3 = new Map([['宜昌综合', []]]);
+  apply(m3);
+  assert.strictEqual(m3.has('宜昌三峡综合'), false);
+});
+
 /* ---------- 清晰度标签 ---------- */
 
 test('qualTag 提取清晰度标记', () => {
