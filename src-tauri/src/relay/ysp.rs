@@ -49,22 +49,25 @@
 //! 下一台节点。（当时以为是「个别节点坏」；后续定位见下面「（三）」——其实是**时间窗**
 //! 问题。轮转保留，作为多节点多一条活路。）
 //!
-//! ## 2026-12-27（三）：时移分片「坏窗口」与本地快路（缓存 / 窗口校验 / 冷却）
+//! ## 2026-12-27（三）：时移分片「坏窗口」与本地快路（缓存 / 窗口校验）
 //!
 //! 后续排查发现：`*-playback-cdn.ysp.cctv.cn` 的分片失败**与票据/请求头/URL 形态/IP 节点
-//! 都无关**，而是上游 CDN 侧按时间成窗出现的：坏窗口里，同一地址无论 IPv4/IPv6、主备
+//! 都无关**，而是上游 CDN 侧间歇性（成窗）出现的：坏窗口里，同一地址无论 IPv4/IPv6、主备
 //! host、`curl` 还是 `ureq`、Rust 还是 Python 的票据，都是 HTTP 200 读到几十 KB~1MB 后
 //! `Connection reset by peer`；好窗口里同一地址钉死任一 IP 连打十几次全部 200 完整。
-//! 这解释了 App 侧的表现：起播/换台/重载清单那二三十秒里 mpv 会对同一片密集重试，
-//! 「失败 → 重试 → 再失败」既拖长卡顿又让坏窗口显得更坏，随后自己进入稳定期。
+//! 窗口几秒到几分钟不等，过去后起播可以 3 秒内出首帧。注意别和本机「密集探测把 IP 撞进
+//! 风控」混为一谈：后者实时清单会直接 403（本文件顶部 2026-12-03 记的那条），与分片 reset
+//! 是两回事。
 //!
-//! 上游改不了，就在中继这一侧止损，时移槽（`st.timeshift`）加三条本地快路：
+//! 上游改不了，就在中继这一侧留两条本地快路，时移槽（`st.timeshift`）专属：
 //!   ① 分片缓存（`seg_cache`，最近 `SEG_CACHE_LIMIT` 片）：mpv 跳片/重载清单后常把同一片
 //!      再要一遍，命中直接回内存，不再打上游；
 //!   ② 窗口校验（`in_window`）：sid 不在当前改写清单里（已滑出 5 片窗口）就直接 502，
-//!      让播放器跳过并重载清单，不去上游白撞一次必败的请求；
-//!   ③ 失败冷却（`TIMESHIFT_COOLDOWN`）：连续 `TIMESHIFT_CONSEC_FAILS` 次失败后 1.5 秒内
-//!      分片请求秒回 502、不打上游，打断密集重试的雪崩。
+//!      让播放器跳过并重载清单，不去上游白撞一次必败的请求。
+//! 曾试过第三条「连续失败就冷却 1.5 秒、期间秒回 502」，真机反而更糟：ffmpeg 的 HLS 解复用
+//! 对同一片是**即时重试**的（`Segment … failed too many times, skipping`），秒回 502 让它
+//! 在几毫秒内耗光重试次数直接跳片；真实去上游（每次 1~2 秒）反倒给坏窗口留出了恢复时间。
+//! 所以没有冷却，失败就让 `fetch_segment` 的正常两轮去试（attempts=1，不换票）。
 //! 实时槽的这些路径完全不动（实时分片没有这套窗口语义，保持原逻辑）。
 
 use crate::relay::{channels, ticket, Response};
@@ -88,11 +91,6 @@ const TIMESHIFT_OFFSET_SECS: u64 = 20;
 /// 时移分片缓存保留片数：mpv 跳片/重载清单时会把同一片再要一遍，直接回内存里的那份，
 /// 不再打上游（时移 CDN 对同一地址的密集重复请求很容易直接 reset）。
 const SEG_CACHE_LIMIT: usize = 4;
-/// 时移连续失败几次就进入短暂冷却（cool-down）。
-const TIMESHIFT_CONSEC_FAILS: u32 = 2;
-/// 冷却时长。冷却期内分片请求秒回 502（不打上游），让播放器尽快跳到下一片并重载清单，
-/// 同时也给上游节点/限流留出恢复时间 —— 否则「失败→重试→再失败」会滚成几十秒的雪崩。
-const TIMESHIFT_COOLDOWN: Duration = Duration::from_millis(1500);
 
 struct Slot {
     /// 本槽是否是时移直播（决定取票的 playbacktime 与改写后的分片是否带 ?ts=1）
@@ -111,10 +109,6 @@ struct Slot {
     prefetched: Option<Vec<u8>>,
     /// 时移槽的分片缓存（最近几片，sid → 数据）：同一片被重复点名时直接回内存
     seg_cache: VecDeque<(String, Vec<u8>)>,
-    /// 时移槽连续失败计数（成功一次清零）
-    consec_fails: u32,
-    /// 时移槽冷却到什么时候（冷却期内分片请求不打上游，直接 502）
-    cooldown_until: Option<Instant>,
     last_error: String,
     /// 最近一次取分片失败时各候选地址的结果（诊断用，随 NEMO-REL-205 带出）。
     seg_diag: String,
@@ -148,8 +142,6 @@ impl Default for Slot {
             prefetched_sid: String::new(),
             prefetched: None,
             seg_cache: VecDeque::new(),
-            consec_fails: 0,
-            cooldown_until: None,
             last_error: String::new(),
             seg_diag: String::new(),
             last_attempt_at: None,
@@ -283,26 +275,20 @@ pub fn segment(id: &str, sid: &str, timeshift: bool) -> Response {
     };
     let mut st = arc.lock().unwrap_or_else(|e| e.into_inner());
 
-    // 时移（2026-12-27 三）：先走本地快路，别让一次失败滚成雪崩。
-    //  ① 分片缓存：mpv 跳片/重载清单后常把同一片再要一遍，直接回内存里那份，
-    //     不再打上游（实测上游对密集重复请求会直接 reset 连接）；
-    //  ② 不在当前窗口里的旧片：上游已经拿不到了（读 body 中途 reset），直接 502
-    //     让播放器跳过并重载清单，不去上游白撞；
-    //  ③ 冷却期：刚刚连续失败过就先歇 1.5 秒，冷却期内秒回 502，不再打上游。
+    // 时移（2026-12-27 三）：先走本地快路，避开注定失败的上游请求。
+    //  ① 分片缓存：mpv 跳片/重载清单后常把同一片再要一遍，直接回内存里那份，不再打上游；
+    //  ② 不在当前窗口里的旧片：上游已经拿不到了，直接 502 让播放器跳过并重载清单。
     if st.timeshift {
         if let Some(data) = st.seg_cache.iter().find(|(k, _)| k == sid).map(|(_, v)| v.clone()) {
             return Response::ts(data);
         }
-        let cooling = cooling_down(st.cooldown_until, Instant::now());
-        if !in_window(&st.manifest, id, sid) || cooling {
+        if !in_window(&st.manifest, id, sid) {
             return Response::text(502, "segment unavailable");
         }
     }
 
     if let Some(data) = fetch_segment(&mut st, sid, 2) {
         if st.timeshift {
-            st.consec_fails = 0;
-            st.cooldown_until = None;
             cache_segment(&mut st, sid, &data);
         }
         return Response::ts(data);
@@ -326,13 +312,6 @@ pub fn segment(id: &str, sid: &str, timeshift: bool) -> Response {
 
         if let Some(data) = fetch_segment(&mut st, sid, 2) {
             return Response::ts(data);
-        }
-    } else {
-        // 时移失败计数：连续两次失败就冷却一小会儿（见 TIMESHIFT_COOLDOWN）
-        st.consec_fails += 1;
-        if st.consec_fails >= TIMESHIFT_CONSEC_FAILS {
-            st.consec_fails = 0;
-            st.cooldown_until = Some(Instant::now() + TIMESHIFT_COOLDOWN);
         }
     }
     let why = if st.seg_diag.is_empty() { String::new() } else { format!("（{}）", st.seg_diag) };
@@ -569,11 +548,6 @@ fn cache_segment(st: &mut Slot, sid: &str, data: &[u8]) {
 fn in_window(manifest: &str, id: &str, sid: &str) -> bool {
     let want = format!("/seg/{id}/{sid}.ts?ts=1");
     manifest.lines().any(|l| l.trim() == want)
-}
-
-/// 冷却是否还在生效。抽出来只为单测能直接验证（Instant 不能凭空构造）。
-fn cooling_down(until: Option<Instant>, now: Instant) -> bool {
-    until.map(|t| now < t).unwrap_or(false)
 }
 
 // MARK: - 分片
@@ -1331,15 +1305,6 @@ mod tests {
         assert!(!in_window(manifest, "cctv1", "101"));
         let live = "#EXTM3U\n/seg/hnws/101.ts\n";
         assert!(!in_window(live, "hnws", "101"));
-    }
-
-    #[test]
-    fn cooldown_window_is_bounded() {
-        let now = Instant::now();
-        assert!(!cooling_down(None, now));
-        assert!(cooling_down(Some(now + Duration::from_millis(1500)), now));
-        assert!(!cooling_down(Some(now), now));
-        assert!(!cooling_down(Some(now.checked_sub(Duration::from_secs(1)).unwrap_or(now)), now));
     }
 
     #[test]

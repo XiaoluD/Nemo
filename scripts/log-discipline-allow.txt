@@ -96,17 +96,17 @@ src-tauri/src/recording.rs:709 编译期抑制未用告警：绑定保留供平�
 src-tauri/src/recording.rs:874 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
 src-tauri/src/recording.rs:1104 编译期抑制未用告警：绑定保留供平台分支/后续使用，无失败路径
 src-tauri/src/relay/mod.rs:35 OnceLock 注册：仅首次生效，无失败语义
-src-tauri/src/relay/ysp.rs:1401 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
-src-tauri/src/relay/ysp.rs:1429 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1457 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
-src-tauri/src/relay/ysp.rs:1458 调试探针文件（/tmp/kt-*）：仅开发期诊断，失败不影响功能
-src-tauri/src/relay/ysp.rs:1467 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1726 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1727 调试探针 HTTP 回显，仅诊断用途
+src-tauri/src/relay/ysp.rs:1366 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1394 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1422 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
+src-tauri/src/relay/ysp.rs:1423 调试探针文件（/tmp/kt-*）：仅开发期诊断，失败不影响功能
+src-tauri/src/relay/ysp.rs:1432 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1691 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1692 调试探针 HTTP 回显，仅诊断用途
+src-tauri/src/relay/ysp.rs:1705 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1725 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
+src-tauri/src/relay/ysp.rs:1729 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
 src-tauri/src/relay/ysp.rs:1740 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1760 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1764 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
-src-tauri/src/relay/ysp.rs:1775 尽力而为的落盘（标记/缓存/会话），失败不阻断主流程
 src-tauri/src/remux.rs:184 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
 src-tauri/src/remux.rs:213 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
 src-tauri/src/remux.rs:223 清理临时/旧产物失败无害（下次写入覆盖或启动重建）
