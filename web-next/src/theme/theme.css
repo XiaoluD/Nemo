@@ -5220,6 +5220,12 @@ body.guide-resizing { cursor: col-resize; user-select: none; }
 /* 网格接管工作区弹性高度：滚动仍归 .eg-scroll */
 #guideRoot .eg-scroll { flex: 1; min-height: 0; max-height: none; border-top: none; }
 
+/* 节目指南视图里滚动区贴着视口下沿（.eg-scroll 底 = 视口底，scrim 是 top:144/bottom:0），
+   外扩 2px 环 + 2px 间隙会被视口裁掉 4px 只剩三条边 —— 只有节目单还没到、#egDetail 高 0 时
+   才暴露（2026-12-28 focus-ring 冒烟偶发红，EPG 到了之后它占 70px 恰好挡住）。
+   同 .chans 的办法：贴边容器改内缩环（offset -2px），环落在自己背景上，不裁也不压邻居。 */
+body.guide-view .eg-scroll:focus-visible { outline-offset: -2px; }
+
 /* 详情条恢复（2026-12-17 用户）：选中节目时在泳道图左下角悬浮一张详情卡 ——
    标题 / 频道 · 起止时间 · 状态（正在播 / 已播完）+ 预约（正在播换「切台」）/ 录制 / 回看。
    GUIDE-AI 工作区改写时把它藏了（当时选中信息只在 AI 栏选中条），现在放回左下角；

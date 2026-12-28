@@ -7,7 +7,8 @@
  *   1. 设置里点 TV → data-layout=tv + 强制深色 + 「明暗」行隐藏；设置视图里 Esc 只关设置、不退出 TV
  *      （v1 实测踩坑：Esc 被 TV 当「返回」直接把主题退了）；
  *   2. 首页：预览窗 #screen 与信息覆层 .tv-pv-hit 同框（.stage 的 12px 边已清零，不然错位）；
- *      左列渲染当前分组全部卡（张数 = visibleRows）、焦点落在当前台、信息层有真实 EPG（台名/节目/进度/接下来）；
+ *      左列渲染当前分组全部卡（张数 = visibleRows）、焦点落在当前台、信息层有台名/节目/进度/接下来
+ *      （EPG 为内存注入，见文件里 setup 段；2026-12-28 起不再等远程 XMLTV）；
  *   3. ↓ 换焦点 → 260ms 防抖后真切台（state.current 跟着走）；→ 焦点上预览窗（body.tv-pvfoc）；
  *      首页左列与预览窗里 ← 都弹分组浮层、Esc 关浮层，预览窗 Esc 回左列（2026-12-17 用户反馈：
  *      「预览模式下按左键跳不出分组菜单」→ 预览窗焦点 ← 也认分组，回左列改由 Esc）；
@@ -112,6 +113,29 @@ const ok = (cond, label, extra) => {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await waitBootGone();
 
+  /* 2026-12-28（二）：信息层断言原来靠远程 XMLTV（三个源都是几 MB 大文件，实测直连 12s 还没下完，
+     25s 等待也会超时 → 本地全量跑一次红一次绿）。改成内存注入现拼 EPG：`from` 取 epgAddresses()
+     同一串、fetchedAt=now，30 分钟 TTL 内 loadEpg 直接用缓存、远程源整段跳过；
+     信息层（台名 / 节目 / 已播 N% / 接下来）照旧走 tvPaintProgs → tvInfoHTML 真代码渲染。
+     XMLTV 解析（DOMParser → epgTime → normName 对齐）由 tools/test 的 epg 单测覆盖。 */
+  const epgInj = await page.evaluate(() => {
+    const now = Date.now(), min = 60000;
+    const curStart = Math.floor((now - 20 * min) / min) * min;
+    const mk = () => [
+      { start: curStart, stop: curStart + 60 * min, title: '正在播出 · 测试节目', desc: '' },
+      { start: curStart + 60 * min, stop: curStart + 120 * min, title: '接下来 · 测试节目', desc: '' },
+    ];
+    const map = new Map();
+    state.aggregated.forEach((a) => {
+      const pick = pickDefaultItem(a);
+      map.set(normName(pick.ch.name), mk());
+      map.set(normName(a.name), mk());
+    });
+    state.epg = { map, fetchedAt: now, from: epgAddresses().join('|') };
+    return { keys: map.size };
+  });
+  ok(epgInj.keys > 0, 'setup：内存 EPG 已注入（焦点台有正在播 + 接下来两档）', 'keys=' + epgInj.keys);
+
   // ── 1. 设置里点 TV ───────────────────────────────────────────────────────
   await openSettings();
   const hasBtn = await page.evaluate(() => !!document.querySelector('#setLayout button[data-v="tv"]'));
@@ -137,18 +161,17 @@ const ok = (cond, label, extra) => {
   // 分组频道数变了）。判据换成「左列渲染的卡 = 当前分组全部可见行」，再加一个下限防列表没加载出来时 0===0。
   ok(s.cards === s.vis && s.cards >= 10 && s.foc === 0,
     '首页：左列渲染当前分组全部卡、焦点落在当前台', 'cards=' + s.cards + ' / vis=' + s.vis + ' foc=' + s.foc);
-  // 信息层的节目 / 已播 % / 接下来来自 EPG（远程 XMLTV，三个源几 MB）：冷启动到达时间不定
-  // （2026-12-28 同一天两次跑，一次 2s 内到、一次到断言时还没到 → 看网速抽奖）。
-  // TV 收到 epgUpdated 会走 tvPaintProgs 重刷信息层，这里等「焦点台已有正在播节目」再读，不靠固定 sleep。
+  // 信息层的节目 / 已播 % / 接下来来自内存注入的 EPG（见文件上方 setup）；这里只等 TV 侧
+  // 把焦点台的节目刷出来（tvPaintProgs / 1s tick 在切主题后重画），不再赌远程 XMLTV 的网速。
   await page.waitForFunction(() => {
     try {
       return typeof TV === 'object' && TV.rows && TV.rows[TV.foc] && typeof nowProgram === 'function'
         && !!nowProgram(TV.rows[TV.foc].ch);
     } catch (e) { return false; }
-  }, null, { timeout: 25000 }).catch(() => { /* 超时就让下面那条如实红，带上当时的文本 */ });
+  }, null, { timeout: 8000 }).catch(() => { /* 超时就让下面那条如实红，带上当时的文本 */ });
   await sleep(200);
   s = await st();
-  ok(/CCTV/.test(s.info || '') && /已播/.test(s.info || '') && /接下来/.test(s.info || ''),
+  ok(/CCTV/.test(s.info || '') && /正在播出/.test(s.info || '') && /已播/.test(s.info || '') && /接下来/.test(s.info || ''),
     '首页：信息层有台名 / 节目 / 已播 N% / 接下来', (s.info || '').slice(0, 76));
 
   // ── 3. 方向键选台 + 焦点上预览窗 + 首页 ← 分组浮层 ─────────────────────

@@ -34,6 +34,25 @@ const ok = (cond, label, extra) => {
   page.on('pageerror', (e) => errors.push(String(e)));
 
   await page.addInitScript(() => {
+    /* 时钟整体平移到「当天 15:00」（保持流逝）—— 让第 6 节「网格快捷预约」不随运行时段偶发失败。
+       原因：注入的「黄金剧场」必须落在 EG 时间窗内且块宽 >120px 才会挂 .eg-ic[data-act="book"]。
+       当天 24:00 会把窗截断：EG.winStart = now-10min、EG.winEnd = min(dayEnd, …)，23:30 以后
+       整扇窗不足 40 分钟（3px/min → 宽 <120px），网格上任何节目块都不会挂预约图标（2026-12-28
+       23:50 实测整扇窗仅 18 分钟、54px，第 6 节「找到另一档节目」直接返回 false 并级联失败）。
+       页面内的 Date.now()/new Date() 都读这份平移后的时钟，与注 EPG 的脚本同源。 */
+    const RealDate = Date;
+    const noonish = new RealDate();
+    noonish.setHours(15, 0, 0, 0);
+    const SHIFT = noonish.getTime() - RealDate.now();
+    class ShiftedDate extends RealDate {
+      constructor(...a) {
+        if (a.length === 0) super(RealDate.now() + SHIFT);
+        else super(...a);
+      }
+      static now() { return RealDate.now() + SHIFT; }
+    }
+    window.Date = ShiftedDate;
+
     window.__nemoCaps = { ai: true };
     window.__bridgeCalls = [];
     window.__stubIntent = '{}';
