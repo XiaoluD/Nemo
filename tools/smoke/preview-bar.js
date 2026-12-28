@@ -1,7 +1,7 @@
 // 预览栏 PV 冒烟（2026-12-28，V06 落地）：四个视图态里「顶栏下沿与返回播放之间」那条预览栏的契约。
 // 用法: node tools/smoke/preview-bar.js [baseURL]
 //
-// 守七件事：
+// 守八件事：
 //   1. 平时不出（无视图类名 → display:none），上边栏 52px 与 A01 在播面包屑原样未动；
 //   2. 开设置视图 → 出现：y 52 起 / 高 92 / 左缘接侧栏（或图标轨）右缘，且它**不在** <header> 里；
 //      四个视图的停靠 top 由 52 让到 144（顶栏 52 + 预览栏 92），头部「返回播放」紧跟在它下面；
@@ -11,7 +11,10 @@
 //   5. 音量与暂停走既有单一出口：applyVolume / toggleMute / setPauseUI 改完，预览栏同步；
 //      音量条支持 ←→ / Home / End（Shift 步长 12）；
 //   6. 节目指南 / 我的任务 / 一起看 三个视图同样出现、停靠 top 144；关掉视图就走（display:none）；
-//   7. 窄窗让位：≤899 收音量条、≤759 收缩略图、≤641 仍在、≤640 整条隐藏且视图回 top:0。
+//   7. 窄窗让位：≤899 收音量条、≤759 收缩略图、≤641 仍在、≤640 整条隐藏且视图回 top:0；
+//   8. 原生镜像（App 壳，2026-12-28 A2）：注入假 __TAURI_INTERNALS__ 走真 nativeBridge + mpvOn，
+//      原生回 ok 后挂 body.pv-native（.pv-art 透明、回退卡收起），pvrect 上报矩形 = #pvArt 盒；
+//      关视图 / 拖窄到 ≤759 → 摘 pv-native 并发 pvrect on:false 收起镜像。
 const { chromium, executablePath } = require('./pw-launch.js');
 const BASE = process.argv[2] || 'http://127.0.0.1:39107';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
