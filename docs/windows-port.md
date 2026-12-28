@@ -1519,3 +1519,30 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 **真实使用注意**：开启时移后地址带 `?ts=1`，清单取 `playbacktime=now-20`，分片只能落到 DVR 窗口内、比实时晚约 20 s 起的时移；日志见 `[ysp] 清单 cctvX（时移）本地刷新…`、`[ysp] 分片 … 时移取不到（不换票重试）`；版权限制频道提示不支持。若切回实时，设置页关掉开关即可（旧 `?ts=1` 地址会被正则自愈重写）。
 
 **未做/说明**：镜像已实机验证（落位/实时画面/鼠标穿透/收起）；时移的清单与改写已实机验证，**分片播放未能在本机网络验收**——`playback-cdn` 的 IPv4 在本机不通、IPv6 读 body 被上游重置，两者都不是代码能绕的（换到 IPv4 可达的网络即按 mac 同路径工作；IPv4 仍优先，只是建连 4 s 超时后会落到 IPv6）。未发版（版本仍 2.1.7，两份 CI 产物都只是未发布的 2.1.7 构建；本机装的就是后者）。
+
+### 9.33 第 49 轮收尾：v2.1.8 发版（Windows 跟进 2.1.8 + 预览栏镜像 + 时移直播；2026-12-29 00:20–00:45，`feat/windows`）
+
+用户「发版吧，2.1.8」。Windows 分支第一次把 main 的 2.1.8 内容（预览栏 PV / 预览栏实时画面 / 央视频时移直播 / 播放条去红线 / 节目名括号归一化）连同 Windows 自己的 DWM 镜像与时移实现一起发出去——版本串、tag、Release、OSS 全部对齐 2.1.8（mac 先发了 2.1.8，Windows 这次补挂 x64 资产）。
+
+#### 版本串与笔记
+
+- `src-tauri/Cargo.toml`（`version = "2.1.8"`）、`src-tauri/Cargo.lock`（`[[package]] name = "nemo"` 下方）、`src-tauri/tauri.conf.json`（`"version": "2.1.8"`）。
+- `web-next` → `npm run build:all` 重建 `web/vendor/b-manifest.json`、`web/vendor/b-sidebar.js`（`vite.lib.config.js` 从 `tauri.conf.json` 注入 `__APP_VERSION__` → 侧栏版本串变 `2.1.8`；`b-theme.css` 无变化）。
+- `.changes/`：从 `origin/main` 原样拷入 5 条（`ui-preview-bar`、`ui-preview-bar-native`、`playback-ysp-timeshift`、`playback-playbar-no-redline`、`epg-normname-brackets`；`MSYS_NO_PATHCONV=1 git show "origin/main:.changes/<f>.md"`），新建 `.changes/release-windows-2.1.8.md`（`area: release / type: feature / since: v2.1.8`，Windows 跟进笔记：DWM 镜像 + 鼠标穿透 + 回退台标卡；时移开关 + 同源闸门保留 + 失败不换票 + IPv4 优先 4 s 落 IPv6；其余同 2.1.8）。
+- `node tools/release/build-notes.mjs v2.1.8` 写 `CHANGELOG.md`（`## v2.1.8` 位于 `## v2.1.7` 之前，6 条：Windows 跟进 / 时移 / 预览栏实时 / 预览栏 / 去红线 / 括号）并输出 Release 正文。
+- 本地 `git tag -f v2.1.8` 指向 `acdae34`（`docs/verify-nemo.mjs` A2 查本地 `git tag --list` 含 `v<version>`）；远端 tag `v2.1.8` 早已存在（`5155a73ecc`，mac 侧），**不推 tag**，只推分支 + `workflow_dispatch publish_tag=v2.1.8`。
+
+#### 闸门与发布
+
+- `bash tools/test/run.sh` → **`VERDICT: PASS`**；`node docs/verify-nemo.mjs` → **`PASS 28 · FAIL 0 · SKIP 0`**。
+- 提交 `acdae34`（`chore(release): v2.1.8 —— 预览栏（实时画面）+ 时移直播（实验性）+ 播放条去红线 + Windows DWM 镜像/时移`，12 文件：6 个 `.changes`、`CHANGELOG.md`、`Cargo.toml`/`Cargo.lock`、`tauri.conf.json`、`b-manifest.json`、`b-sidebar.js`）→ 远端 **`ad2c6ad8e6712bc2fac5f046b2afaca56c15b474`**。
+- push 触发的 run `52336812737`（head `ad2c6ad8`）**cancelled**（被同 concurrency 组的 dispatch 顶掉）→ `py -3 -B -X utf8 ci.py dispatch v2.1.8` → run **`52336829509`**（`workflow_dispatch`，`publish_tag=v2.1.8`，`2026-12-28T16:27:38Z → 16:38:11Z`）**completed success**：步骤 1–17 全过，含 14 `build-notes` 正文、15 `softprops/action-gh-release@v2` 往已有 tag 补挂资产、16 `upload-oss-win.py` 上传。
+- **GitHub Release `v2.1.8`**（id `501127096`，updated `16:34:15Z`）6 资产：mac 原有 `nemo-arm64…zip` + `.sha256`（原样保留）、Windows `nemo-full-x64-setup.exe` 52,075,248 B + `.sha256`、`nemo-full-x64.zip` 63,690,145 B + `.sha256`；正文以 `## v2.1.8` 起。
+- **OSS `latest-win.json`**（`https://xiaochouyu-nemo.oss-cn-shanghai.aliyuncs.com/latest-win.json`，200 · 838 B）：`version 2.1.8`、`pub_date 2026-12-28T16:34:40Z`、zip `releases/v2.1.8/nemo-full-x64.zip` 63,690,145 B sha256 `1864e77a1f0f0394315829bc5faba81490df23479e4accd863ff8b5a90c413d4`、`sig` 128 hex；setup `releases/v2.1.8/nemo-full-x64-setup.exe` 52,075,248 B sha256 `36153c824bab9702da289c54871ac5af36ce8ea60b91b44759a25131500a4bad`、`sig` 128 hex。
+
+#### 本机换装与启动验证
+
+- 从 OSS 下载 setup 到工作目录 `setup-218.exe`，`openssl dgst -sha256` = `36153c82…a4bad` 与清单一致 → `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ./setup-218.exe /S` **rc=0**（旧 PID 22348 已退出）→ `%LOCALAPPDATA%\小丑鱼\nemo.exe` 14,686,720 B、`web/vendor/b-sidebar.js` 含 `2.1.8`。
+- `py -3` `subprocess.Popen(['explorer.exe', exe])` 启动（Git Bash 不能直接传中文路径）→ PID 29168：tick.log `boot … settingsScrim=hidden/none … v=2.1.8`、`[splash] 摘除：超时兜底 2.6s`、自动恢复上次频道 cctv2 播放 `[mpv] 首帧 1920x1080（wid 自渲染），loadfile 后 1729ms · hwdec=d3d11va`、`[upd] 检查完成 已是最新 current=2.1.8`（2.1.7 时同行为 `current=2.1.7` → 更新检查认到 2.1.8 为最新，不弹更新）。
+- 镜像窗口创建日志 `mirror=0x6075c mirror_shown=false`（启动在播放视图、预览栏未展开，属正常；镜像落位/实时/穿透/收起已在本节前面 CI 产物上实测通过，发布包含 `82e4495` 起全部改动）。
+- 临时文件 `setup-218.exe`、`lw.json` 已删。本次只改 `docs/windows-port.md`（纯文档 push 不命中 `windows.yml` 的 `paths` 过滤，不触发 CI）。
