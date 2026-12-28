@@ -6,6 +6,7 @@ which of them actually come here (UHD by default, all of them when the admin opt
 Listens on an ephemeral loopback port and exits when its owning Node process exits.
 No login material is read. Device state belongs exclusively to this deployment.
 """
+import base64
 import datetime
 import hashlib
 import importlib.util
@@ -24,6 +25,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from concurrent.futures import ThreadPoolExecutor
 
 from transport import install
 from quality import install as install_quality
@@ -54,6 +57,18 @@ CATCHUP_MAX_SPAN = 6 * 3600     # 单次回看最长 6 小时（春晚这类 4.5
 CATCHUP_EDGE = 5                # 距直播边缘至少留 5 秒（再晚的分片上游还没落盘）
 CATCHUP_TTL = 20.0              # 同一档节目清单缓存 20 秒（mpv 起播/重载会连拉几次）
 CATCHUP_CACHE_SIZE = 32
+# 回看 CDN 的 IPv6 边缘不稳（2026-12-28 本机实测）：该域名的 A 记录被黑洞、只能走 IPv6
+# （2402:4e00:c025:ff29::10，30 ms 建连），但单条连接传到 64–245 KB 就被对端 reset——无
+# Range 的整片下载 6/6 断；≤128 KiB 的有界 Range 稳定成功；同一网络访问其它 IPv6 站点
+# 下 3 MB 正常；同一台机器 IPv4 站点 15/15 正常。所以回看清单/分片取流都重试，分片改由
+# worker 中继（/catchup.ts?=<b64url>）并按 256 KiB 切片并发取、单片失败再试——mpv 只连回环，
+# 和直播走引擎自带的 /proxy.ts 是同一思路。
+CATCHUP_ATTEMPTS = 4
+CATCHUP_RETRY_DELAY = 0.15
+CATCHUP_SEG_TIMEOUT = 20.0
+CATCHUP_CHUNK = 256 * 1024
+CATCHUP_PARALLEL = 4
+CATCHUP_CHUNK_ATTEMPTS = 4
 
 
 class CatchupError(Exception):
@@ -61,6 +76,135 @@ class CatchupError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def _open_retry(make_request, timeout, attempts=CATCHUP_ATTEMPTS):
+    """urlopen + 瞬时故障重试：连接被重置/超时是 URLError/OSError，HTTPError 不重试。"""
+    last = None
+    for attempt in range(attempts):
+        try:
+            return urllib.request.urlopen(make_request(), timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, OSError) as err:
+            last = err
+            if attempt + 1 < attempts:
+                time.sleep(CATCHUP_RETRY_DELAY)
+    raise last if last is not None else OSError('catchup request failed')
+
+
+def _catchup_proxy_base(engine):
+    """worker 自己的回环地址（回看分片中继用）；没起服务（单测直调）时返回 ''。"""
+    host = getattr(engine, 'server_host', None)
+    port = getattr(engine, 'server_port', None)
+    if host not in ('127.0.0.1', '127.0.0.2') or not port:
+        return ''
+    return 'http://%s:%d' % (host, port)
+
+
+def _b64url_encode(text):
+    return base64.urlsafe_b64encode(text.encode('utf-8')).decode('ascii').rstrip('=')
+
+
+def _b64url_decode(token):
+    pad = '=' * (-len(token) % 4)
+    return base64.urlsafe_b64decode(token + pad).decode('utf-8')
+
+
+def _catchup_get(url, base_headers, start=None, end=None):
+    """回看上游单次请求 + 重试；start/end 非 None 时带 Range（有界区间才稳，见 CATCHUP_CHUNK）。"""
+    headers = dict(base_headers)
+    if start is not None:
+        headers['Range'] = 'bytes=%d-%d' % (start, end)
+    last = None
+    for attempt in range(CATCHUP_CHUNK_ATTEMPTS):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=CATCHUP_SEG_TIMEOUT) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, OSError) as err:
+            last = err
+            if attempt + 1 < CATCHUP_CHUNK_ATTEMPTS:
+                time.sleep(CATCHUP_RETRY_DELAY)
+    raise last if last is not None else OSError('catchup segment request failed')
+
+
+def _serve_catchup_segment(handler, query, head_only):
+    """回看分片中继：mpv → 回环 → 这里按 256 KiB 切片并发向上游取，拼齐后整段回给 mpv。
+
+    上游单连接传不过 ~128 KiB（见常量处注释），所以不直接流式透传；mpv 的 Range（拖动）
+    也折算成要取的区间，最后按 206 + Content-Range 回。
+    """
+    token = query[1:] if query.startswith('=') else ''
+    try:
+        url = _b64url_decode(token)
+    except Exception:
+        url = ''
+    if not url.startswith('https://') or '.cctv.' not in url:
+        return handler._send(400, '回看分片地址无效', 'text/plain; charset=utf-8', head_only=head_only)
+    base_headers = {'User-Agent': 'qqlive', 'Referer': 'https://live.cctv.cn/', 'Accept': '*/*'}
+    want_start, want_end = 0, None
+    client_range = (handler.headers.get('Range') or '').strip()
+    if client_range:
+        match = re.match(r'bytes=(\d+)-(\d*)$', client_range)
+        if match:
+            want_start = int(match.group(1))
+            want_end = int(match.group(2)) if match.group(2) else None
+            if want_end is not None and want_end < want_start:
+                want_start, want_end = 0, None
+                client_range = ''
+        else:
+            client_range = ''   # 多段 Range 之类不支持，按无 Range 整片回
+    fail = lambda msg: handler._send(502, msg, 'text/plain; charset=utf-8', head_only=head_only)
+    # 客户端只要小区间（mpv 探测/拖动）时第一片就按它要的大小取，不要白拉 256 KiB
+    first_end = want_start + CATCHUP_CHUNK - 1
+    if client_range and want_end is not None:
+        first_end = min(first_end, want_end)
+    try:
+        status, headers, first = _catchup_get(url, base_headers, want_start, first_end)
+    except urllib.error.HTTPError as err:
+        return handler._send(err.code if err.code in (403, 404, 416) else 502,
+                             '回看分片请求失败（HTTP %s）' % err.code,
+                             'text/plain; charset=utf-8', head_only=head_only)
+    except (urllib.error.URLError, OSError):
+        return fail('回看分片取流失败，请稍后再试')
+    ctype = headers.get('Content-Type') or 'video/mp2t'
+    total_match = re.search(r'/(\d+)\s*$', headers.get('Content-Range') or '')
+    ranged = status == 206 and total_match is not None
+    total = int(total_match.group(1)) if ranged else len(first)
+    if want_start >= total:
+        return handler._send(416, '', 'text/plain; charset=utf-8', head_only=head_only,
+                             extra_headers={'Content-Range': 'bytes */%d' % total})
+    end = total - 1 if want_end is None else min(want_end, total - 1)
+    if ranged:
+        body = first[:end - want_start + 1]
+        covered = want_start + len(first)
+        spans = [(lo, min(lo + CATCHUP_CHUNK - 1, end)) for lo in range(covered, end + 1, CATCHUP_CHUNK)]
+        if spans:
+            def fetch_span(span):
+                lo, hi = span
+                st, _hd, data = _catchup_get(url, base_headers, lo, hi)
+                return data if st == 206 else data[lo:hi + 1]
+
+            try:
+                with ThreadPoolExecutor(max_workers=CATCHUP_PARALLEL) as pool:
+                    body += b''.join(pool.map(fetch_span, spans))
+            except urllib.error.HTTPError as err:
+                return fail('回看分片请求失败（HTTP %s）' % err.code)
+            except (urllib.error.URLError, OSError):
+                return fail('回看分片取流失败，请稍后再试')
+    else:
+        # 上游忽略了 Range（或本来就没带）：手里就是整片，本地切出要的区间
+        body = first[want_start:end + 1]
+    if len(body) != end - want_start + 1:
+        return fail('回看分片长度异常')
+    extra = {'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store'}
+    if client_range:
+        extra['Content-Range'] = 'bytes %d-%d/%d' % (want_start, end, total)
+        return handler._send(206, body, ctype, head_only=head_only, extra_headers=extra)
+    return handler._send(200, body, ctype, head_only=head_only, extra_headers=extra)
 
 
 def make_catchup_playlist(engine):
@@ -89,7 +233,7 @@ def make_catchup_playlist(engine):
         req = urllib.request.Request('https://bkliveinfo.ysp.cctv.cn/?' + query,
                                      headers={'User-Agent': 'qqlive', 'Accept': 'application/json'})
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with _open_retry(lambda: req, 8) as resp:
                 data = json.loads(resp.read().decode('utf-8', 'replace'))
         except (urllib.error.URLError, OSError, ValueError):
             raise CatchupError(502, '回看取流失败，请稍后再试')
@@ -110,7 +254,7 @@ def make_catchup_playlist(engine):
         req = urllib.request.Request(url, headers={
             'User-Agent': 'qqlive', 'Referer': 'https://live.cctv.cn/', 'Accept': '*/*'})
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with _open_retry(lambda: req, 10) as resp:
                 return resp.read().decode('utf-8', 'replace'), resp.geturl()
         except urllib.error.HTTPError as err:
             if err.code in (403, 404):
@@ -183,12 +327,14 @@ def make_catchup_playlist(engine):
             '#EXT-X-TARGETDURATION:%d' % max(1, math.ceil(rate)),
             '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD',
         ]
+        proxy_base = _catchup_proxy_base(engine)
         for index in range(count):
             seq = first['seq'] + index
             ts = first['pdt'] + int(round(index * rate))
             iso = datetime.datetime.fromtimestamp(ts, tz).isoformat(timespec='seconds')
-            seg = urllib.parse.urlunsplit((
+            direct = urllib.parse.urlunsplit((
                 first['scheme'], first['netloc'], '%s%d.ts' % (first['prefix'], seq), first['query'], ''))
+            seg = proxy_base + '/catchup.ts?=' + _b64url_encode(direct) if proxy_base else direct
             lines.append('#EXT-X-PROGRAM-DATE-TIME:' + iso)
             lines.append('#EXTINF:%.3f,' % duration)
             lines.append(seg)
@@ -230,9 +376,18 @@ DNS_SERVERS = ('223.5.5.5', '223.6.6.6', '119.29.29.29', '114.114.114.114')
 DNS_QUERY_TIMEOUT = 1.5
 DNS_CACHE_MIN_TTL = 30.0
 DNS_CACHE_MAX_TTL = 300.0
+# 快路径只解析 A 记录（IPv4），但有些 CDN 域名是 IPv4 被黑洞、IPv6 才通：
+# 2026-12-28 回看全挂——`tlivecloud-playback-cdn.ysp.cctv.cn` 的 A 记录 60.255.151.218
+# 建连 6 s 超时，AAAA 记录 2402:4e00:c025:ff29::10 30 ms 就通，系统解析把 IPv6 排前面所以
+# 原本能播；fast DNS 只给 IPv4，10 s 读超时后 502「回看清单请求失败」。所以连接也接管：
+# 快路径 IPv4 限时 1 s 试连，全失败就把域名记进「快路径不可用」表、退回系统解析（可带回
+# IPv6），10 分钟内该域名直接走系统解析（本机系统 DNS 温缓存 20 ms，只有冷查询才慢）。
+FAST_CONNECT_TIMEOUT = 1.0
+FAST_BAD_TTL = 600.0
 
 _dns_ip_cache = {}
 _dns_ip_lock = threading.Lock()
+_dns_bad_until = {}
 
 
 def _dns_read_name(data, off):
@@ -348,7 +503,11 @@ def install_fast_dns():
             return original(host, port, family, type, proto, flags)
         now = time.monotonic()
         with _dns_ip_lock:
+            known_bad = _dns_bad_until.get(host.lower(), 0.0) > now
             hit = _dns_ip_cache.get(host.lower())
+        if known_bad:
+            # 系统解析本身会再进 getaddrinfo（connect 兜底调 original_connect），必须锁外调用
+            return original(host, port, family, type, proto, flags)
         if hit and hit[0] > now:
             resolved = hit[1]
         else:
@@ -367,6 +526,66 @@ def install_fast_dns():
 
     fast._nemo_fast_dns = True
     socket.getaddrinfo = fast
+
+    # 连接层兜底（见 FAST_CONNECT_TIMEOUT 注释）：urllib/http.client 都走
+    # socket.create_connection。快路径拿到的 IPv4 先限时试连；都连不上就把域名标坏，
+    # 交给系统解析重新来（系统解析会同时给出 IPv6，且 getaddrinfo 里已对接坏域名放行）。
+    original_connect = socket.create_connection
+    if getattr(original_connect, '_nemo_fast_dns', False):
+        return
+    default_timeout = getattr(socket, '_GLOBAL_DEFAULT_TIMEOUT', None)
+
+    def connect(address, timeout=default_timeout, source_address=None, **kwargs):
+        host = address[0] if isinstance(address, tuple) and address else None
+        if not isinstance(host, str) or not host:
+            return original_connect(address, timeout, source_address, **kwargs)
+        try:
+            socket.inet_aton(host)
+            return original_connect(address, timeout, source_address, **kwargs)
+        except OSError:
+            pass
+        now = time.monotonic()
+        with _dns_ip_lock:
+            known_bad = _dns_bad_until.get(host.lower(), 0.0) > now
+        if known_bad:
+            # 锁外调：original_connect 会再走 getaddrinfo → fast → 同一把锁
+            return original_connect(address, timeout, source_address, **kwargs)
+        try:
+            infos = socket.getaddrinfo(host, address[1], 0, socket.SOCK_STREAM)
+        except OSError:
+            return original_connect(address, timeout, source_address, **kwargs)
+        # 只有「快路径给的纯 IPv4 列表」才在这里试；退回系统解析的结果（可能含 IPv6）
+        # 或空结果都原样交给标准实现。
+        if not infos or any(info[0] != socket.AF_INET for info in infos):
+            return original_connect(address, timeout, source_address, **kwargs)
+        budget = FAST_CONNECT_TIMEOUT
+        if timeout not in (None, default_timeout):
+            try:
+                budget = min(budget, max(0.1, float(timeout)))
+            except (TypeError, ValueError):
+                pass
+        for family, socktype, proto, _canon, sockaddr in infos:
+            sock = None
+            try:
+                sock = socket.socket(family, socktype, proto)
+                if source_address:
+                    sock.bind(source_address)
+                sock.settimeout(budget)
+                sock.connect(sockaddr)
+                sock.settimeout(None if timeout is default_timeout else timeout)
+                return sock
+            except OSError:
+                if sock is not None:
+                    sock.close()
+        with _dns_ip_lock:
+            if len(_dns_bad_until) > 256:
+                for stale in [k for k, v in _dns_bad_until.items() if v <= now]:
+                    _dns_bad_until.pop(stale, None)
+            _dns_bad_until[host.lower()] = now + FAST_BAD_TTL
+        return original_connect(address, timeout, source_address, **kwargs)
+
+    connect._nemo_fast_dns = True
+    socket.create_connection = connect
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +714,8 @@ def configure(engine):
                                   'application/json', head_only=head_only)
             if path in ('/proxy', '/proxy.ts'):
                 return super().do_GET(head_only)
+            if path == '/catchup.ts':
+                return _serve_catchup_segment(self, parts.query, head_only)
             slug = path.removeprefix('/').removesuffix('.m3u8')
             if slug not in CHANNELS or path != '/' + slug + '.m3u8':
                 return self._send(404, 'unknown channel', head_only=head_only)
@@ -552,6 +773,7 @@ def configure(engine):
         def __init__(self, address, handler):
             super().__init__(address, handler)
             engine.server_port = self.server_address[1]
+            engine.server_host = self.server_address[0]
             print(json.dumps({'kind': 'listening', 'port': self.server_address[1],
                               'host': self.server_address[0]}), flush=True)
 
