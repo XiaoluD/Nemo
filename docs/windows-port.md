@@ -1450,3 +1450,72 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 看的地方：设置 / 节目指南 / 一起看 / 我的任务 任意一个视图打开时，顶栏下方出现 92px 预览条（缩略图是台标/首字卡，不是实时画面；节目名、进度线、已播%、剩余、暂停、静音、音量条可用；1 s 刷新时钟与进度）。
 
 **未做/说明**：工作区改动已提交并推送（见下方提交行）；本机无 MSVC（`cl.exe` 缺失，`cargo check` 报 `cc-rs: failed to find tool "cl.exe"`），`bridge.rs` 的 `pvrect` 分支由 push 触发的 `windows.yml`（`cargo check --all-targets` / `cargo test`）校验；`/ysp` 源 cctv5 403、`/cctv2 live` 偶发 503 沿用上轮结论未动。
+
+### 9.32 第 49 轮：「预览栏实时镜像和央视频时移直播都做吧」——Windows 预览栏镜像（DWM 缩略图）+ 移植 main v2.1.8 时移直播（2026-12-28 23:00–23:40，`feat/windows`）
+
+第 48 轮暂缓的两项本轮都做了：镜像不改 mpv 出图路径（仍是 `vo=gpu-next` + `wid=<宿主 HWND>` 自建 D3D11 swapchain），改用 **DWM 缩略图** 把宿主画面零拷贝合成到一个只读小窗；时移按第 48 轮列出的清单从 main v2.1.8 整套移植（后端 + 前端 + 单测）。**分支版本仍 2.1.7，未发版**。
+
+#### 9.32.1 预览栏实时镜像（DWM 缩略图）
+
+**方案**：新建第二块顶层弹窗（类 `NemoMpvMirror`，`WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`，`WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN`，黑刷子 `GetStockObject(BLACK_BRUSH)`，窗口过程 `DefWindowProcW`），`DwmRegisterThumbnail(镜像窗, 宿主窗)` 一次，之后由 DWM 每帧把宿主画面合成进镜像窗——等效 mac 的 `IOSurface` 共享，但 mpv 侧一行不改。
+
+- **z 序三明治**：`主窗口 → 镜像窗 → mpv 宿主`。预览栏贴在视频舞台上沿，镜像窗必须高于宿主才不被画面盖住，主窗口又必须高于镜像才能挖洞透出（主窗口 `transparent(true)` 靠 DWM blur-behind）。`view_win.rs::sync_host()` 幂等判据：`GetWindow(target, GW_HWNDNEXT) == mirror && GetWindow(mirror, GW_HWNDNEXT) == host`，`SetWindowPos(host, insert_after = mirror, …)`；画中画时宿主跟 pip 窗、镜像仍在主窗口（`main` 固定为 attach 时的 target，`insert_after = target`，镜像不参与）。
+- **落位**（`view_win.rs`）：
+  - `WinView` 新字段 `main: AtomicIsize`、`mirror: AtomicIsize`、`mirror_thumb: Mutex<isize>`、`mirror_box: Mutex<Option<(f64,f64,f64,f64,f64,f64)>>`（CSS px `l,t,r,b,vw,vh`，`None` = 收起）、`mirror_rect: Mutex<(i32,i32,i32,i32)>`；`attach` 时建镜像窗。
+  - `sync()` 拆成 `let moved = self.sync_host(); self.mirror_sync(); moved`；`scale()` → `scale_of(target)`、`target_client()` → `client_of(t)`。
+  - `mirror_place(l,t,r,b,vw,vh) -> bool`：校验有限/非负/`vw,vh>0`/宽高 ≥ 8 CSS px，宿主与镜像窗非 0；写 `mirror_box` 后 `mirror_sync()`，失败则 `mirror_hide()` 回 false（网页端就不会挂 `body.pv-native`，保持「失败不挖洞」）。
+  - `mirror_sync()`：`None` → `ShowWindow(mm, SW_HIDE)`；主窗口 `IsIconic || !IsWindowVisible` → 藏窗清 `mirror_rect`；否则 `client_of(main)` + `scale_of(main)` 换算 `x=(l*s).round() … w=((vw-l-right).max(1)*s).round()`，clamp 进主窗口客户区；与上次 `mirror_rect`/可见/z 序/`thumb!=0` 全一致才早退，否则 `SetWindowPos(mm, main, rect…, SWP_NOACTIVATE|SWP_SHOWWINDOW)` → `ensure_thumb()`（`DwmRegisterThumbnail`，失败打 `[pv] DwmRegisterThumbnail 失败 hr=0x…（镜像不可用）` 且每次重试）→ `DwmUpdateThumbnailProperties`（`DWM_TNP_RECTDESTINATION|VISIBLE|OPACITY|SOURCECLIENTAREAONLY`，`rcDestination=(0,0,w,h)`，`rcSource` 全 0，`opacity=255`，`fVisible=1`，`fSourceClientAreaOnly=1`）。
+  - `mirror_hide()`：`mirror_box=None`、`mirror_rect=0`、`ShowWindow(SW_HIDE)`；`set_target`：visible 时 `sync()`，否则 `mirror_sync()`；`destroy`：先 `DwmUnregisterThumbnail` → `DestroyWindow(mirror)` → `mirror=0` → 再毁宿主；`debug_state` 追加 `mirror=… mirror_shown=… mirror_rect=(…)`。
+  - 依赖 `windows-sys 0.61.2` 的 `Win32_Graphics_Dwm` / `Win32_Graphics_Gdi`（`Cargo.toml` features 第 42 轮已开，**无需改 Cargo.toml**）。
+- **包装与入口**：`mpv/view.rs` 新增 `mirror_place/mirror_hide`（`#[cfg(windows)]` 转 `inner`，`#[cfg(not(windows))]` 回 `false`/空，给 mac 留桩）；`mpv/mod.rs` `Player::mirror_place/mirror_hide` 直接转发（镜像窗在 attach 时已建好，纯跨线程 Win32 调用，不排主线程）。
+- **`bridge.rs` `pvrect` 分支**（原 `Ok({ok:false, reason:"windows-no-mirror"})`）：`on=false` → `mirror_hide()` + 日志 `[pv] 镜像收起` 回 `{ok:true}`；`on=true` → `mirror_place(l,t,r,b,vw,vh)`，日志 `[pv] 镜像落位/落位失败 l=… t=… r=… b=… vp=…x…`，回 `{ok}`；`docs/bridge-actions.json` `pvrect` note 同步改写。
+- **前端契约不改**（第 48 轮已就位）：`web/js/31-sources-ui.js::syncPvNative()` 每秒发 `mpvCall('pvrect', …)`，**仅当原生回 `{ok:true}`** 才挂 `body.pv-native`（`theme.css` 里 `.pvbar` 四块色带挖 128×72 透明洞、`.pv-art` 透明、`.pv-thumb/.pv-fb` 隐藏）；非 ok 不清 `__pvMirKey`、下轮重试、不挖洞。
+- **不会误伤**：`win_poster.rs` 遮挡轮询 `cover_cb` 按 pid 跳过同进程窗口，镜像窗不会被当遮挡物；主窗口移动/缩放/激活/显示经 `win_shell.rs` → `sync_mpv_host()` → `sync()` 联动；主窗口最小化/隐藏时镜像同步藏起来。
+- **日志/验收**：`tick.log` 里应见 `[pv] 镜像落位 l=… t=… r=… b=… vp=…x…`、收起时 `[pv] 镜像收起`；画中画时镜像仍在主窗口预览栏位置。
+
+#### 9.32.2 央视频时移直播（实验性，`?ts=1`，移植 main v2.1.8）
+
+**后端**
+- `src-tauri/src/relay/mod.rs`（200 行，0 冲突）：`Route::Manifest(&str, bool)` / `Segment(&str, &str, bool)`；`timeshift_in_query(query)` 逐段比 `kv == "ts=1"`（`?ts=10` 不算）；`route()` 先 `split('#')`，再 `split_once('?')` 取 path/ts；新单测 `timeshift_flag_is_read_from_query`（`?ts=1` 真、`?ts=10` 假、`?x=1&ts=1` 真、`?ts=1#frag` 真、`/ysp/index.json?ts=1` 仍 `Index`、`/seg/cctv1/42.ts?ts=1` 真）。
+- `src-tauri/src/relay/ysp.rs`（2352 → 2785 行，手工移植）：文件头加「2026-12-28 对齐 mac v2.1.8：时移直播」说明。
+  - 常量 `TIMESHIFT_OFFSET_SECS = 20`、`SEG_CACHE_LIMIT = 4`；`SlotMap = HashMap<String, Arc<Mutex<Slot>>>`，`slot_for(id, timeshift)` 键 `ts:<id>`，实时/时移各一槽；`Slot` 新增 `timeshift / seg_cache / seg_diag`。
+  - 清单 `manifest(id, timeshift)` → `refresh` → `request_play_urls_for(ch, st.timeshift)`；`rewrite` 时移行写 `/seg/{id}/{sid}.ts?ts=1`（实时行不变）；`last_sid_in` 剥 `?`/`#`。
+  - 取票 `playbacktime_value(timeshift, now)`：实时 `"0"`，时移 `max(1, now-20)`；`is_timeshift_url`：https + host `ends_with("-playback-cdn.ysp.cctv.cn")` + 官方媒体域名；候选过滤为空 → 「官方未提供该频道或当前节目的时移直播」；`iretcode == 12` 且时移 → 「该频道或当前节目不支持时移直播（版权限制）」。
+  - 分片 `segment(id, sid, timeshift)` 时移快路：`seg_cache` 命中直回 `Response::ts(data)`；`in_window(&st.manifest, id, sid)` 整行精确匹配（不在窗口直接 502）；成功 `cache_segment`（尾部保留最近 4 条，命中移到尾）。**时移失败不换票、不记死片、不判分片路不通**：打 `[ysp] 分片 {id}/{sid} 时移取不到（不换票重试）` + `NEMO-REL-205` `.field("candidates", st.seg_diag)` 直接 502；`fetch_segment` 时移走 `http_get_result(url, 12, &SEG_HEADERS)`。
+  - 网络：`SEG_HEADERS`、`http_get_result`、`short_err`（60 字截断）、`prefer_ipv4_resolver`（`AtomicUsize NEXT` 轮转 IPv4 优先 + 保留全部地址）+ `agent().resolver(prefer_ipv4_resolver)`。
+  - **实时槽保留分支独有机制**：`PathGate`、半开探测、`reticket_gap`、`sid_dead`、`seg_unhealthy`、`manifest_fail_until`、`SEG_ROUNDS=1`、`SEG_CAND_LIMIT=2`、`PREFETCH_CAND=2`、`refresh` 里 `ingest_manifest` 预取——一行未删。
+  - 单测新增 6 条：`playbacktime_is_live_zero_and_timeshift_trails_clock`、`timeshift_url_must_be_official_playback_cdn`、`rewrite_timeshift_appends_query_and_tail_parser_ignores_it`、`seg_cache_keeps_recent_and_moves_hit_to_tail`、`in_window_matches_whole_rewritten_line_only`、`resolver_puts_ipv4_before_ipv6_and_keeps_all`；另加 4 条 `#[ignore]` 探针（`probe_agent_ipv4_downloads_segment` / `probe_resolver_order` / `probe_url_by_ip` / `probe_timeshift_cycle`）与 `dump_probe_file`。
+
+**前端**（与 main 一致）
+- `web/js/01-settings.js`：`SETTINGS_DEFAULTS` 增 `yspTimeshift: false`。
+- `web/js/04-playurl.js`：新增 `yspRelayQuery()`（`settings.yspTimeshift ? '?ts=1' : ''`），两处央视频中继改写都挂上；**保留 Windows 分支 2026-12-19 的同源闸门**（第三方主机 `https://live-dtocnc-cdn.ysp.cctv.cn/ysp-cctv1.m3u8` 原样放行）。
+- `web/js/17-settings-ui.js`：`bindYspTimeshiftSection(syncers)` + `SETTING_LIVE.yspTimeshift`（设置页「央视频 › 时移直播（实验性）」）。
+- `web/js/60-rec.js`：记录规则本机中继自愈正则 → `m3u8(?:\?ts=1)?`。本轮未动 CSS，`web/vendor/b-*` 未重建。
+
+**测试冲突解决**：`tools/test/unit.test.js` 删掉第 48 轮的 skip 块，写入 main 的 3 条时移用例；其中第 1 条按同源闸门改写——`resolvePlayUrl('http://127.0.0.1:39107/legacy/ysp-cctv1.m3u8')` → `http://127.0.0.1:39107/ysp/cctv1.m3u8?ts=1`（同源中继仍受开关控制），并新增一条断言 `resolvePlayUrl('https://live-dtocnc-cdn.ysp.cctv.cn/ysp-cctv1.m3u8')` 原样返回（守护 Windows 同源闸门，见 `tools/test/playurl-relay.test.js` 与前面「resolvePlayUrl 同源闸门」段落）——**这是有意的 Windows 分支行为，不是丢功能**。
+
+#### 闸门与 dev 流程
+
+- `node --test tools/test/*.test.js` → **pass 205 / fail 0 / skipped 0**。
+- `bash tools/test/run.sh` → **`VERDICT: PASS`**；`node docs/verify-nemo.mjs` → **`PASS 28 · FAIL 0 · SKIP 0`**。
+- `rustfmt --edition 2021 --check` 解析 `relay/mod.rs`、`relay/ysp.rs`、`mpv/view_win.rs` 等 stderr 为空（仅格式 diff）。
+- 本机仍无 MSVC → `cargo check`/`cargo test` 以 push 触发的 `windows.yml` 为准（步骤 9 `cargo check --all-targets`、10 `cargo test`）。
+- 提交 `16c47e8`（`feat(win): 时移直播（央视频 ?ts=1）+ 预览栏实时镜像（DWM 缩略图）`，12 文件 +1032/−103：`docs/bridge-actions.json`、`src-tauri/src/bridge.rs`、`src-tauri/src/mpv/{mod,view,view_win}.rs`、`src-tauri/src/relay/{mod,ysp}.rs`、`tools/test/unit.test.js`、`web/js/{01-settings,04-playurl,17-settings-ui,60-rec}.js`）→ 推送 → 远端 **`6f1eae4c7ce77813c311590a603805c5d8234c0b`**（下次 push 的 `REMOTE_PARENT`）。
+- CI run **`52325277924`**（push，head `6f1eae4c`，`2026-12-28T15:23:41Z` 起）：步骤 1–10（`run.sh` / `verify-nemo` / `setup-mpv` / `cargo check --all-targets` / `cargo test`）全 success，步骤 12 打包 NSIS 进行中 → 结果见下方「CI 结果」段。
+
+**CI 结果**：run `52325277924` **completed success**（15:23:41Z → 15:29:18Z，约 5.6 分钟）：步骤 1–13、17 全 success（`run.sh`、`verify-nemo`、`setup-mpv`、`cargo check --all-targets`、`cargo test`、打包 NSIS、产物断言、upload-artifact `nemo-windows-x64`），14–16（Release 正文 / GitHub Release / OSS）因非发布 push 按设计 skipped。
+
+#### 实机验收（CI 产物）与追加修复 `82e4495`
+
+下载 run `52325277924` 的 artifact `nemo-windows-x64`（`18063445659`，115,653,950 B；setup sha256 `49697a25…` 与 `.sha256` 一致）→ `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ./nemo-full-x64-setup.exe /S` 静默换装（同版本号 2.1.7，`nemo.exe` 14,686,720 B）→ Python `subprocess.Popen(['explorer.exe', …])` 启动（Git Bash 直接 `explorer.exe` 传中文路径不生效，见 §9.28 同类坑）。
+
+- **镜像（已通）**：点左侧图标轨底部「设置」后 tick.log 出现 `[pv] 镜像落位 l=384 t=62 r=1524 b=1019 vp=2036x1153`（128×72 CSS px 的洞）；`EnumWindows` 见 `NemoMpvMirror vis=1 rect=(1094,319,1286,427)` = 192×108（×1.5 DPI），z 序 `主窗口 → 镜像窗 → NemoMpvHost` 与设计一致；`IsIconic/不可见` 或切回播放视图时 `[pv] 镜像收起`。屏幕采样该矩形 1.2 s 两帧：亮度 0–240、平均差 80/255 → DWM 缩略图确实每帧在合成视频（不是黑底/静态）。`win_poster` 遮挡轮询未把镜像窗算成遮挡（`occluded=false`）。
+- **时移（清单通、分片在本机 IPv4 网络下不通 → 已加固）**：`/ysp/cctv1.m3u8` 200 · 737B · 2.9s；`/ysp/cctv1.m3u8?ts=1` 200 · 466B · 19.8s，分片行 `/seg/cctv1/<sid>.ts?ts=1`，日志 `[ysp] 清单 cctv1（时移） 本地刷新成功 · 本地路径 19811ms · 票#1`。但取分片两次候选（`tlivecloud-playback-cdn.ysp.cctv.cn` / `bktlivecloud-playback-cdn.ysp.cctv.cn`）都传输失败 ~15 s（时移失败不换票不记死片，行为对齐 mac：`[ysp] 分片 … 时移取不到（不换票重试）`）。**根因**：本机 `60.255.151.218:443`（两域名同一 IPv4）TCP 8 s 超时；同域名 IPv6 `2402:4e00:c025:ff29::10` TCP 0.03 s、TLS1.2 0.17 s 正常。`prefer_ipv4_resolver` 把 IPv4 排前，ureq `connect_host` 的 connect 预算 = 请求总超时（分片 12 s）在多个地址间 `/= 2`，IPv4 黑洞吃光预算，IPv6 根本轮不到；日志 15 s ≈ 一次候选的耗时。
+- **追加修复 `82e4495`**（远端 **`f00c52c51953cb277be8606ba64f7c154ac6121d`**，`REMOTE_PARENT=6f1eae4c…`）：① `relay/ysp.rs::agent()` 加 `.timeout_connect(Duration::from_secs(4))` —— 每个地址约 2 s 建连，IPv4 不通就落到下一个（IPv6）；IPv4 正常时（mac 那边）仍第一个连 IPv4，行为不变；② `mpv/view_win.rs::create_mirror_window` 加 `WS_EX_TRANSPARENT` —— 镜像窗只读不接鼠标，点击/滚轮/悬停穿透回下面主窗口的网页层（拖窗口经过预览栏不被挡）。CI run **`52330069058`**（push，head `f00c52c5`，15:50:18Z → 15:54:56Z，约 4.6 分钟）**success**，步骤 1–13、17 全绿。
+- **加固后复测**（装 run `52330069058` 产物 `18063049172`，115,646,968 B，setup sha256 `3f9050b0…` 与 `.sha256` 一致，PID 22348）：
+  - **镜像**：打开设置视图 `[pv] 镜像落位 l=384 t=62 r=1524 b=1019 vp=2036x1153`；`NemoMpvMirror` 扩展样式 `0x80000a0`（`WS_EX_NOACTIVATE｜WS_EX_TOOLWINDOW｜WS_EX_TRANSPARENT`）rect `(1094,319,1286,427)`；`WindowFromPoint(1190,373)` 命中 WebView2 子窗 `Chrome_RenderWidgetHostHWND`（root = 主窗 `Tauri Window`）→ **鼠标穿透生效**；1.1 s 两帧亮度均值 114、平均差 13.5 → 画面实时；再点设置键回播放 → `[pv] 镜像收起`、镜像窗 `vis=0`。
+  - **时移**：`?ts=1` 清单 200 · 466B · **4.7 s**（加固前 19.8 s）。分片仍取不到，但形态已从「每候选 15 s 超时」变成「4.5 s 内两候选都报 `读 body 失败: An existing connection was forcibly closed by the remote host`」——说明已落到 IPv6，然后撞上 mac 注释里那条「IPv6 读 body 被 reset」；而本机到 `60.255.151.218` 的 IPv4 不通，两路都拿不到时移分片（上游/本机网络限制，非代码路径）。日志仍按设计 `[ysp] 分片 cctv1/… 时移取不到（不换票重试）` 回 502。**普通直播不受影响**：`/ysp/cctv1.m3u8` 200 · 0.63 s、末片 200 · 2.8 MB · 0.32 s（`bklive-dtocnc-cdn` 200，`live-dtocnc-cdn` 403 换边，与之前一致）。
+
+**真实使用注意**：开启时移后地址带 `?ts=1`，清单取 `playbacktime=now-20`，分片只能落到 DVR 窗口内、比实时晚约 20 s 起的时移；日志见 `[ysp] 清单 cctvX（时移）本地刷新…`、`[ysp] 分片 … 时移取不到（不换票重试）`；版权限制频道提示不支持。若切回实时，设置页关掉开关即可（旧 `?ts=1` 地址会被正则自愈重写）。
+
+**未做/说明**：镜像已实机验证（落位/实时画面/鼠标穿透/收起）；时移的清单与改写已实机验证，**分片播放未能在本机网络验收**——`playback-cdn` 的 IPv4 在本机不通、IPv6 读 body 被上游重置，两者都不是代码能绕的（换到 IPv4 可达的网络即按 mac 同路径工作；IPv4 仍优先，只是建连 4 s 超时后会落到 IPv6）。未发版（版本仍 2.1.7，两份 CI 产物都只是未发布的 2.1.7 构建；本机装的就是后者）。
