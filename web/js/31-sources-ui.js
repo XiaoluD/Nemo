@@ -327,8 +327,10 @@ function renderTopNow() {
  *   ① 文本：台名 / 节目名 / 已播 NN% · 剩余 mm:ss，与 A01 顶栏面包屑同源（state.current +
  *      nowProgram()），写入点是 renderNowProg()（切台 / EPG 到达 / 30s ticker 三条路都经过）；
  *   ② 缩略图 =「播放页缩影」（2026-12-28 二改）：网页模式抓 #video 当前帧到 256×144 canvas →
- *      JPEG dataURL 垫底；抓不到（mpv 原生壳 = 画面在网页层下面取不到帧 / 跨域流 canvas 被污染 /
- *      video 还没当前台的帧）就垫深色舞台底 + 原色台标水印，台标再缺 / 加载失败就首字块；
+ *      JPEG dataURL 垫底；抓不到（跨域流 canvas 被污染 / video 还没当前台的帧）就垫深色舞台底 +
+ *      原色台标水印，台标再缺 / 加载失败就首字块；**App 壳（原生 mpv）2026-12-28 A2 起不再
+ *      回退台标卡**：原生在网页层下面挂一块镜像视图同步主画面 IOSurface，实时视频直接透到
+ *      缩略图里（见下面「预览栏原生镜像」一节，body.pv-native）；
  *      上面一律叠播放页缩影浮层：底部渐变 + 节目名（#pvArtProg）+ 3px 进度线 + 直播角标 +
  *      右下迷你暂停圆点（随 .pvbar.is-paused 换成三角）—— 有帧没帧都像播放页缩到 128×72；
  *   ③ 暂停图标 / 音量条由 10-mpv-pip.js 的 setPauseUI() / applyVolume() 同步（单一出口），
@@ -447,6 +449,86 @@ function refreshPvThumb(force) {
   const now = Date.now();
   if (!force && now - __pvArtT < PV_THUMB_GAP) return;
   capturePvThumb();
+}
+
+/* ---------- 预览栏原生镜像（App 壳，2026-12-28 A2） ----------
+ * 网页播放时缩略图抓 <video> 帧（上面那套）；App 里主画面是垫在网页层下面的原生 mpv
+ * 视图（IOSurface → layer.contents），网页拿不到像素。这里不截帧 —— 原生在网页层下面
+ * 另挂一块「镜像视图」，每帧跟主视图塞同一张 IOSurface（零拷贝、同帧同频、全帧率），
+ * 缩略图里就是实时画面。网页这边只做两件事：
+ *   ① 把 #pvArt 的矩形报给原生（mpvCall('pvrect', { on, l, t, r, b, vw, vh })，
+ *      坐标系与视频 geometry 同一套内缩量 + 视口尺寸）；矩形变了才重发（去重），
+ *      视图关了 / 太窄 / mpv 掉线 → 发 on:false 并摘类；
+ *   ② 原生回 ok 后给 body 挂 pv-native：theme.css 把 .pv-art 的底与回退卡让开、
+ *      .pvbar 背景在缩略图那一块挖出透明洞 —— 垫在下面的原生镜像就透出来；
+ *      底部渐变 / 节目名 / 进度线 / 直播角标 / 迷你暂停点仍是 DOM 浮层，照旧压在画面上。
+ * 时机：body 视图类名一变（MutationObserver）立刻同步，不等 1s 计时器；窗口 resize 也同步；
+ * 50-bindings 的 1s 计时器再兜一层（顺带在 mpvOn 掉线后把镜像收起）。 */
+let __pvMir = false;      // body.pv-native 是否挂着
+let __pvMirKey = '';      // 上次报给原生的矩形键（去重；空 = 未报 / 已收起）
+let __pvMirWatch = false; // 观察器是否已装（一次性）
+
+function pvMirReady() {
+  return typeof mpvOn !== 'undefined' && !!mpvOn
+    && typeof nativeBridge !== 'undefined' && !!nativeBridge
+    && typeof mpvCall === 'function';
+}
+
+/* 收起镜像：摘类 + 通知原生藏视图（幂等） */
+function pvMirOff() {
+  if (__pvMir) {
+    __pvMir = false;
+    if (document.body) document.body.classList.remove('pv-native');
+  }
+  if (__pvMirKey) {
+    __pvMirKey = '';
+    try {
+      const p = mpvCall('pvrect', { on: false });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (e) { /* 旧壳无此 op：忽略 */ }
+  }
+}
+
+/* 上报矩形 / 维持镜像状态：只在「App 壳 + mpv 在播 + 预览栏可见 + #pvArt 有尺寸」时开着 */
+function syncPvNative() {
+  try {
+    if (!pvMirReady() || !pvViewOpen()) { pvMirOff(); return; }
+    const art = $('pvArt');
+    if (!art) { pvMirOff(); return; }
+    const r = art.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+    if (r.width < 8 || r.height < 8 || vw <= 0 || vh <= 0) { pvMirOff(); return; }   // ≤759 缩略图收起
+    // 先分别把四条边取整再换算内缩量（别对 r.right/r.bottom 的差取整）：亚像素 rect（如 top 61.5
+    // / bottom 133.5）若各取各的会得出 62 + 72 + 767 = 901 > 900，原生算出的高就少 1px。
+    const l = Math.round(r.left), t = Math.round(r.top);
+    const rr = vw - Math.round(r.right), bb = vh - Math.round(r.bottom);
+    if (vw - l - rr < 8 || vh - t - bb < 8) { pvMirOff(); return; }   // ≤759 缩略图收起
+    const key = [l, t, rr, bb, vw, vh].join(',');
+    if (key === __pvMirKey) {
+      if (__pvMir && !document.body.classList.contains('pv-native')) document.body.classList.add('pv-native');
+      return;
+    }
+    __pvMirKey = key;
+    const p = mpvCall('pvrect', { on: true, l: l, t: t, r: rr, b: bb, vw: vw, vh: vh });
+    if (!p || typeof p.then !== 'function') { __pvMirKey = ''; return; }
+    p.then((res) => {
+      if (key !== __pvMirKey) return;            // 等回包期间已经关了 / 矩形又变了
+      if (res && res.ok) { __pvMir = true; document.body.classList.add('pv-native'); }
+      else __pvMirKey = '';                      // 没落上：下一轮重试，绝不留下没人填的透明洞
+    }).catch(() => { if (key === __pvMirKey) __pvMirKey = ''; });
+  } catch (e) { /* 镜像只是增强，出错不影响预览栏本体 */ }
+}
+
+/* 装一次性观察器（只在 App 壳 + 在播时才会装）：视图类名一变就同步；窗口 resize 也同步。 */
+function pvMirWatchStart() {
+  if (__pvMirWatch) return;
+  __pvMirWatch = true;
+  try {
+    if (document.body && typeof MutationObserver === 'function') {
+      new MutationObserver(() => syncPvNative()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.addEventListener('resize', () => syncPvNative());
+  } catch (e) { /* 缺观察器就靠 1s 计时器兜底 */ }
 }
 
 /* 预览栏全量重画（clockOnly: true 只刷新时钟类文字/进度线 —— 1s 计时器用） */

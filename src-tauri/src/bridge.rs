@@ -762,6 +762,26 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
             player.set_volume(f(msg, "value"));
             Ok(json!({ "ok": true }))
         }
+        // 预览栏镜像（2026-12-28 A2）：网页把预览栏缩略图 #pvArt 的矩形报上来
+        // （与 geometry 同一套口径：l/t/r/b 内缩量 + 视口 vw/vh）。on=true 落位并显示
+        // 网页层下面那块原生镜像视图，on=false 收起。只改一块 NSView 的 frame/hidden，
+        // 由 Player 排到主线程落地；帧内容走现有 set_surface，不经过这里。
+        "pvrect" => {
+            let on = msg.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            if on {
+                player.mirror_place(
+                    f(msg, "l"),
+                    f(msg, "t"),
+                    f(msg, "r"),
+                    f(msg, "b"),
+                    f(msg, "vw"),
+                    f(msg, "vh"),
+                );
+            } else {
+                player.mirror_hide();
+            }
+            Ok(json!({ "ok": true }))
+        }
         "setopt" => {
             let key = s(msg, "key");
             let value = s(msg, "value");

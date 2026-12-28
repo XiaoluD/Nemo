@@ -351,6 +351,71 @@ const ok = (cond, label, extra) => {
   ok(w640.bodyCls && w640.bar === 'none' && w640.scrimTop === 0 && w640.left === 0,
     '≤640：整条预览栏隐藏，视图回到全屏停靠（top:0 / left:0）', JSON.stringify(w640));
 
+  // ---------- 8. 原生镜像（App 壳模拟，2026-12-28 A2） ----------
+  // 网页冒烟没有原生壳：这里用一份假的 __TAURI_INTERNALS__ 让 00-tauri-bridge 装出
+  // nativeBridge（html.native + mpvCall 走 invoke('mpv_call')），把 pvrect 上报与
+  // body.pv-native 的挂/摘时机钉住；真正的镜像画面在 App 里验（tick.log 的 [pv] 镜像落位）。
+  const ctx2 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx2.addInitScript(() => {
+    try { document.cookie = 'nemo-auth-ok=ok; path=/'; } catch (_) { /* 同主上下文 */ }
+    window.__inv = [];
+    window.__TAURI_INTERNALS__ = { invoke: (cmd, args) => {
+      window.__inv.push({ cmd, args });
+      return Promise.resolve({ ok: true });
+    } };
+  });
+  const p2 = await ctx2.newPage();
+  await p2.goto(BASE + '/index.html', { waitUntil: 'domcontentloaded' });
+  await sleep(1800);
+  const mirOpen = await p2.evaluate(async () => {
+    const g = (id) => document.getElementById(id);
+    mpvOn = true;
+    setSettingsOpen(true);
+    await new Promise((r) => setTimeout(r, 1300));
+    const art = g('pvArt').getBoundingClientRect();
+    const rects = window.__inv.filter((x) => x.cmd === 'mpv_call' && x.args && x.args.msg && x.args.msg.op === 'pvrect').map((x) => x.args.msg);
+    return {
+      native: document.documentElement.classList.contains('native'),
+      has: document.body.classList.contains('pv-native'),
+      rects: rects,
+      art: [Math.round(art.left), Math.round(art.top), Math.round(art.width), Math.round(art.height)],
+      artBg: getComputedStyle(g('pvArt')).backgroundColor,
+      fb: getComputedStyle(g('pvFb')).display,
+      barBorder: getComputedStyle(g('pvBar')).borderBottomWidth,
+    };
+  });
+  const lastOn = mirOpen.rects.filter((r) => r.on).slice(-1)[0] || {};
+  ok(mirOpen.native && mirOpen.has && mirOpen.artBg === 'rgba(0, 0, 0, 0)' && mirOpen.fb === 'none',
+    'App 壳 + mpv 在播：原生确认后挂 pv-native，缩略图让出透明洞（.pv-art 透明、回退卡收起）',
+    `bg ${mirOpen.artBg} / border ${mirOpen.barBorder}`);
+  ok(lastOn.on === true && lastOn.vw === 1440 && lastOn.vh === 900
+    && lastOn.t === mirOpen.art[1] && 900 - lastOn.b === mirOpen.art[1] + mirOpen.art[3]
+    && 1440 - lastOn.l - lastOn.r === mirOpen.art[2] && 900 - lastOn.t - lastOn.b === mirOpen.art[3],
+    'pvrect 上报的矩形 = #pvArt 的盒（内缩量口径与 geometry 一致：l/t/r/b + vw/vh）', JSON.stringify(lastOn));
+  const mirClose = await p2.evaluate(async () => {
+    setSettingsOpen(false);
+    await new Promise((r) => setTimeout(r, 400));
+    const rects = window.__inv.filter((x) => x.cmd === 'mpv_call' && x.args && x.args.msg && x.args.msg.op === 'pvrect').map((x) => x.args.msg);
+    return { has: document.body.classList.contains('pv-native'), last: rects[rects.length - 1] || {}, n: rects.length };
+  });
+  ok(mirClose.has === false && mirClose.last.on === false,
+    '关掉视图（观察器即时响应）→ 摘 pv-native + 发 pvrect on:false 收起镜像', JSON.stringify(mirClose.last));
+  const mirBefore = await p2.evaluate(async () => {
+    mpvOn = true;
+    setSettingsOpen(true);
+    await new Promise((r) => setTimeout(r, 1300));
+    return document.body.classList.contains('pv-native');
+  });
+  await p2.setViewportSize({ width: 700, height: 860 });
+  await sleep(600);
+  const mirNarrow = await p2.evaluate(() => {
+    const rects = window.__inv.filter((x) => x.cmd === 'mpv_call' && x.args && x.args.msg && x.args.msg.op === 'pvrect').map((x) => x.args.msg);
+    return { has: document.body.classList.contains('pv-native'), last: rects[rects.length - 1] || {} };
+  });
+  ok(mirBefore === true && mirNarrow.has === false && mirNarrow.last.on === false,
+    '拖窄到 ≤759 缩略图收起 → 摘类 + on:false（不留没人填的透明洞）', JSON.stringify(mirNarrow.last));
+  await ctx2.close();
+
   ok(errs.length === 0, '无 pageerror', errs.join(' | '));
   await browser.close();
   console.log(fail ? 'PREVIEW-BAR: FAIL' : 'PREVIEW-BAR: OK');

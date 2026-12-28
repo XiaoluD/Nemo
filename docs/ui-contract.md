@@ -361,11 +361,28 @@ data-skin  = default | graphite | paper  ← 配色（中性灰 / 冷灰 / 米�
 - **「返回播放」不在预览栏里**：四个视图自己的头部已有胶囊（`#settingsClose` / `#gBack` / `#notifyBack` / `#watchBack`），
   紧跟在预览栏下方，预览栏再放一颗就是重复入口。预览栏里 `.pv-back` 必须为 0（`preview-bar.js` 守）。
 - **缩略图 =「播放页缩影」（2026-12-28 二改）**：底分两层——网页模式 `<video>` 有帧（`readyState≥2` 且有宽高）→ 离屏 canvas
-  居中裁 16:9 取 256×144 JPEG 垫帧，至多 4s 一次；`mpvOn`（原生画面在网页层下方，抓不到）或跨域 taint → 垫深色舞台底
+  居中裁 16:9 取 256×144 JPEG 垫帧，至多 4s 一次；`mpvOn`（App 壳，原生画面在网页层下方，网页拿不到像素）→ **改走原生镜像**
+  （下一条）；镜像没启用 / 跨域 taint → 垫深色舞台底
   （`--color-media-backdrop` + 品牌径向光）+ **原色台标水印**（`./logo/tv/` 白图形，经 `ktLocalLogo`；舞台恒暗，浅色主题不能换 `ink/` 墨色版）
   → 没台标再退首字块。面上无论有帧没帧都叠同一套缩影浮层：底部渐变遮罩 + 节目名（`#pvArtProg`，与 `#pvProg` 同文案，无节目 `hidden` 不占位）
   + 3px 进度线 + 左上「直播」胶囊 + 右下 14×14 白圆迷你暂停圆点（随 `.pvbar.is-paused` 换三角；`--color-ink-inv` 底 + `--color-media-backdrop` 图形，两主题一致）。
   `is-idle`（没台在播）时整套浮层收起。只在 `#pvThumb` 上 `setAttribute('src', dataURL)`，不写静态 `src`；`error` / 切台 / `emptied` 都清回舞台底。
+- **App 壳 = 原生镜像视图（2026-12-28 A2，实时画面）**：网页不截帧；原生在网页层**下面**另挂一块只读镜像
+  `NSView`（`view.rs` 的 `MpvView.mirror`：`attach` 时建好、默认 hidden、`cornerRadius 10 + masksToBounds +
+  contentsGravity=resizeAspectFill`），每帧在 `set_surface` 里跟主视频视图写**同一张 IOSurface**（零拷贝、同帧同频）；
+  主视图停播 `set_hidden(true)` 时镜像内容退回深色底 `#12151b`（不留上一台残影，洞也不会空着透桌面）。
+  链路：`31-sources-ui.js:syncPvNative()` 量 `#pvArt` → `mpvCall('pvrect', {on,l,t,r,b,vw,vh})`（l/t/r/b 与视频 `geometry`
+  同一套内缩量，四条边先取整再换算，避免亚像素 rect 算出 1px 差）→ `bridge.rs` op `"pvrect"` → `Player::mirror_place /
+  mirror_hide`（`run_on_main_thread`，只改 frame/hidden；tick.log 落 `[pv] 镜像落位 / 镜像收起`）→ 回 `{ok:true}` 后网页才给
+  `body` 挂 `pv-native`。**类只在原生确认后挂**：网页端（无 `nativeBridge`）永远不挂，透明洞不会露出来。
+  网页让洞（`theme.css` `body.pv-native` 段）：`.pvbar` 背景换成四块色带（上 10 / 下 10 / 左 20 / 右 `calc(100% - 148px)`）
+  中间正好留出 `#pvArt` 盒大小（bar 高 92、padding 0 20、128×72 居中），底边线改 `box-shadow: inset 0 -1px 0`（有
+  `border-bottom` 时可见高只剩 91，居中缩略图会停在 9.5，洞差 0.5px）；`.pv-art` 透明 + `outline: 6px solid var(--color-surface)`
+  环盖四角（方形洞−圆角盒的小三角用 bar 底色补回，观感仍是 r10）；`.pv-thumb` / `.pv-fb` `display:none`。
+  浮层（`.pv-shade / .pv-artprog / .pv-artfill / .pv-live / .pv-mini`）是 `.pv-art` 子节点，照旧压在镜像画面上。
+  收起时机：视图类名一变 `MutationObserver` 即时、`resize` 同步、1s ticker 兜底（`mpvOn` 掉线 / ≤759 量不到矩形）→ 发 `on:false` 摘类。
+  ⚠️ 洞的位置写死在四块色带里：改 `.pvbar` 高度、左右内衬或缩略图尺寸时必须同步改这四处（`preview-bar.js` 的 pvrect 矩形断言
+  也钉着 1440×900 下 `l=384,t=62,r=928,b=766`）。`≤759` 那段媒体查询把背景还原成纯色，防类没摘干净时留洞。
 - **控件走既有单一出口**：播放键 `$('pause').click()`（禁用态跟 `#pause` 走）；静音 `toggleMute()`；
   音量 `applyVolume(v, true)`（键盘 →/↑ +6、Shift 12、←/↓ −、Home 0、End 100；指针拖动 `setPointerCapture`）。
   `applyVolume → syncPvVol()`、`setPauseUI → is-paused + aria`（`10-mpv-pip.js`），**不要在预览栏里另写一套音量/暂停状态**。

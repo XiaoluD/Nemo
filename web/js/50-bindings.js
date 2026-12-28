@@ -378,8 +378,13 @@ function bindAll() {
   }
 
   // 视图开着时每秒刷一次时钟类文字（已播% / 剩余 mm:ss / 进度线 + 到点补一帧缩略图）；
-  // 视图关着空转一行就退 —— 不另开定时器，也就不用去订阅四个视图类名的变化。
+  // 视图关着空转一行就退 —— 不另开定时器（视图类名变化由 31-sources-ui 的 pv-native 观察器即时响应）。
+  // syncPvNative() 在 return 之前跑：App 壳里视图关掉 / mpv 掉线时，这一秒内要把原生镜像收起，
+  // 不能等下一轮视图打开才动手。
   setInterval(() => {
+    // App 壳才装观察器（视图类名一变的即时响应 + resize 同步），网页端什么都不装
+    if (typeof pvMirReady === 'function' && pvMirReady()) pvMirWatchStart();
+    syncPvNative();
     if (!pvViewOpen()) return;
     renderPv({ clockOnly: true });
     refreshPvThumb(false);

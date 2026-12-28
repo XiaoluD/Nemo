@@ -484,6 +484,13 @@ pub struct MpvView {
     /// 现在由 MpvView 持有，和视频一起由 `apply_geometry` 在同一次提交里落地。
     #[cfg(target_os = "macos")]
     plate: *mut c_void,
+    /// 预览栏镜像视图（2026-12-28 A2）：垫在网页层下面的一块独立小 NSView。
+    ///
+    /// 只在四个视图（设置 / 节目指南 / 一起看 / 我的任务）打开、网页上报 `#pvArt` 矩形
+    /// （mpv op `pvrect`）后才显示；每帧与视频视图一起把同一张 IOSurface 塞进
+    /// `layer.contents`（零拷贝、同帧同频）—— 预览栏缩略图里就是实时画面。
+    #[cfg(target_os = "macos")]
+    mirror: *mut c_void,
     #[cfg(not(target_os = "macos"))]
     _priv: (),
 }
@@ -700,7 +707,45 @@ impl MpvView {
                 msg_insert(host, "addSubview:positioned:relativeTo:", plate, -1, view);
             }
 
-            Some(MpvView { raw: view, plate })
+            // ---- 预览栏镜像视图（2026-12-28 A2）----
+            //
+            // 四视图盖住播放页时，顶栏下那条 92px 预览栏要一张「正在播什么」的实时缩略图。
+            // App 里主画面是上面这块原生视图（IOSurface → layer.contents），网页拿不到像素；
+            // 这里再建一块同款小 NSView 垫在网页层下面，每帧跟主视图塞同一张 IOSurface
+            // （见 set_surface）—— 零拷贝、同帧同频、全帧率，不占主线程也不跨桥。
+            // 网页层在 #pvArt 那一块留透明洞（body.pv-native），镜像就透出来；
+            // 渐变 / 节目名 / 进度线 / 直播角标 / 迷你暂停点仍是网页 DOM 浮层，压在它上面。
+            // 显隐由网页的 mpv op=pvrect 决定（mirror_place / mirror_hide），默认藏；
+            // 没帧时 contents 是深色底（同底板 #12151b），透明洞永远不会空着透出桌面。
+            // 圆角 10 = 网页 .pv-art 的 --radius-btn；resizeAspectFill 对应网页 cover 语义。
+            let mirror = {
+                let alloc3 = msg_0(cls, "alloc");
+                let m = f(alloc3, sel("initWithFrame:"), CGRect::new(0.0, 0.0, 128.0, 72.0));
+                if m.is_null() {
+                    std::ptr::null_mut()
+                } else {
+                    msg_bool(m, "setWantsLayer:", true);
+                    let ml = msg_0(m, "layer");
+                    if !ml.is_null() {
+                        msg_f64(ml, "setCornerRadius:", 10.0);
+                        msg_bool(ml, "setMasksToBounds:", true);
+                        msg_obj(ml, "setContentsGravity:", nsstring("resizeAspectFill"));
+                        msg_obj(ml, "setMinificationFilter:", nsstring("linear"));
+                        msg_obj(ml, "setMagnificationFilter:", nsstring("linear"));
+                        let dark = solid_image(18, 21, 27);
+                        if !dark.is_null() {
+                            msg_obj(ml, "setContents:", dark);
+                            CGImageRelease(dark);
+                        }
+                    }
+                    msg_bool(m, "setHidden:", true);
+                    msg_void_usize(m, "setAutoresizingMask:", 0);
+                    msg_insert(host, "addSubview:positioned:relativeTo:", m, -1, below);
+                    m
+                }
+            };
+
+            Some(MpvView { raw: view, plate, mirror })
         }
     }
 
@@ -953,6 +998,18 @@ impl MpvView {
             if !self.plate.is_null() {
                 msg_bool(self.plate, "setHidden:", !hidden);
             }
+            // 预览栏镜像跟着停播 / 失败退回深色底：别把上一台的画面残留在缩略图里。
+            // （镜像自身的显隐由 pvrect 管，这里只换内容。）
+            if hidden && !self.mirror.is_null() {
+                let ml = msg_0(self.mirror, "layer");
+                if !ml.is_null() {
+                    let dark = solid_image(18, 21, 27);
+                    if !dark.is_null() {
+                        msg_obj(ml, "setContents:", dark);
+                        CGImageRelease(dark);
+                    }
+                }
+            }
         }
     }
 
@@ -1179,6 +1236,15 @@ impl MpvView {
                 msg_void_bool(txn, "setDisableActions:", true);
             }
             msg_obj(layer, "setContents:", surface);
+            // 预览栏镜像：同一张 IOSurface 再塞一份（两块图层共享、零额外拷贝）。
+            // 镜像没请求（pvrect on）时视图是 hidden 的，这里照样跟上最新帧，
+            // 等网页打开视图那一瞬直接就是当前画面，不会先闪一帧旧的。
+            if !self.mirror.is_null() {
+                let ml = msg_0(self.mirror, "layer");
+                if !ml.is_null() {
+                    msg_obj(ml, "setContents:", surface);
+                }
+            }
             if !txn.is_null() {
                 msg_void(txn, "commit");
             }
@@ -1187,6 +1253,89 @@ impl MpvView {
 
     #[cfg(not(target_os = "macos"))]
     pub fn set_surface(&self, _surface: *mut c_void, _w: usize, _h: usize) {}
+
+    /// 预览栏镜像落位（主线程调用；由 bridge.rs 的 mpv op `pvrect` 转来）。
+    ///
+    /// 入参与视频 geometry 同一套口径：l/t/r/b = `#pvArt` 距视口四边的内缩量、
+    /// vw/vh = 视口尺寸。宿主管 mirror 自己的 superview（窗口 contentView）——
+    /// 主视图被 PiP 搬去小窗时也不影响它。视口与宿主 1:1（与 apply_geometry 同一假设），
+    /// 乘 hw/vw 只是兜拖窗期间网页已提交尺寸与宿主瞬时不一致。
+    /// 矩形太小（≤759 缩略图 display:none → 量出来是 0）→ 直接藏，不留洞。
+    #[cfg(target_os = "macos")]
+    pub fn mirror_place(&self, l: f64, t: f64, r: f64, b: f64, vw: f64, vh: f64) -> bool {
+        use sys::*;
+        if self.mirror.is_null() {
+            return false;
+        }
+        unsafe {
+            let host = msg_0(self.mirror, "superview");
+            if host.is_null() {
+                return false;
+            }
+            let hb = msg_rect_get(host, "bounds");
+            let (hw, hh) = (hb.size.width, hb.size.height);
+            if hw <= 0.0 || hh <= 0.0 || vw <= 0.0 || vh <= 0.0 {
+                return false;
+            }
+            let sx = hw / vw;
+            let sy = hh / vh;
+            let w = hw - (l + r) * sx;
+            let h = hh - (t + b) * sy;
+            if w < 8.0 || h < 8.0 {
+                self.mirror_hide();
+                return false;
+            }
+            let x = l * sx;
+            let flipped = msg_bool_get(host, "isFlipped");
+            let y = flip_y(hh, t * sy, h, flipped);
+            let ct = class("CATransaction");
+            if !ct.is_null() {
+                msg_void(ct, "begin");
+                msg_void_bool(ct, "setDisableActions:", true);
+            }
+            let old = msg_rect_get(self.mirror, "frame");
+            if (old.origin.x - x).abs() > 0.5
+                || (old.origin.y - y).abs() > 0.5
+                || (old.size.width - w).abs() > 0.5
+                || (old.size.height - h).abs() > 0.5
+            {
+                msg_rect(self.mirror, "setFrame:", CGRect::new(x, y, w, h));
+            }
+            msg_bool(self.mirror, "setHidden:", false);
+            if !ct.is_null() {
+                msg_void(ct, "commit");
+            }
+            true
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn mirror_place(&self, _l: f64, _t: f64, _r: f64, _b: f64, _vw: f64, _vh: f64) -> bool {
+        false
+    }
+
+    /// 收起预览栏镜像（四个视图关了 / 太窄 / 停播）。幂等，主线程。
+    #[cfg(target_os = "macos")]
+    pub fn mirror_hide(&self) {
+        use sys::*;
+        if self.mirror.is_null() {
+            return;
+        }
+        unsafe {
+            let ct = class("CATransaction");
+            if !ct.is_null() {
+                msg_void(ct, "begin");
+                msg_void_bool(ct, "setDisableActions:", true);
+            }
+            msg_bool(self.mirror, "setHidden:", true);
+            if !ct.is_null() {
+                msg_void(ct, "commit");
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn mirror_hide(&self) {}
 
     /// 窗口的 contentView 与其上的 webview 视图。
     ///

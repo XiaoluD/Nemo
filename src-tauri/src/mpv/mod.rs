@@ -809,6 +809,36 @@ impl Player {
         true
     }
 
+    /// 预览栏镜像（2026-12-28 A2）：把镜像视图落到网页报来的 `#pvArt` 矩形上。
+    ///
+    /// 只改一块 NSView 的 frame / hidden（主线程，微秒级），不碰 mpv、不碰主视频视图、
+    /// 不走上屏管线；帧内容由帧派发里现有的 `view.set_surface` 顺手写进去（同一张 IOSurface）。
+    /// 每次落位落一行 tick.log：预览栏打开时能直接看到镜像有没有摆上、摆在哪。
+    pub fn mirror_place(&self, l: f64, t: f64, r: f64, b: f64, vw: f64, vh: f64) {
+        let v = Arc::clone(&self.shared.view);
+        let app = self.shared.app.clone();
+        let _ = self.shared.app.run_on_main_thread(move || {
+            let ok = v.mirror_place(l, t, r, b, vw, vh);
+            crate::bridge::append_line(
+                &app,
+                &format!(
+                    "[pv] 镜像{} l={l:.0} t={t:.0} r={r:.0} b={b:.0} vp={vw:.0}x{vh:.0}",
+                    if ok { "落位" } else { "未落位" }
+                ),
+            );
+        });
+    }
+
+    /// 收起预览栏镜像（四个视图关了 / 太窄 / 停播）。主线程，幂等。
+    pub fn mirror_hide(&self) {
+        let v = Arc::clone(&self.shared.view);
+        let app = self.shared.app.clone();
+        let _ = self.shared.app.run_on_main_thread(move || {
+            v.mirror_hide();
+            crate::bridge::append_line(&app, "[pv] 镜像收起");
+        });
+    }
+
     /// 诊断包 `mpv.json` 用：内核版本 / 解码与渲染状态（设计 §9）。
     /// 只读属性查询，不读像素、不读节目内容。锁拿不到时由调用方先判（`diag::mpv_snapshot`）。
     pub fn diag_snapshot(&self) -> Value {
