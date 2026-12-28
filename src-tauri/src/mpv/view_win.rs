@@ -61,7 +61,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, IsIconic, IsWindow,
     IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow, GW_HWNDNEXT, HWND_NOTOPMOST,
     HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// 自注册窗口类名（`STATIC` 是给子窗口用的，顶层 `WS_POPUP` + `STATIC` 会带对话框底色
@@ -164,7 +165,9 @@ fn create_mirror_window() -> isize {
     let cls = wide(MIRROR_CLASS);
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            // WS_EX_TRANSPARENT（2026-12-28）：只读画面不接鼠标 —— 点击/滚轮/悬停都穿透回
+            // 下面主窗口的网页层（预览栏本身在缩略图区没有交互，但拖窗口时别被它挡住）。
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
             cls.as_ptr(),
             ptr::null(),
             WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,

@@ -1573,6 +1573,13 @@ fn agent() -> &'static ureq::Agent {
         ureq::AgentBuilder::new()
             // 兜底总超时；每次请求还会用 `.timeout()` 单独收紧
             .timeout(Duration::from_secs(20))
+            // 建连单独收紧到 4 秒（2026-12-28，Windows 实测）：ureq 把 connect 预算在解析出
+            // 的多个地址间对半分（见 ureq `stream.rs::connect_host`：`deadline /= 2`）。不设
+            // 这一项时 connect 预算 = 请求总超时（分片 12 s），IPv4 黑洞会把 12 s 吃光、
+            // 排在后面的 IPv6 根本轮不到（`tlivecloud-playback-cdn` 本机 IPv4 60.255.151.218
+            // TCP 直接超时，同域名 IPv6 握手 0.03 s）。设 4 s：每个地址约 2 s，IPv4 不通
+            // 就落 IPv6；IPv4 正常时（mac 那边）照旧第一个连 IPv4，行为不变。
+            .timeout_connect(Duration::from_secs(4))
             // IPv4 优先（见上）：时移分片经 IPv6 会被中途 reset
             .resolver(prefer_ipv4_resolver)
             .build()
