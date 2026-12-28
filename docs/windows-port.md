@@ -1389,3 +1389,30 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 **CI 插曲：cargo test 并行随机假红**：push 触发的 run `52235923782` 连跑 3 次全红，每次红在不同测试上——`log::shape_tests::ring_keeps_last_32`（两次，`src\log\mod.rs:1329`「最新一条应当在环里」）与 `mpv::tests::load_timeout_reports_mpv101_card_and_log`（一次，`src\mpv\mod.rs:2345`「作废的超时不许落任何记录」）。原因是日志采集夹具（`log::tests::capture`）是进程级全局状态，`cargo test` 默认多线程并行时别的测试随手 `emit` 的记录落进断言窗口（合入的 main 代码自带，和本轮改动无关；`cargo check --all-targets` 步骤 9 在三次里都是 success，证明 `cast.rs` 改动可编译）。修法：`.github/workflows/windows.yml` 的 `cargo test` 步骤加 `env: RUST_TEST_THREADS: "1"`（整套测试只需几秒），提交 `07174e8` → 远端 `7c14b106`；run `52237007915`（#51）**success**（步骤 1–17 全绿，含 cargo check、cargo test、打包）。
 
 **未发版**：修正在 `feat/windows`（远端 `7c14b106`），本机 2.1.7 已靠「杀 worker 重拉」恢复；要让修复随客户端安装包下发需发 2.1.8（等用户确认）。
+
+### 9.30 第 47 轮：「回看还是用不了」——回看 CDN 只通 IPv6 + 单连接传 60–240 KB 就被 reset，分片改 worker 分块中继；按用户拍板重发 2.1.7（2026-12-28 14:25–15:30，`feat/windows`）
+
+**用户反馈**：「回看还是用不了；」
+
+**第一层（没进安装包）**：本机已装 2.1.7 的 `web/js/40-playback.js` 仍是 00:42 的旧文件（29281 B，`castWorkerPort` + 写死 `http://127.0.0.1:`），`tick.log` 里 mpv 拿到的还是 `http://127.0.0.1:7909/cctv5.m3u8?playbacktime=…` → `Could not connect to server`，而 worker 实际绑在 `127.0.0.2:7909` —— 第 46 轮的两个修复（`castWorkerBase` 走 `/cast/index.json` 的 `host`、worker 超龄回收）都在分支上，**不在 2.1.7 安装包里**；且本机旧 worker 也是旧代码。
+
+**第二层（就算 host 对，worker 回看自身也 502）**：
+
+| 探针（清代理直跑 `make_catchup_playlist`） | 结果 |
+|---|---|
+| 不开 fast DNS | `bkliveinfo 0.69s http=200`；`dns 2.28s → ['2402:4e00:c025:ff29::10', '60.255.151.218']`；`playlist 0.19s http=200 len=1277` |
+| 开 fast DNS（安装版默认） | `dns 0.02s → ['60.255.151.218']`（A 记录，建连 6 s 超时/黑洞）；`playlist FAIL 10.02s URLError(timeout('timed out'))` |
+
+- **根因 A：fast DNS 只解析 A 记录**。回看 CDN `tlivecloud-playback-cdn.ysp.cctv.cn` 的 IPv4 地址黑洞，只能走 IPv6（30 ms 建连）；系统解析会把 IPv6 排前面。修法：`install_fast_dns` 加 `_dns_bad_until` 坏域名表（600 s），并包装 `socket.create_connection`：纯 IPv4 候选按 `FAST_CONNECT_TIMEOUT=1.0s` 限时试连，全失败记坏并退回 `original_connect`（此时走系统解析拿回 IPv6）。**踩坑**：第一版在 `with _dns_ip_lock:` 里调 `original(...)`，`original_connect → getaddrinfo → fast()` 再抢同一把锁自造死锁；`faulthandler.dump_traceback_later` 的 traceback 停在 `worker.py fast` ← `socket.py create_connection` 定位；修法 = 锁内只读 `known_bad`，`original` / `original_connect` 一律锁外调。
+- **根因 B：该 CDN 的 IPv6 边缘单连接传 64–245 KB 就被对端 reset**（`ConnectionResetError(10054)`）：同一清单 URL 15 次 5 次 reset；无 Range 整片 6/6 断；`Range: bytes=0-65535` 稳；256 KiB 3/4 成、512 KiB 2/4；并发 12×64 KiB 全成 0.45 s。对照：bkliveinfo 15/15、baidu 15/15、`mirrors.tuna.tsinghua.edu.cn` 3 MB 1.02 s 正常 ⇒ 是回看 CDN 侧问题，不是本机网络。修法：回看清单里的分片地址写成 `http://<worker host:port>/catchup.ts?=<b64url(上游直链)>`，worker 内 `_serve_catchup_segment` 按 `CATCHUP_CHUNK=256 KiB` 有界 Range 取、`CATCHUP_PARALLEL=4` 并发、单片 `CATCHUP_CHUNK_ATTEMPTS=4` 重试，按客户端 Range 回 200/206 + `Content-Range`（客户端要小 Range 时首片按它要的大小取，不白拉 256 KiB）；清单 / 取流加 `_open_retry`（`CATCHUP_ATTEMPTS=4`）。mpv 只连回环。
+- **提交**：`718a936`（`web/cast/worker.py` +225/−3）→ 远端 `40567925be`；说明 `1f06cb0`（`.changes/release-windows-2.1.7.md` 补回看一条 + `build-notes.mjs v2.1.7` 重建 `CHANGELOG.md` 段）→ 远端 `f2517cd0`。
+- **验证（仓库新代码 + 临时 worker，清代理）**：`/cctv5 catchup#1 200 2.06–2.41s len=556370`（663 片全为 `/catchup.ts?=` 代理地址）、二次命中缓存 `0.00s`；`/cctv1` 0.73–1.80 s、`/cctv4` 0.84–2.42 s；`seg[0,1,2,331,662]` `Range 0-4095` 均 206（0.14–0.20 s）；`full seg[331]` 200、3,306,544 B、2.11 s、首字节 `47`（TS sync）；`/cctv2 live` 200（另一轮偶发 503 `device playback unavailable`，与本轮无关）。
+- **工具坑**：Bash 环境里有 `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:14842`、`NO_PROXY` 不含 `127.0.0.2`，urllib 会走代理 → 测 worker 一律 `env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy NO_PROXY='*' py -3 -B -X utf8 …`，否则假 502 / 假 reset / 31 s 卡死。
+
+**发版：把修好的包直接替换成 2.1.7（用户拍板「替换成2.1.7」，不占 v2.1.8）**：
+- `workflow_dispatch` `windows.yml` `publish_tag=v2.1.7`（ref `feat/windows`，head `f2517cd0`）→ run **`52244637485`**（07:04:13Z→07:15:49Z，约 11.6 分钟）**success**，步骤 1–17 全绿（单测 / verify-nemo / setup-mpv / cargo check / cargo test / 打包 / 产物断言 / Release / OSS / artifact `18030361195`）。
+- OSS `latest-win.json` 已被覆盖（`pub_date 2026-12-28T07:11:55Z`）：zip `sha256 8a5f4395…` `size 63659279`（旧 `dbf3cdb8…` 63650758）、`sig` 128 hex `ec3e5cf4…`；setup `sha256 7f3d0e56…` `size 52047120`（旧 `53138a02…` 52040500）、`sig` 128 hex `e3a2c8d3…`。GitHub Release `v2.1.7` 的 x64 四件同步刷新、正文含回看修复。
+- **本机换装**：版本号没变，应用内更新仍显示「已是最新 2.1.7」，于是直接从 OSS 下新 setup（sha256 与清单一致）静默装。**坑**：Git Bash 会把 `/S` 转成 `C:/Program Files/Git/S`，安装器弹「小丑鱼 2.1.7 安装」向导卡住；要 `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ./…-setup.exe /S` → exit 0。装后 `nemo.exe 14656000`、`web/cast/worker.py 37368`、`web/js/40-playback.js 29635`（含 `castWorkerBase`）。经 explorer 启动（PID 22060，15:20:35）：`[cast] 投屏 worker 就绪 · 127.0.0.2:3967 · 设备初始化 3ms`、`/cast/cctv5.m3u8` 直播首帧 4104 ms、`[upd] 检查完成 已是最新 current=2.1.7`。
+- **安装版实测回看**（今天 14:00–14:20 cctv5，直连 `127.0.0.2:3967`）：`/cctv5.m3u8?playbacktime=…` **200 2.13 s，217 片全为 `/catchup.ts?=`**；首片整取 **200 4.01 s，2,444,376 B，ts_sync=71**；`Range 0-4095` **206 0.34 s**，`Content-Range: bytes 0-4095/2444376`。
+
+**未做/说明**：回看在 App 内的最终观感（mpv 起播、拖进度条）待用户实机点一下确认；`/ysp` 源 cctv5 403 仍是上游侧未动；远端 `main`（mac）的 `web/cast/worker.py` 是另一份旧实现，本轮修复只在 `feat/windows`，mac 若要回看修复需另行同步。
