@@ -1416,3 +1416,37 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - **安装版实测回看**（今天 14:00–14:20 cctv5，直连 `127.0.0.2:3967`）：`/cctv5.m3u8?playbacktime=…` **200 2.13 s，217 片全为 `/catchup.ts?=`**；首片整取 **200 4.01 s，2,444,376 B，ts_sync=71**；`Range 0-4095` **206 0.34 s**，`Content-Range: bytes 0-4095/2444376`。
 
 **未做/说明**：回看在 App 内的最终观感（mpv 起播、拖进度条）待用户实机点一下确认；`/ysp` 源 cctv5 403 仍是上游侧未动；远端 `main`（mac）的 `web/cast/worker.py` 是另一份旧实现，本轮修复只在 `feat/windows`，mac 若要回看修复需另行同步。
+
+### 9.31 第 48 轮：「mac 端提交了不少代码，把可以整合的先整合，打开 app 看看效果」——整合 main v2.1.8 的预览栏（PV）/ 括号归一化 / 去红线；时移直播与原生镜像暂缓（2026-12-28 22:40–23:30，`feat/windows`）
+
+**上游**：`git fetch origin main` 后 `c096884`（v2.1.7）→ `d8a1f1d`（v2.1.8）共 9 个提交（`688ed22` 时移直播+括号归一化、`92b4bd5` 去时移分片失败冷却、`78ae586`→`5222192` P03 信息条加后撤回、`2d34377` 播放条去红线、`2d70700` 预览栏 V06、`27188cd` 预览栏原生镜像 A2、`c5e8979` v2.1.8 发版、`d8a1f1d` smoke 注释）。对应 `.changes` 5 条：`ui-preview-bar.md`、`ui-preview-bar-native.md`、`playback-ysp-timeshift.md`、`playback-playbar-no-redline.md`、`epg-normname-brackets.md`。
+
+**能整合、已合入工作区（未提交时统计：23 文件 +1076/−95，另新增 `tools/smoke/preview-bar.js`）**：
+
+| 项 | 文件 | 说明 |
+|---|---|---|
+| 预览栏 PV（V06 四视图 92px 独立一条） | `web/index.html`（冲突两边都保留：本地启动遮罩兜底 `<script>` + main 的 `#pvBar` 整段）、`web/js/31-sources-ui.js`（+258：`pvViewOpen/pvLogoFor/resetPvThumb/syncPvArt/capturePvThumb/refreshPvThumb/renderPv/syncPvNative/pvMirReady/pvMirOff/pvMirWatchStart`，`renderNowProg` 调 `renderPv()`）、`web/js/50-bindings.js`（+92：`bindAll` 接线 + 1 s `setInterval`）、`web/js/10-mpv-pip.js`（+27：`syncPvVol(v)`，`setPauseUI` 同步 `pvBar.is-paused`/`pvPlay`） | 仅 `body.settings-view/guide-view/notify-view/watch-view` 显示，≤640 隐藏、影院/TV/专注(≥961) 不出现；`#pvPlay`/`#pvMute`/`#pvVol` 汇到既有出口 `$('pause').click()`/`toggleMute()`/`applyVolume()`，无第二套播放状态 |
+| PV 样式 + 播放条去红线 | `web-next/src/theme/theme.css`（与本地 Windows 改动 `git merge-file` 零冲突）+ `web/vendor/b-theme.css`、`web/vendor/b-manifest.json`（`cd web-next && npm run build:all` 重建，219.12 kB，`b-manifest: 写入 …（5 个产物，scope=theme）`） | `.pvbar` 全套 + `.playbar { border-top: 0 }` |
+| 原生镜像协议桩 | `src-tauri/src/bridge.rs`（+5，`handle_mpv` 8 空格缩进分支，`"logo"` 之前）：`"pvrect" => Ok(json!({ "ok": false, "reason": "windows-no-mirror" }))`；`docs/bridge-actions.json` mpvOps 加 `pvrect`（`callers:["js"]`） | Windows 的 mpv 画面挂在宿主 HWND 子窗口（`wid`），没有可共享纹理；回 `ok:false` → 网页不挂 `body.pv-native`（不留透明洞），缩略图按设计退回「舞台底 + 台标/首字」卡片，节目名/进度线/已播%/剩余/控件照常 |
+| 节目名括号归一化 | `web/js/02-channels.js` `normName` 正则扩为 `/[（(【\[［{｛〖〔〈「『《][^）)】\]］}｝〗〕〉」』》]*[）)】\]］}｝〗〕〉」』》]/g` | 中英混用括号的频道名归一（如「CCTV-1（综合）」） |
+| 文档 / 契约件 / 冒烟 | `docs/ui-contract.md`、`docs/nemo-user-manual.md`、`docs/validation-map.md`（含「`index.html` 里提前出现 `js/31-sources-ui.js` 字符串会红」与 mac 的「时移踩坑四连」）、`tools/smoke/{guide-workspace,layout-themes,run-web.sh}`、`tools/test/fixtures/{face-style-drawers,face-style-now,face-style-rail,face-style-stage,responsive}.json`、`tools/test/unit.test.js`（main 新增 +27 行用例）、新增 `tools/smoke/preview-bar.js`（426 行，8 项契约 + 假 `__TAURI_INTERNALS__` 镜像用例） | 整文件取自 main（本地此前与 `c096884` 一致） |
+| `scripts/log-discipline-allow.txt` | 三方合并带入 main 的行号更新（`ysp.rs:1366…1740`、`17-settings-ui.js:1308/1418`、`85-epggrid.js` 等） | 该脚本不在 CI / `run.sh` 里 |
+
+**暂缓（明确不取，理由）**：
+
+1. **央视频时移直播（实验性）**：后端 `src-tauri/src/relay/ysp.rs` 在 main 是 1884 行（时移槽 + prefetch 窗口 + 分片缓存），Windows 分支是另一套 2352 行，另有 `relay/mod.rs` +48、`mpv/mod.rs` +30；前端 `01-settings.js`（`yspTimeshift` 默认 false）、`04-playurl.js`（`yspRelayQuery()` 挂 `?ts=1`）、`17-settings-ui.js`（`bindYspTimeshiftSection(syncers)` 运行时注入 `#setYspSection`）、`60-rec.js`（自愈正则 `m3u8(?:\?ts=1)?`）与之成套。只取前端会出现「拨了没用的开关」，只取后端没有入口 —— 需要单独移植，留待后续单独立项。
+   - 连带：`tools/test/unit.test.js` 末尾 3 条时移用例（`resolvePlayUrl 时移开关…`、`settings 默认包含 yspTimeshift=false…`、`记录规则… ?ts=1` 正则）改为 1 条带原因 skip 的用例（`skip: 'relay/ysp.rs 时移槽未移植（见 docs/windows-port.md §9.31）'`）。
+2. **预览栏原生镜像（A2）**：`mpv/mod.rs` `mirror_place/mirror_hide` + `mpv/view.rs` +151 行基于 macOS 的 `NSView` 共享 `IOSurface`；Windows 无对应实现（见上表 `pvrect` 桩）。协议与网页层已就位，以后 Windows 若做「只读镜像子窗口」只需让 `pvrect` 回 `ok:true` 并实现落位/隐藏。
+3. **不取**：`src-tauri/src/{relay/ysp.rs,relay/mod.rs,mpv/mod.rs,mpv/view.rs}`、`web/js/{01-settings,04-playurl,17-settings-ui,60-rec}.js`、`Cargo.toml`/`Cargo.lock`/`tauri.conf.json` 的 2.1.8 版本串、`web/vendor/b-sidebar.js`（main 只因版本串变而变）、`.changes/*` 5 条新笔记、`CHANGELOG.md`。分支版本仍是 **2.1.7**。
+
+**闸门**：
+- `node --test tools/test/*.test.js` → **pass 202 / fail 0 / skipped 1**（中间曾红 3 条：合并后 `unit.test.js` 里 main 的时移用例要 `resolvePlayUrl`/`yspTimeshift`/`60-rec` 正则，全在暂缓的四个前端文件里；改成 1 条 skip 后绿）。
+- `bash tools/test/run.sh` → **`VERDICT: PASS`**（含 coupling / fn-coupling / menu-wiring / menu-native / tokens.lint / b-visual.lint / icons.lint / `b-vendor-fresh`）。
+- `node docs/verify-nemo.mjs` → **`汇总：PASS 28 · FAIL 0 · SKIP 0`**。
+- `tools/smoke/preview-bar.js` 本机**未跑通**：本机无系统 Chrome / 无 playwright chromium headless shell；指定 `NEMO_CHROME=C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe` 后 `page.goto` 30 s 超时（未查明，疑 Edge 首次启动或代理环境），未继续深挖，改真机 App 验收。
+
+**打开 App 看效果（热替换）**：仓库 `web/` → `%LOCALAPPDATA%\小丑鱼\web\`（`diff -rq` 无差异），停止旧进程后经 explorer 启动（**不能用自动化 PowerShell `Start-Process`，会被装在 Job 里卡 WebView2**，见 §9.28）：`nemo.exe` PID 3192（23:05:10）。启动日志：`[cast] 投屏 worker 就绪 · 127.0.0.2:6590 · 设备初始化 2ms`、`loadfile http://127.0.0.2:39107/cast/cctv13.m3u8`、`[upd] 检查完成 已是最新 current=2.1.7`、`file-loaded +4502ms`、首帧 1920x1080 5281ms、`[health] 启动健康检查通过`；`logs/errors.jsonl` 无新记录。
+- **注意**：这是「已装 2.1.7 的 exe + 热替换的最新 `web/`」，只在 `web/` 层有预览栏；**重装 2.1.7 旧包会把 `web/` 覆盖回去**。要正式下发需再发版（本轮未 bump 版本、未发版、未动 `.changes`）。
+- 看的地方：设置 / 节目指南 / 一起看 / 我的任务 任意一个视图打开时，顶栏下方出现 92px 预览条（缩略图是台标/首字卡，不是实时画面；节目名、进度线、已播%、剩余、暂停、静音、音量条可用；1 s 刷新时钟与进度）。
+
+**未做/说明**：工作区改动已提交并推送（见下方提交行）；本机无 MSVC（`cl.exe` 缺失，`cargo check` 报 `cc-rs: failed to find tool "cl.exe"`），`bridge.rs` 的 `pvrect` 分支由 push 触发的 `windows.yml`（`cargo check --all-targets` / `cargo test`）校验；`/ysp` 源 cctv5 403、`/cctv2 live` 偶发 503 沿用上轮结论未动。

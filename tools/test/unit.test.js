@@ -42,6 +42,25 @@ test('normName 空值安全', () => {
   assert.strictEqual(normName(undefined), '');
 });
 
+test('normName 去掉更多成对括号里的后缀（{} 「」 『』 《》 与全角括号）', () => {
+  const normName = g('normName');
+  // akiralereal/iptv v5.22 的括号集：自定义 M3U 常见「睛彩竞技「移动」」这类名字，
+  // 剥不干净会让 EPG 匹配落到另一个键上
+  assert.strictEqual(normName('睛彩竞技「移动」'), '睛彩竞技');
+  assert.strictEqual(normName('CCTV1《高清》'), 'cctv1');
+  assert.strictEqual(normName('浙江卫视{4K}'), '浙江卫视');
+  assert.strictEqual(normName('湖南卫视『超清』'), '湖南卫视');
+  assert.strictEqual(normName('北京卫视［测试］'), '北京卫视');
+  assert.strictEqual(normName('深圳卫视｛720p｝'), '深圳卫视');
+  assert.strictEqual(normName('广东卫视〖备用〗'), '广东卫视');
+  assert.strictEqual(normName('江苏卫视〔线路2〕'), '江苏卫视');
+  assert.strictEqual(normName('东方卫视〈高清〉'), '东方卫视');
+  // 括号在名字中间也按既有口径去掉
+  assert.strictEqual(normName('CCTV5(体育)高清'), 'cctv5');
+  // 只有半边括号时不动（不能误把正常字吃掉）
+  assert.strictEqual(normName('CCTV1「移动'), 'cctv1「移动');
+});
+
 /* ---------- EPG 别名（2026-12-07 修过字符类范围 bug） ---------- */
 
 test('epgAlias 把带后缀的 CCTV 归一到台号', () => {
@@ -570,3 +589,11 @@ test('休眠→唤醒重建（模拟）：直播重取流、回看重开并续�
   await flush();
   assert.strictEqual(ev('powerScene'), null);
 });
+
+// v2.1.8 mac 的「时移直播（实验性）」三连用例（resolvePlayUrl ?ts=1 / settings.yspTimeshift /
+// 60-rec 自愈正则）在 Windows 分支**暂缓**：它的后端在 src-tauri/src/relay/ysp.rs（换票时移槽、
+// prefetch 窗口、分片缓存），而 Windows 分支的 ysp.rs 是另一套（2352 行 vs main v2.1.7 的 1395 行），
+// 需要单独移植；前端开关与地址改写一起押后，免得界面上出现一个拨了没用的开关（2026-12-28）。
+test('时移直播（mac v2.1.8）：后端未移植到 Windows 分支，相关开关用例暂缓', {
+  skip: 'relay/ysp.rs 时移槽未移植（见 docs/windows-port.md §9.31）',
+}, () => {});

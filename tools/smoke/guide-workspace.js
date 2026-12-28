@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /* 节目指南工作区 UI 冒烟（GUIDE-AI，2026-12-16）
  *
- * 覆盖不依赖 AI 的那半张工作区：入口（侧栏节目指南键）、头部（分类下拉=全部频道+CATS 11 项 /
- * 计数 / 日期 / 今天明天 / 缩放 / 现在 / AI 栏开关）、网格四态（选中 / 已预约角标 / 空态三件套 /
- * >60 行提示）、分类切换保留滚动与选中、空态「查看全部频道」、AI 栏折叠持久化、
+ * 覆盖不依赖 AI 的那半张工作区：入口（侧栏节目指南键）、头部（分类下拉=全部频道+清单里真实存在的分类（2026-12-27 修，不再列写死的 CATS）/
+ * 计数 / 日期 / 今天明天 / 缩放 / 现在 / AI 栏开关）、网格（选中 / 已预约角标 /
+ * >60 行提示）、分类切换保留滚动与选中、下拉里无空分类（空态三件套不可达）、AI 栏折叠持久化、
  * 选中条预约↔取消、关闭与菜单命令重开、guideAI=false 回退旧单抽屉、窄屏 AI 栏收窄。
  *
  * 做法：与 ai-protocol 一样断外网 + 注入内存 EPG（每个频道一档正在播 + 两档未来），
@@ -95,7 +95,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       legacyDisplay: getComputedStyle(legacy).display,
       scrollInGuide: scroll && scroll.closest('.guide-gridwrap') !== null,
       detailDisplay: getComputedStyle(document.getElementById('egDetail')).display,
-      optCount: opts.length, opt0: opts[0], optLast: opts[opts.length - 1],
+      optCount: opts.length, opt0: opts[0], optLast: opts[opts.length - 1], optT: opts.map((o) => o.t),
       cat: document.getElementById('gCategory').value,
       count: document.getElementById('gCatCount').textContent,
       date: document.getElementById('gDateLabel').textContent,
@@ -115,8 +115,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   ok(head.scrimOpen === true && head.legacyOff === true && head.legacyDisplay === 'none', '工作区复用 #epgGridScrim，旧面板 .guide-legacy-off 隐藏');
   ok(head.scrollInGuide === true && head.detailDisplay !== 'none', '#egScroll 搬到工作区；详情条恢复为左下悬浮卡（不占网格布局位）');
-  ok(head.optCount === 12 && head.opt0.v === 'all' && head.opt0.t === '全部频道' && head.optLast.t === '其他',
-    '分类下拉 = 全部频道 + 现有 CATS 11 项（不创新分类）', head.optCount + ' 项：' + head.opt0.t + ' … ' + head.optLast.t);
+  /* 2026-12-27 修：下拉改列「清单里真实存在的分类」（guideCatList），不再遍历写死的 CATS
+     （旧断言要求 12 项、末项「其他」—— 那恰是用户报障的根因：写死分类里两个根本不存在）。
+     这里守新契约：首项全部频道、其余 = 真实分类集合（顺序可不同，按集合比）、项数 = 1 + 分类数。 */
+  ok(head.optCount === 1 + setup.cats.length && head.opt0.v === 'all' && head.opt0.t === '全部频道'
+      && JSON.stringify(head.optT.slice(1).slice().sort()) === JSON.stringify(setup.cats.slice().sort()),
+    '分类下拉 = 全部频道 + 清单里真实存在的分类（不列写死的空分类）',
+    head.optCount + ' 项：' + head.optT.join(' / '));
   ok(head.cat === 'all' && /^共 \d+ 个频道$/.test(head.count), '默认「全部频道」并显示计数', head.count);
   ok(/^\d+月\d+日 周[日一二三四五六]$/.test(head.date) && head.day === '今天' && head.zoom === '缩放：粗',
     '头部日期/今天/缩放文案', `${head.date} · ${head.day} · ${head.zoom}`);
@@ -155,8 +160,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     };
   });
   ok(view.bodyCls === true && view.settingsCls === false, '工作区打开 = body.guide-view（视图态，非设置视图）');
-  ok(view.top === 52 && view.left === view.railRight && view.right === view.vw && view.bottom === view.vh,
-    '停靠在顶栏下、频道栏右侧（无全屏遮罩；顶栏/频道栏原地不动）',
+  ok(view.top === 144 && view.left === view.railRight && view.right === view.vw && view.bottom === view.vh,
+    '停靠在顶栏 + 预览栏（52 + 92 = 144）下、频道栏右侧（无全屏遮罩；顶栏/频道栏原地不动）',
     `top=${view.top} left=${view.left}=rail右${view.railRight} right=${view.right}/${view.vw} bottom=${view.bottom}/${view.vh}`);
   ok(view.bg === view.bgToken && view.rootBg === view.bgToken,
     '遮罩底色换成主界面底色（= --color-bg，不再压暗）', `scrim ${view.bg} / root ${view.rootBg} / token ${view.bgToken}`);
@@ -227,38 +232,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       '跨分类保留选中：网格不高亮，选中条标注「当前分类下不显示」', catRes.barTitle.trim());
   }
 
-  // ---------- 3. 空态三件套 + 「查看全部频道」一键切回 ----------
-  if (setup.miss) {
-    const empty = await page.evaluate(async (miss) => {
-      const sl = document.getElementById('gCategory');
-      sl.value = miss;
+  // ---------- 3. 空分类从下拉里不可达（2026-12-27 修）----------
+  /* 旧版在这里挑一个「清单里没有的 CATS 项」当初空分类，去验空态三件套 + 「查看全部频道」。
+     12-27 修后下拉只列真实存在的分类（guideCatList），空分类根本选不到 —— 旧断言给 select
+     赋一个不存在的 value 只会得到空字符串，5 条全红。改为守新契约：下拉里每个真实分类
+     选中后都有行、都没有 .g-empty；最后切回全部并恢复网格。 */
+  const catsRes = await page.evaluate(async (cats) => {
+    const sl = document.getElementById('gCategory');
+    const out = [];
+    for (const c of cats) {
+      sl.value = c;
       sl.dispatchEvent(new Event('change', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 120));
-      const box = document.querySelector('#egGrid .g-empty');
-      const btn = document.getElementById('gEmptyAll');
-      const out = {
-        hasEmpty: !!box,
-        ttl: box ? box.querySelector('.g-empty-ttl').textContent : '',
-        desc: box ? box.querySelector('.g-empty-desc').textContent : '',
-        hasBtn: !!btn, btnText: btn ? btn.textContent : '',
-        count: document.getElementById('gCatCount').textContent,
-        barWarn: /当前分类下不显示/.test(document.getElementById('gapSel').textContent),
-      };
-      if (btn) btn.click();
-      await new Promise((r) => setTimeout(r, 120));
-      out.afterRows = document.querySelectorAll('#egGrid .eg-row').length;
-      out.afterCat = sl.value;
-      out.afterCount = document.getElementById('gCatCount').textContent;
-      return out;
-    }, setup.miss);
-    ok(empty.hasEmpty && empty.ttl === `「${setup.miss}」分类下暂无节目单`, `空分类显示空态标题`, empty.ttl);
-    ok(empty.desc.length > 0 && empty.hasBtn && empty.btnText === '查看全部频道', '空态带说明与「查看全部频道」按钮', empty.btnText);
-    ok(empty.count === `「${setup.miss}」· 0 个频道` && empty.barWarn === true, '空分类计数 0，选中条仍保留并提示不显示');
-    ok(empty.afterRows > 0 && empty.afterCat === 'all' && /^共 \d+ 个频道$/.test(empty.afterCount),
-      '点「查看全部频道」切回全部并恢复网格', `${empty.afterRows} 行 · ${empty.afterCount}`);
-  } else {
-    console.log('SKIP 无空分类可用');
-  }
+      await new Promise((r) => setTimeout(r, 100));
+      out.push([c, document.querySelectorAll('#egGrid .eg-row').length, !!document.querySelector('#egGrid .g-empty')]);
+    }
+    sl.value = 'all';
+    sl.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 100));
+    return { out, all: document.querySelectorAll('#egGrid .eg-row').length, cur: sl.value,
+      count: document.getElementById('gCatCount').textContent };
+  }, setup.cats);
+  ok(catsRes.out.length === setup.cats.length && catsRes.out.every((r) => r[1] > 0 && !r[2]),
+    '下拉里每个分类都有频道、不出现空分类（空态三件套不可从下拉触发）',
+    catsRes.out.map((r) => r[0] + ':' + r[1]).join(' · '));
+  ok(catsRes.all > 0 && catsRes.cur === 'all' && /^共 \d+ 个频道$/.test(catsRes.count),
+    '切回「全部频道」恢复整张网格', `${catsRes.all} 行 · ${catsRes.count}`);
 
   // ---------- 4. 缩放 / 翻日 / 现在 ----------
   const zoom = await page.evaluate(async () => {

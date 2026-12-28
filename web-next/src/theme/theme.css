@@ -1167,6 +1167,51 @@ body.compact .chan img.wide { width: 44px; height: 22px; margin: 4px 0; }
   transition: width var(--dur-slow) linear;
 }
 body.compact .chan .prog { margin-top: 2px; }
+
+/* ---------- 频道列表 · 柔光莫兰迪 + 斑马明暗（2026-12-28 用户选型 L12+L02；L08 底端渐隐已按要求去掉）----------
+   只作用于列表形态（:not(.grid-mode)），网格形态的 2 列小卡一字不动。
+   L12「柔光低对比」：列表是一张柔光底面板（--lt-list-bg），行文字用柔黑 --lt-ink，品牌降到 --lt-accent；
+   L02「斑马明暗」：去掉每行的描边卡，行连续（gap 0）靠奇偶行明暗交替分隔；在播行是唯一一张白卡
+       + 左缘 3px 朱砂条；斑马用 :nth-of-type(even)（数 button，组头是 div 不影响奇偶，每组同一节奏）。
+   ⚠️ 行仍保留 1px 透明边框：.live-chip 的 top/right:0 与圆角按「有 1px 边框」的口径算（冒烟也量它），
+      把 border 写成 0 会让角标和星整体偏 1px；透明边框不画出来，但盒子几何与行高不变。 */
+.chans:not(.grid-mode) {
+  gap: 0;
+  padding: 2px 0 10px;
+  background: var(--lt-list-bg);
+  border-radius: var(--radius-card);
+}
+.chans:not(.grid-mode) .grp { gap: 0; }
+.chans:not(.grid-mode) .grp-hd {
+  margin: 0 0 -2px;
+  padding: 4px 10px 4px;
+  background: var(--lt-list-bg);
+}
+.chans:not(.grid-mode) .grp-bar { background: var(--lt-accent); }
+.chans:not(.grid-mode) .chan {
+  border: 1px solid transparent;        /* 占位不画线：几何不变，只是不再有卡片描边 */
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--dur-base) var(--ease-out);
+}
+.chans:not(.grid-mode) .grp > .chan:nth-of-type(even):not(.on) { background: var(--lt-zebra); }
+.chans:not(.grid-mode) .chan:hover:not(.on) { background: var(--lt-hover); }
+.chans:not(.grid-mode) .chan .nm { color: var(--lt-ink); }
+.chans:not(.grid-mode) .chan .prog-fill { background: var(--lt-accent); }
+.chans:not(.grid-mode) .re-chip { color: var(--lt-accent); }
+/* 在播行：L02 的白卡 + 左缘朱砂条，叠 L12 的 1px 暖描边与轻投影；文字回到柔黑 / 中性次字（不再整行染橙） */
+.chans:not(.grid-mode) .chan.on {
+  width: auto;
+  margin: 4px 6px;
+  padding-left: 10px;
+  border-color: transparent;
+  border-radius: var(--radius-card);
+  background: var(--lt-card);
+  box-shadow: inset 3px 0 0 var(--lt-accent), inset 0 0 0 1px var(--lt-on-ring), var(--shadow-card);
+}
+.chans:not(.grid-mode) .chan.on .nm { color: var(--lt-ink); }
+.chans:not(.grid-mode) .chan.on .meta { color: var(--lt-sub); opacity: 1; }
+.chans:not(.grid-mode) .chan.on .re-chip { color: var(--lt-accent-ink); opacity: 1; }
 body.touch button,
 body.touch input[type="search"],
 body.touch .chan { touch-action: manipulation; }
@@ -1393,7 +1438,10 @@ html.native .nowbar { position: relative; z-index: 1; }
   gap: 8px;
   padding: 30px 14px 12px;
   background: linear-gradient(to top, rgba(0,0,0,.78), rgba(0,0,0,.32) 60%, rgba(0,0,0,0));
-  border-top: 2px solid var(--color-danger);
+  /* 2026-12-28 用户：「上面那个红线去掉」—— 原来贴顶有一条 2px 品牌红（--color-danger），
+     压在全宽画面上像一条警戒线，且和栏里任何状态都不对应（静止/播放/出错都常亮）。
+     去掉后栏顶完全靠渐变自然过渡；不要加回 border-top，要分隔就用 1px 白色发丝线。 */
+  border-top: 0;
   transition: opacity var(--dur-slow) var(--ease-out);
 }
 /* 播放器外观（2026-12-12 六改）：**裸图标**，没有边框、没有底色、没有阴影。
@@ -1453,6 +1501,40 @@ body.touch .playbar .ctl {
 .playbar .ctl.on.hq-sharp {
   background: var(--color-brand);
   color: var(--color-on-brand);
+}
+/* 主次分明 · 大暂停（2026-12-28 原型 P02 落地，先看效果、未提交）：
+   暂停键做成 52px 白色实心圆，一眼就能找到「停/播」；重试 / 画质 / 画中画 / 全屏
+   退成 36px 辅助键（图形 22px），喇叭同样 36px / 22px；画质锐化开时圆键外加一圈 3px 品牌光环。
+   渐变、顺序、栏底位置都不动，纯 CSS 覆盖尺寸。
+   ⚠️ 暂停键用 id 选择器（特异性 1,2,0），hover / active 必须一起重写：
+   `.playbar .ctl:hover` 的半透明底会把白圆盖灰，`.ctl:active` 的 .94 会盖掉 hover 的 1.04。 */
+.playbar #pause {
+  width: 52px;
+  height: 52px;
+  background: rgba(255,255,255,1);
+  color: rgba(17,19,22,1);
+  box-shadow: 0 6px 18px rgba(0,0,0,.35);
+}
+.playbar #pause svg { width: 26px; height: 26px; }
+.playbar #pause:hover {
+  border: 0;
+  background: rgba(255,255,255,1);
+  color: rgba(17,19,22,1);
+  transform: scale(1.04);
+}
+.playbar #pause:active { transform: scale(.94); }
+.playbar .ctl:not(#pause),
+.playbar #volico {
+  width: 36px;
+  height: 36px;
+}
+.playbar .ctl:not(#pause) svg,
+.playbar #volico svg {
+  width: 22px;
+  height: 22px;
+}
+.playbar .ctl.on.hq-sharp {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-brand) 30%, transparent);
 }
 /* 音量：容器也不要壳（原来是一整个带边框的胶囊），只留喇叭键 + 滑条。
    喇叭键本身跟其它键同一套：36×36 圆形点击区、hover 才亮。 */
@@ -2001,12 +2083,37 @@ html[data-theme='dark'] .settings { background: var(--color-surface); border: 1p
   --chan-on-bar: var(--color-brand);
   --chan-prog-bg: color-mix(in srgb, var(--color-brand) 14%, var(--color-line));
   --grp-hd-bg: color-mix(in srgb, var(--color-brand) 5%, var(--color-surface));
+  /* ---- 频道列表 · 柔光莫兰迪（L12）+ 斑马明暗（L02）----
+     2026-12-28 用户从 list-tone-20 选的组合（L12+L02，L08 底端渐隐已去掉）。和上面同一套纪律：
+     全部 color-mix 派生，五套皮肤 × 明暗自动跟随，不写皮肤专属色值。 */
+  --lt-list-bg: color-mix(in srgb, var(--color-bg) 55%, var(--color-surface));   /* L12 柔光底：底与卡之间的低对比暖灰 */
+  --lt-zebra: color-mix(in srgb, var(--color-ink) 4%, var(--color-bg));          /* L02 斑马行（浅色 4%）；深色下 ink 是浅色，自动反成亮纹，深色块里另覆写为 11%（Z02） */
+  --lt-hover: color-mix(in srgb, var(--color-ink) 6%, var(--color-bg));          /* 悬停提亮一档 */
+  --lt-card: var(--color-surface);                                               /* L02 在播白卡 */
+  --lt-accent: color-mix(in srgb, var(--color-brand) 82%, var(--color-ink));     /* L12 柔一档的品牌色（砖 / 陶土） */
+  --lt-on-ring: color-mix(in srgb, var(--color-brand) 26%, var(--color-line));   /* L12 在播卡 1px 暖描边 */
+  --lt-ink: color-mix(in srgb, var(--color-ink) 92%, var(--color-bg));           /* L12 柔黑：不用纯墨 */
+  --lt-sub: color-mix(in srgb, var(--color-ink-3) 84%, var(--color-ink));        /* 在播卡上的次字：比 ink-3 提一档（深色卡被提亮后 ink-3 只有 4.32:1） */
+  --lt-accent-ink: color-mix(in srgb, var(--lt-accent) 82%, var(--color-ink));   /* 在播卡上的品牌字：同样往 ink 收一档（paper 深色回看胶囊 4.32 → 过线） */
 }
 /* 深色：只换「正在播」块的三处变量（底更深、描边更亮），其余深浅共用 */
 html[data-theme='dark'] {
   --epg-now-from: color-mix(in srgb, var(--color-brand) 26%, var(--color-surface));
   --epg-now-to: color-mix(in srgb, var(--color-brand) 16%, var(--color-surface));
   --epg-now-edge: color-mix(in srgb, var(--color-brand) 52%, transparent);
+  /* 频道列表（L12+L02）：深色下「白卡」不能等于 surface（斑马行已接近 surface，卡会沉进去），
+     往 ink 混 8% 提亮一档 = 深色里的白卡；
+     斑马 = 用户 2026-12-28 从 list-zebra-10 选的 Z02「墨斑·中」：偶行 ink 11% + bg。
+     5% 在深色面板底上只有 +3.0 L*（冷灰）糊成一片，11% 是 +9.5 L*「隔行可数」又不抢在播白卡；
+     只改深色，浅色 4% 不动。 */
+  --lt-card: color-mix(in srgb, var(--color-surface) 87%, var(--color-ink));
+  --lt-zebra: color-mix(in srgb, var(--color-ink) 11%, var(--color-bg));
+  /* 斑马加到 11% 后跟着收的三处（都在深色块内，浅色不动）：
+     · 卡从 92/8 提到 87/13：不然卡 17.7 L* 只比斑马 16.1 亮 1.6，白卡会沉进斑马（宣纸更只有 +0.2）；
+     · 回看字品牌 82% → 74%：胶囊浅底叠在更亮的斑马上，宣纸深色只剩 4.36，往 ink 收一档到 4.67；
+     · 在播次字 ink-3 84% → 78%：卡提亮后次字对比从 4.34 回到 5.0。 */
+  --lt-accent: color-mix(in srgb, var(--color-brand) 74%, var(--color-ink));
+  --lt-sub: color-mix(in srgb, var(--color-ink-3) 78%, var(--color-ink));
 }
 
 .eg-scroll {
@@ -5533,6 +5640,327 @@ body.guide-resizing { cursor: col-resize; user-select: none; }
 }
 
 /* ============================================================
+   预览栏 PV —— 四个视图态（设置 / 节目指南 / 一起看 / 我的任务）里
+   顶栏下沿与视图「返回播放」之间的「正在播什么」条（2026-12-28 V06 落地）
+
+   场景：点开四个视图时内容区被整块盖住，看不到播放画面。这条里给一份缩略图 +
+   台名 / 节目名 / 已播% · 剩余 + 暂停 / 静音 / 音量；视图本身仍铺满内容区、视频继续播。
+   位置：上边栏（52，A01 面包屑原样不动）之下、视图头部「返回播放」之上 —— **独立一条**，
+   不在 .topbar 里；占 y 52–144 共 92px，四个视图的停靠 top 从 52 让到 144
+   （见下面 SET-VIEW / GUIDE-VIEW / TASK-VIEW 三处的 top: 144px）。
+   ⚠️ 这条里**没有**「返回播放」：四个视图头部各自已有一颗胶囊，这里再放一颗就是重复入口。
+
+   显隐纯 CSS（JS 不翻 hidden）：
+     · 平时 display:none；body 上有 settings-view / guide-view / notify-view / watch-view
+       之一才 display:flex —— 视图类名与 scrim 的 hidden 是同一批函数一起翻的，不会错位。
+     · 顶栏本来就隐藏的布局里不出现：影院 / TV 任何宽、深色 focus ≥961 —— 那几档视图从
+       窗口顶上起（视图规则自己 top:0），这里没有「顶栏下沿」可挂。
+     · ≤640 与现状一致整条不显示（视图仍全屏 top:0）。
+   窄窗让位：≤899 收音量条 → ≤759 再收缩略图（641–699 只剩 播放 + 静音）。
+   内容与几何沿用 workspace preview-bar-v06 的 V06 定稿（1362 宽 1:1 验过）：
+     128×72 缩略图（缩影卡片：有真实帧垫帧，没帧垫深色舞台底 + 原色台标水印/首字，
+     上面一律叠播放页的缩影浮层 —— 底部渐变 + 节目名（11px 省略）+ 3px 进度线 +
+     右下 14px 白圆暂停/播放 + 左上「直播」角标）+ 三行信息 +
+     40 播放键 · 32 静音键 · 76×24 音量条（role=slider）。
+   全部走 --color-* 令牌（原型里的派生色改 color-mix：音量轨 = ink 10% 混 surface、
+   音量钮 = ink-inv 恒白、钮环 = ink-3、直播圆点 = danger），五套皮肤 × 浅深自动跟。
+   数据：31-sources-ui.js 的 renderPv()；暂停 / 音量：10-mpv-pip.js 的 setPauseUI() /
+   applyVolume()；控件接线：50-bindings.js 的 bindAll()。
+   App 壳（原生 mpv）二改：缩略图不再回退台标卡 —— 原生在网页层下面挂镜像视图同步主画面，
+   网页层在 #pvArt 那一块留透明洞（body.pv-native，见本节末尾「原生镜像」）。
+   ============================================================ */
+.pvbar {
+  display: none;
+  position: fixed;
+  top: 52px;
+  left: calc(var(--vrail-w) + var(--rail-w));
+  right: 0;
+  height: 92px;
+  padding: 0 20px;
+  gap: 16px;
+  align-items: center;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+  z-index: 60;
+}
+body.settings-view .pvbar,
+body.guide-view .pvbar,
+body.notify-view .pvbar,
+body.watch-view .pvbar { display: flex; }
+/* 顶栏本来就隐藏的三档 —— 视图从窗口顶起（top:0），这条不出。
+   放在 show 规则之后：同为 (0,2,1)，后来者胜。 */
+html[data-layout=cinema] .pvbar,
+html[data-layout=tv] .pvbar { display: none; }
+@media (min-width: 961px) {
+  html[data-layout=focus] .pvbar { display: none; }
+}
+.pvbar svg { display: block; }
+
+/* —— 原生镜像（App 壳 html.native，2026-12-28 A2）——
+   body.pv-native 由 31-sources-ui.js 的 syncPvNative() 在原生确认落位（mpv op pvrect → ok）
+   之后才挂上：App 里缩略图的实时画面是垫在网页层下面的一块原生镜像视图（每帧跟主画面塞
+   同一张 IOSurface），网页层必须在 #pvArt 那一块留出透明洞，它才透得出来。
+   做法：.pvbar 背景改成四块色带 —— 上 10 / 下 10 / 左 20 / 右余量 —— 中间 128×72 正好是
+   #pvArt 的盒（padding 0 20；92 高里居中 72 → top 10）。底边细线改用 inset 阴影：
+   保留 border-bottom 的话可见高只剩 91，居中的缩略图会停在 9.5，洞就对不上。
+   .pv-art 自己透明；圆角靠 outline 环形（画在外侧、跟 border-radius 走）把「方形洞 −
+   圆角盒」剩下的四角小三角用 bar 底色补回来，看起来仍是一张 r10 的圆角缩略图。
+   浮层（.pv-shade / .pv-artprog / .pv-artfill / .pv-live / .pv-mini）都是 .pv-art 的子节点，
+   照旧压在镜像画面上面；台标回退卡与抓帧 <img> 收起（原生没帧时镜像是深色底，档位一致）。
+   ≤759 缩略图 display:none（JS 量不到矩形会摘类），这里再兜一条，万一类没摘干净也不留洞。 */
+body.pv-native .pvbar {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--color-line);
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) 0 0 / 100% 10px no-repeat,
+    linear-gradient(var(--color-surface), var(--color-surface)) 0 100% / 100% 10px no-repeat,
+    linear-gradient(var(--color-surface), var(--color-surface)) 0 0 / 20px 100% no-repeat,
+    linear-gradient(var(--color-surface), var(--color-surface)) 100% 0 / calc(100% - 148px) 100% no-repeat;
+}
+body.pv-native .pv-art {
+  background: transparent;
+  outline: 6px solid var(--color-surface);
+}
+body.pv-native .pv-thumb,
+body.pv-native .pv-fb { display: none; }
+@media (max-width: 759px) {
+  body.pv-native .pvbar {
+    border-bottom: 1px solid var(--color-line);
+    box-shadow: none;
+    background: var(--color-surface);
+  }
+}
+
+/* —— 缩略图 128×72 · r10 =「播放页缩影」：
+      底：有真实视频帧（网页模式抓 <video>）垫帧；没有（原生 mpv 取不到帧 / 跨域 taint / 还没帧）
+          垫深色舞台底 + 原色（tv/ 白图形）台标水印，没台标换台名首字 —— 盒内是舞台，不是浅色卡片。
+      面：无论哪种底，一律叠同一套播放页缩影浮层（底部渐变遮罩 → 节目名 → 3px 进度线 / 直播角标 /
+          右下迷你暂停圆点），所以「有帧 = 带浮层的视频 + 信息与进度」，像播放页缩到 128×72。
+      台标用原色版而不是主题墨色版：舞台底恒暗，浅色主题下的 ink/ 墨色台标压暗底等于消失（见 theme.css 顶部台标说明）。 —— */
+.pv-art {
+  --pct: 0;
+  position: relative;
+  flex: none;
+  width: 128px;
+  height: 72px;
+  border-radius: var(--radius-btn);
+  overflow: hidden;
+  background: var(--color-media-backdrop);
+  box-shadow: 0 2px 6px rgba(20, 10, 5, .22);
+}
+.pv-thumb { width: 100%; height: 100%; object-fit: cover; }
+.pv-thumb[hidden], .pv-fb[hidden], .pv-fb img[hidden], .pv-fb b[hidden], .pv-artprog[hidden] { display: none; }
+.pv-fb {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 12px 14px;
+  background:
+    radial-gradient(120% 92% at 50% 40%, color-mix(in srgb, var(--color-brand-from) 30%, transparent) 0%, transparent 68%),
+    var(--color-media-backdrop);
+}
+.pv-fb img { max-width: 72%; max-height: 58%; object-fit: contain; opacity: .94; }
+.pv-fb b { font-size: 22px; font-weight: 700; line-height: 1; color: var(--color-ink-inv); opacity: .82; }
+.pv-shade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 38px;
+  background: linear-gradient(to top, rgba(8, 6, 4, .84) 0%, rgba(8, 6, 4, 0) 100%);
+  pointer-events: none;
+}
+.pv-artprog {
+  position: absolute;
+  left: 6px;
+  right: 24px;
+  bottom: 8px;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--color-ink-inv);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-mini {
+  position: absolute;
+  right: 5px;
+  bottom: 7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-ink-inv);
+  color: var(--color-media-backdrop);
+  pointer-events: none;
+}
+.pv-mini svg { width: 8px; height: 8px; }
+.pv-mini .pv-m-play { display: none; margin-left: 1px; }
+.pvbar.is-paused .pv-mini .pv-m-play { display: block; }
+.pvbar.is-paused .pv-mini .pv-m-pause { display: none; }
+.pv-artfill { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(15, 8, 4, .38); }
+.pv-artfill::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--pct) * 100%);
+  background: var(--color-brand-from);
+  transition: width var(--dur-base) var(--ease-out);
+}
+.pv-live {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 10, 8, .66);
+  color: var(--color-ink-inv);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1;
+}
+.pv-live i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--color-danger); }
+.pvbar.is-idle .pv-live,
+.pvbar.is-idle .pv-artfill,
+.pvbar.is-idle .pv-shade,
+.pvbar.is-idle .pv-artprog,
+.pvbar.is-idle .pv-mini { display: none; }
+
+/* —— 信息区（三行：台名 / 节目名 / 已播 · 剩余），纵向居中、行距 4 —— */
+.pv-info { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.pv-r1 { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
+.pv-chan {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: var(--text-meta);
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: .01em;
+  color: var(--color-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-prog {
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: .004em;
+  color: var(--color-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-r2 { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--text-meta); line-height: 1.3; color: var(--color-ink-3); }
+.pv-pct { flex: none; font-weight: 600; color: var(--color-ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-rem { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-pct[hidden], .pv-rem[hidden] { display: none; }
+
+/* —— 控制组：40 播放键 · 静音键 · 76×24 音量条（靠右，不换行、不收缩） —— */
+.pv-ctl { flex: none; display: flex; align-items: center; gap: 6px; }
+.pv-g1 { display: flex; align-items: center; gap: 6px; }
+.pv-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--color-ink-2);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.pv-btn svg { width: 19px; height: 19px; }
+.pv-btn:hover { background: var(--color-surface-2); color: var(--color-ink); }
+.pv-btn:active { transform: scale(.94); }
+.pv-btn:disabled { opacity: .45; cursor: default; pointer-events: none; }
+.pv-play { width: 40px; height: 40px; background: var(--color-ink); color: var(--color-surface); }
+.pv-play:hover { background: color-mix(in srgb, var(--color-ink) 88%, var(--color-surface)); color: var(--color-surface); }
+.pv-play .pv-i-play { display: none; margin-left: 2px; }
+.pv-play .pv-i-pause { display: block; }
+.pvbar.is-paused .pv-play .pv-i-play { display: block; }
+.pvbar.is-paused .pv-play .pv-i-pause { display: none; }
+
+/* 音量：静音键 + role=slider 的 76×24 自绘轨（键盘 ←→ / Home / End 同样可调，接线在 50-bindings.js） */
+.pv-vol { display: flex; align-items: center; gap: 8px; }
+.pv-mute .pv-i-muted { display: none; }
+.pv-vol.is-muted .pv-i-muted { display: block; }
+.pv-vol.is-muted .pv-i-vol { display: none; }
+.pv-vol.is-muted .pv-vfill { width: 0; }
+.pv-vol.is-muted .pv-vknob { left: 0; }
+.pv-vtr { --vol: 0; position: relative; flex: none; width: 76px; height: 24px; cursor: pointer; touch-action: none; }
+.pv-vtr::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-ink) 10%, var(--color-surface));
+}
+.pv-vfill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: calc(var(--vol) * 100%);
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: var(--color-ink-3);
+  transition: width var(--dur-fast) var(--ease-out);
+}
+.pv-vknob {
+  position: absolute;
+  left: calc(var(--vol) * 100%);
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--color-ink-inv);
+  box-shadow: 0 0 0 1.5px var(--color-ink-3), 0 1px 3px rgba(0, 0, 0, .18);
+  transition: left var(--dur-fast) var(--ease-out);
+}
+.pvbar :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+
+/* 窄窗让位（见文件头说明）：先收音量条，再收缩略图；≤640 整条隐藏（要压过上面四条视图 show 规则） */
+@media (max-width: 899px) {
+  .pv-vtr { display: none; }
+}
+@media (max-width: 759px) {
+  .pv-art { display: none; }
+}
+@media (max-width: 640px) {
+  .pvbar,
+  body.settings-view .pvbar,
+  body.guide-view .pvbar,
+  body.notify-view .pvbar,
+  body.watch-view .pvbar { display: none; }
+}
+
+/* ============================================================
    主设置界面 SET-VIEW（2026-12-16）
    规则 1：设置是视图，不是窗口 —— body.settings-view 时 #settingsScrim 从全屏遮罩
    变成停靠在顶栏下、频道栏右侧的内容区；没有遮罩、顶栏与频道栏原地不动。
@@ -5543,7 +5971,9 @@ body.guide-resizing { cursor: col-resize; user-select: none; }
    ============================================================ */
 body.settings-view #settingsScrim:not([hidden]) {
   position: fixed;
-  top: 52px;
+  /* 顶栏 52 + 预览栏 92 = 144（2026-12-28「预览栏 PV」）：视图整体让出预览栏那一条，
+     视图内部（头部「返回播放」/ 内容）位置不变。影院 / 深色 focus 的 top:0 覆盖照旧。 */
+  top: 144px;
   /* 2026-12-16 日常双轨：让开图标轨（--vrail-w）。--rail-w 在 ≤1099 归零 → 左缘 = 64。 */
   left: calc(var(--vrail-w) + var(--rail-w));
   right: 0;
@@ -5707,7 +6137,7 @@ html[data-layout="cinema"] body.rail-collapsed.settings-view #settingsScrim:not(
    ============================================================ */
 body.guide-view #epgGridScrim:not([hidden]) {
   position: fixed;
-  top: 52px;
+  top: 144px;   /* 52 顶栏 + 92 预览栏（同 SET-VIEW，2026-12-28） */
   /* 2026-12-16 日常双轨：同 SET-VIEW —— 让开图标轨，≤1099 时左缘 = 64。 */
   left: calc(var(--vrail-w) + var(--rail-w));
   right: 0;
@@ -5788,7 +6218,7 @@ html[data-layout="cinema"] body.rail-collapsed.guide-view #epgGridScrim:not([hid
 body.notify-view #notifyScrim:not([hidden]),
 body.watch-view #watchScrim:not([hidden]) {
   position: fixed;
-  top: 52px;
+  top: 144px;   /* 52 顶栏 + 92 预览栏（同 SET-VIEW，2026-12-28） */
   left: calc(var(--vrail-w) + var(--rail-w));
   right: 0;
   bottom: 0;
@@ -6485,9 +6915,13 @@ details.adv .settings-section { border: 0; border-top: 1px solid var(--color-lin
 @media (min-width: 961px) {
   /* 深色侧栏是定宽布局，横向拖拽把手没有意义 —— 藏掉 */
   html[data-layout=focus] .rail-resizer { display: none; }
-  /* 深色没有顶栏（topbar display:none）→ 设置与指南浮层从窗口顶上起，不留 52px 空档 */
+  /* 深色没有顶栏（topbar display:none）→ 设置与指南浮层从窗口顶上起，不留 52px 空档。
+     2026-12-28 预览栏 PV：这档里预览栏整条不出（同上，顶栏都没有），所以「我的任务 / 一起看」
+     也一并从窗口顶上起 —— 否则它们会停在新基线的 144，顶上留一条 144px 空带。 */
   html[data-layout=focus] body.settings-view #settingsScrim:not([hidden]),
-  html[data-layout=focus] body.guide-view #epgGridScrim:not([hidden]) { top: 0; }
+  html[data-layout=focus] body.guide-view #epgGridScrim:not([hidden]),
+  html[data-layout=focus] body.notify-view #notifyScrim:not([hidden]),
+  html[data-layout=focus] body.watch-view #watchScrim:not([hidden]) { top: 0; }
 
   /* ---------- 03 深色主题 FOCUS RAIL ---------- */
   html[data-layout=focus] { --rail-w: 0px !important; }

@@ -314,6 +314,98 @@ function bindAll() {
     toggleMute();
   });
 
+  /* ---------- 预览栏 PV（四个视图态里那一 条，2026-12-28） ----------
+     控件只有三样：播放 / 静音 / 音量条 —— 「返回播放」不在这里（四个视图头部各自已有一颗）。
+     三样都汇到既有单一出口：$('pause').click()、toggleMute()、applyVolume()，不另起状态。 */
+  const pvPlay = $('pvPlay');
+  if (pvPlay) {
+    pvPlay.disabled = $('pause').disabled;
+    pvPlay.addEventListener('click', () => {
+      pbWake();
+      if ($('pause').disabled) return;
+      $('pause').click();   // 内部已分辨 mpvOn（setMpvPaused）与 <video>（play/pause）
+    });
+  }
+
+  const pvMute = $('pvMute');
+  if (pvMute) {
+    pvMute.addEventListener('click', (e) => { e.stopPropagation(); toggleMute(); pbWake(); });
+  }
+
+  const pvVol = $('pvVol');
+  if (pvVol) {
+    const pvFrac = (e) => {
+      const r = pvVol.getBoundingClientRect();
+      return r.width ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) : 0;
+    };
+    let pvDragging = false;
+    const pvSetFromPointer = (e) => applyVolume(Math.round(pvFrac(e) * 100), true);
+    pvVol.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { pvVol.setPointerCapture(e.pointerId); } catch (err) { /* 无指针捕获的内核 */ }
+      try { pvVol.focus({ preventScroll: true }); } catch (err) { /* 旧内核 */ }
+      pvDragging = true;
+      pvSetFromPointer(e);
+      pbWake();
+    });
+    pvVol.addEventListener('pointermove', (e) => { if (pvDragging) pvSetFromPointer(e); });
+    const pvEndDrag = () => { pvDragging = false; };
+    pvVol.addEventListener('pointerup', pvEndDrag);
+    pvVol.addEventListener('pointercancel', pvEndDrag);
+    // 键盘：←/↓ 减、→/↑ 加（Shift 12 / 普通 6）、Home 0、End 100；拦下冒泡免得 ↑↓ 被全局换台吃掉
+    pvVol.addEventListener('keydown', (e) => {
+      const cur = curVol();
+      const step = e.shiftKey ? 12 : 6;
+      let next = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = cur + step;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = cur - step;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = 100;
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyVolume(Math.max(0, Math.min(100, Math.round(next))), true);
+      pbWake();
+    });
+  }
+
+  // 台标加载失败 → 藏 <img>、亮首字块（syncPvArt 每次重写时会把 hidden 复位）
+  const pvLogoEl = $('pvLogo');
+  if (pvLogoEl) {
+    pvLogoEl.addEventListener('error', () => {
+      pvLogoEl.hidden = true;
+      const ini = $('pvInitial');
+      if (ini) ini.hidden = false;
+    });
+  }
+
+  // 缩略图（方案 B）：网页模式跟 <video> 事件抓帧；换源就收回缩略图回台标卡片
+  const pvVideo = $('video');
+  if (pvVideo) {
+    pvVideo.addEventListener('loadstart', () => resetPvThumb());
+    pvVideo.addEventListener('emptied', () => resetPvThumb());
+    pvVideo.addEventListener('loadeddata', () => refreshPvThumb(true));
+    pvVideo.addEventListener('playing', () => refreshPvThumb(true));
+    pvVideo.addEventListener('seeked', () => refreshPvThumb(true));
+    pvVideo.addEventListener('play', () => refreshPvThumb(true));
+    pvVideo.addEventListener('pause', () => refreshPvThumb(true));
+    pvVideo.addEventListener('timeupdate', () => refreshPvThumb(false));
+  }
+
+  // 视图开着时每秒刷一次时钟类文字（已播% / 剩余 mm:ss / 进度线 + 到点补一帧缩略图）；
+  // 视图关着空转一行就退 —— 不另开定时器（视图类名变化由 31-sources-ui 的 pv-native 观察器即时响应）。
+  // syncPvNative() 在 return 之前跑：App 壳里视图关掉 / mpv 掉线时，这一秒内要把原生镜像收起，
+  // 不能等下一轮视图打开才动手。
+  setInterval(() => {
+    // App 壳才装观察器（视图类名一变的即时响应 + resize 同步），网页端什么都不装
+    if (typeof pvMirReady === 'function' && pvMirReady()) pvMirWatchStart();
+    syncPvNative();
+    if (!pvViewOpen()) return;
+    renderPv({ clockOnly: true });
+    refreshPvThumb(false);
+  }, 1000);
+
   $('vol').value = curVol();
 
   applyVolume(curVol(), false); // 启动即渲染音量图标与初始状态

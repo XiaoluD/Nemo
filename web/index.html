@@ -203,6 +203,51 @@
   }, 9000);
 })();
 </script>
+<!-- 预览栏（2026-12-28）：独立一条，只在四个视图（设置 / 节目指南 / 一起看 / 我的任务）打开时
+     出现在顶栏下沿（52）与视图头部「返回播放」之间，占 y 52–144 共 92px —— 视图本身仍铺满
+     内容区、视频继续播，这条让人在视图里还能看到「正在播什么」并暂停 / 静音 / 调音量。
+     · 上边栏 52px 与 A01 在播面包屑原样不动；这条**不在** .topbar 里，也不含「返回播放」
+       （四个视图头部各自已有一颗胶囊，这里再放一颗就是重复入口）。
+     · 显隐纯 CSS：body 上有四个视图类名之一才显示（theme.css「预览栏 PV」一节），这四个类名
+       与 scrim 的 hidden 是同一批函数一起翻的；≤640 整条隐藏（视图仍 top:0 全屏）。
+     · 全静态、挂载一次不 patch：值由 31-sources-ui.js 的 renderPv() 写（暂停 / 音量由
+       10-mpv-pip.js 的 setPauseUI() / applyVolume() 同步），控件接线在 50-bindings.js 的 bindAll()。 -->
+<div class="pvbar" id="pvBar">
+  <div class="pv-art" id="pvArt" role="img" aria-label="未播放">
+    <img class="pv-thumb" id="pvThumb" alt="" hidden>
+    <span class="pv-fb" id="pvFb" aria-hidden="true"><img id="pvLogo" alt="" hidden><b id="pvInitial"></b></span>
+    <span class="pv-shade" aria-hidden="true"></span>
+    <span class="pv-artprog" id="pvArtProg" aria-hidden="true" hidden></span>
+    <span class="pv-artfill" aria-hidden="true"></span>
+    <span class="pv-live" aria-hidden="true"><i></i>直播</span>
+    <span class="pv-mini" aria-hidden="true">
+      <svg class="pv-m-pause" viewBox="0 0 24 24"><rect x="7" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/><rect x="13.2" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/></svg>
+      <svg class="pv-m-play" viewBox="0 0 24 24"><path d="M8.4 5.3v13.4a.9.9 0 0 0 1.4.76l10-6.7a.9.9 0 0 0 0-1.52l-10-6.7A.9.9 0 0 0 8.4 5.3Z" fill="currentColor"/></svg>
+    </span>
+  </div>
+  <div class="pv-info">
+    <div class="pv-r1"><span class="pv-chan" id="pvChan">未播放</span><span class="pv-prog" id="pvProg"></span></div>
+    <div class="pv-r2"><span class="pv-pct" id="pvPct" hidden></span><span class="pv-rem" id="pvRem" hidden></span></div>
+  </div>
+  <div class="pv-ctl">
+    <div class="pv-g1">
+      <button class="pv-btn pv-play" id="pvPlay" type="button" aria-label="暂停" title="暂停（空格）">
+        <svg class="pv-i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 5.3v13.4a.9.9 0 0 0 1.4.76l10-6.7a.9.9 0 0 0 0-1.52l-10-6.7A.9.9 0 0 0 8.4 5.3Z" fill="currentColor"/></svg>
+        <svg class="pv-i-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/><rect x="13.2" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/></svg>
+      </button>
+      <div class="pv-vol" id="pvVolWrap">
+        <button class="pv-btn pv-mute" id="pvMute" type="button" aria-label="静音" title="静音（M）">
+          <svg class="pv-i-vol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.6h3.1L11.3 6v12l-4.2-3.6H4z" fill="currentColor"/><path d="M14.6 9.2a4 4 0 0 1 0 5.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M17.4 6.6a7.6 7.6 0 0 1 0 10.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          <svg class="pv-i-muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.6h3.1L11.3 6v12l-4.2-3.6H4z" fill="currentColor"/><path d="m15.2 9.4 4.8 5.2M20 9.4l-4.8 5.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        </button>
+        <div class="pv-vtr" id="pvVol" role="slider" tabindex="0" aria-label="音量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" aria-valuetext="音量 100%">
+          <i class="pv-vfill"></i><i class="pv-vknob"></i>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="./vendor/livekit-client.umd.js"></script>
 <!-- B 版迁移（P1..P4）：顶栏 / 侧栏 / 画面区 / 六个抽屉都由 Vue 渲染，
      所以这几个产物必须排在**所有 js/ 之前**，不能只抢在 99-boot 前。

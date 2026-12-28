@@ -818,6 +818,11 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
             pip_set(app, player, on)?;
             Ok(json!({ "ok": true }))
         }
+        // 预览栏原生镜像（mac 2026-12-28 A2）：mac 在主视图下再挂一块只读镜像 NSView
+        // 共享 IOSurface 做实时缩略图。Windows 的 mpv 画面挂在宿主 HWND 的子窗口里（wid），
+        // 没有可共享的纹理，暂不支持镜像 —— 回 ok:false，网页据此不挂 pv-native（不留透明洞），
+        // 预览栏缩略图按设计退回「舞台底 + 台标 / 首字」卡片，节目名 / 进度线 / 控件照常可用。
+        "pvrect" => Ok(json!({ "ok": false, "reason": "windows-no-mirror" })),
         // 台标已改由网页 DOM 叠加层实现（web/js/11-overlay.js），原生这条 op 退役。
         // 保留它不是为了兼容，是让「谁还在调 mpv logo」立刻暴露，而不是静默 200。
         "logo" => Err(

@@ -784,6 +784,24 @@ function applyVolume(v, persist) {
   const video = $('video');
   video.muted = muted;
   video.volume = v / 100;
+  syncPvVol(v);
+}
+
+/* 预览栏 PV 的音量条同步（2026-12-28）：与 applyVolume 同一个值 —— 静音图标态、
+   role=slider 的 --vol / aria-valuenow / aria-valuetext、静音键的可访问名全在这里写，
+   别的地方（拖滑条 / 键盘 / 菜单 / M 键）都汇到 applyVolume 这一条出口。 */
+function syncPvVol(v) {
+  const vol = $('pvVol'), wrap = $('pvVolWrap'), mute = $('pvMute');
+  if (!vol) return;
+  const muted = v <= 0;
+  if (wrap) wrap.classList.toggle('is-muted', muted);
+  vol.style.setProperty('--vol', String(Math.max(0, Math.min(1, v / 100))));
+  vol.setAttribute('aria-valuenow', String(Math.round(v)));
+  vol.setAttribute('aria-valuetext', '音量 ' + Math.round(v) + '%');
+  if (mute) {
+    mute.setAttribute('aria-label', muted ? '取消静音' : '静音');
+    mute.title = (muted ? '取消静音' : '静音') + '（M）';
+  }
 }
 
 /* 暂停/播放状态图标：暂停时常驻，恢复播放后短暂显示再淡出 */
@@ -823,6 +841,15 @@ function setPauseUI(paused) {
   if (pb) {
     pb.setAttribute('aria-label', paused ? '继续' : '暂停');
     pb.title = paused ? '继续（空格）' : '暂停（空格）';
+  }
+  /* 预览栏 PV（2026-12-28）：暂停态只有一个出口 —— 图标切换走 .pvbar.is-paused，
+     可访问名 / 禁用态跟着 #pause 走（enablePause 改完 disabled 会再调一次这里）。 */
+  const pvBar = $('pvBar'), pvPlay = $('pvPlay');
+  if (pvBar) pvBar.classList.toggle('is-paused', !!paused);
+  if (pvPlay) {
+    pvPlay.disabled = pb ? pb.disabled : false;
+    pvPlay.setAttribute('aria-label', paused ? '播放' : '暂停');
+    pvPlay.title = (paused ? '播放' : '暂停') + '（空格）';
   }
   showPlayState(paused);
 }

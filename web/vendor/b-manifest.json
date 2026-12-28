@@ -59,8 +59,8 @@
       }
     },
     "b-theme.css": {
-      "sha256": "1645db5cea5c682a8174ad03bdf6139e631942f4061d28061347801ff37f87ae",
-      "bytes": 208026,
+      "sha256": "817e60e039b1d8f3d2bc1f890744eb7c4dcaaf36d0bc34222ef0a72be29b2721",
+      "bytes": 219128,
       "inputs": {
         "web-next/index.html": "cdb4674b35c4e9e754fdc1100678e67a21872f01d8f4c439f02e63d1caca885e",
         "web-next/package-lock.json": "07df8b7055ff4a3f009b867beb620f984ebe56e00781d55665376b51547a97b8",
@@ -94,7 +94,7 @@
         "web-next/src/lib/utils.ts": "14300d758170c270c75b057f38fedb3793a5920ea872f0477e29fb131185e8a7",
         "web-next/src/main.js": "ae6eb9de53e72b97ee4c88fe88d2e982bf060266b2b82a0aa29ec859fa342019",
         "web-next/src/style.css": "8729d1b4236a78d4e7fa1c8189448b7790a0563f64f510a18aab59fbbe1232d6",
-        "web-next/src/theme/theme.css": "1eafcdb18ed0abe174f291fcdd555353ed823ce31d72d8fde899991bc8e4a043",
+        "web-next/src/theme/theme.css": "b05b826c0092e4f11869641fd651ddf54fb8c92c674666f350889dd16f2e35db",
         "web-next/vite.theme.config.js": "652a657a628424d778c91dc2ce4132d256fa4254c6bfee53dceb72568068718f"
       }
     }

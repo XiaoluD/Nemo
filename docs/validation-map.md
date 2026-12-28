@@ -210,6 +210,11 @@ token 签发契约（`livekit-token.test.js` 直接加载 `server/livekit-token/
 出现新的环当场修，不要往白名单里塞名字。
 这类约束靠人工评审会漏，交给测试守。
 
+> ⚠️ **`index.html` 里提前出现 `js/31-sources-ui.js` 这个字符串也会红**（2026-12-28 踩过）：
+> 「按 30 → 31 顺序加载」那条断言是对整份 `index.html` 原文做 `indexOf`，**注释也算**。
+> 在脚本标签之前的 HTML 注释里写路径（哪怕只是说明「值由 `js/31-sources-ui.js` 写」）会让 `b` 落在 `a` 前面，
+> 报错却是「domain 层必须先于 UI 层加载」——看着像脚本顺序错了，其实只是注释。写注释时省掉 `js/` 前缀。
+
 耦合统计可以单独跑，看谁在跟谁互相引用：
 
 ```bash
@@ -1143,6 +1148,12 @@ node tools/smoke/ysp-retry.js
 - **裸 302 回退是毒丸（2026-12-03 二修；回退链接 2026-12-20 已删）**：v1.8.1 的 302 回退没考虑远程中继自身失败时回的是「200 + 错误文本」——mpv 当清单解析失败抛 EOF，界面显示「播放已结束」，比直接报错更误导，自动重连也落空。**任何把播放器指给第三方地址的回退，都要先由中继验证响应是合法 HLS（#EXTM3U 头）再放行**——这条教训也是 2026-12-20 干脆删掉远程回退（只走本地换票，失败回 502）的原因之一。ysp 线路的 `ended` 事件仍纳入自动重连（直播没有「播完」，EOF 即故障）
 - **resolvePlayUrl 分支改动别丢声明（2026-12-03 已修）**：网页分支改动把 `let m` 移进分支后，App 分支第一处 `m` 引用变成未声明变量——strict 模式 ReferenceError，App 内每次选台必炸、且 node --check 查不出（语法合法）。改动后必须跑 ysp-retry.js（它 stub App 环境走这条路径），别只跑 health
 - **票据复用后的换票前提（2026-12-03）**：refresh 默认复用 `st.urls` 里的旧票，**任何需要"真的换一张票"的场景（分片全灭换 CDN 家族、票被 403）都必须先清空 `st.urls`/`firstSid`/`sameWindow` 再调 refresh**，否则 refresh 只会拿旧票刷清单，换票静默不发生。验证复用是否生效看日志：`票#N` 应远小于 `复用#N`（健康时买票 1~2 张/分钟）；`票#` 还在持续上涨说明复用没生效（比如上游清单地址真的是一次性快照——sameWindow≥4 的废票兜底会自动退回旧行为，功能不坏但降频失效，要回来查）
+- **央视频时移直播踩坑四连（2026-12-27）**：
+  1. **`*-playback-cdn.ysp.cctv.cn` 经 IPv6 会读 body 中途被 reset**：TCP 能连、响应头 200，但 body 只收到几十~几百 KB 就 `Connection reset by peer (os error 54)`（`Invalid argument (os error 22)` 也见过）；同一条 URL `curl -4` 完整 2MB+。macOS getaddrinfo 把 IPv6 排前面，ureq 按解析顺序连上第一个能连的地址后不换，于是「有的片拿到、有的半截失败」。`ysp.rs` 的 `agent()` 用自定义 `resolver`（`prefer_ipv4_resolver`）：解析结果 IPv4 排前、IPv6 兜底；**且每次解析把 IPv4 段循环左移一位**（当时以为是「个别节点坏」，见第 4 条更正——轮转作为多一条活路保留）。排查时先看 `NEMO-REL-205` 的 `candidates` 字段（`host:原因 | …`），别只盯着「源挂了」
+  2. **滑出时移窗口的旧分片不要换票重试**：时移是 5 片滑动窗口（约 25 秒），mpv 偶尔追一片已经滑出窗口的旧分片，上游对它是读 body 中途 reset（不是 403）。原来 `segment()` 两轮全灭就弃票重买，换票只会把窗口再前移、旧片更回不来，连撞几次就把 18 张/分钟的票池烧光（清单都刷不出来）。现在时移槽失败直接 502 让播放器跳过并重载清单（与上游 v5.30 的 `attempts=1` 同口径），实时槽的「换票换 CDN 家族」原样保留
+  3. **时移清单与实时清单不能共用一个槽**：时移的 `playbacktime=now-20`、`*-playback-cdn` 清单、`?ts=1` 分片地址与实时（`playbacktime=0`、`live-dtocnc-cdn`）都不同，`ysp.rs` 按 `ts:<频道>` 另开一个 Slot（票据、sid 映射、prefetch 全分开）；上游有时忽略 playbacktime 直接回实时 CDN，所以 `request_play_urls_with` 里要 `retain(is_timeshift_url)` 硬拦，空结果报「官方未提供该频道或当前节目的时移直播」；`iretcode=12` 单独翻成「版权限制」文案。另外分片 host 也要 `bk` 前缀翻边（`tlivecloud-playback-cdn` ↔ `bktlivecloud-playback-cdn`），`flip_host` 原样适用
+  4. **「分片读 body 中途 reset」是上游按时间成窗的，不是节点/票据/请求头问题**：对照实验——坏窗口内同一批地址无论 IPv4 的十几个边缘节点、IPv6、主/备 `bk` host、`curl -4 --resolve` 钉 IP、Rust `ureq`，还是 Python 版 `web/cast/worker.py` 签的票据，全都 HTTP 200 读到几十 KB~1MB 后 reset；好窗口内同一 URL 钉死任一 IP 连打 12 次 0.15s 间隔、连 60 秒全部 200 完整（没有 IP 限流）；`flowid` 带不带横线、`cKey`/`guid` 长度、参数顺序都试过无差别（所以 `ticket.rs` 不用改）。App 里看着像「启动/重启/换台后前 20~30 秒集中失败」，是因为那段时间 mpv 对同一片密集重试，「失败→重试→再失败」把坏窗口放大；稳定期实测 90 秒 0 次 `NEMO-REL-205`、`票#` 停住。**别再去改票据/头/参数**，上游改不了就在中继侧留两条时移槽专属快路——① `seg_cache`（最近 4 片，mpv 跳片/重载清单重复点名直接回内存，不打上游）② `in_window`（sid 不在当前改写清单窗口里直接 502，不撞必败请求）；实时槽这些路径不动。**试过「连续失败就冷却 1.5 秒、期间秒回 502」，真机反而更糟**：ffmpeg 的 HLS 解复用对同一片是即时重试（`Segment … failed too many times, skipping`），秒回 502 让它在几毫秒内耗光重试次数直接跳片，真实去上游每次 1~2 秒反倒给坏窗口留出恢复时间——所以不要加冷却。另外「坏窗口」和「密集探测把本机 IP 撞进上游风控」要分清：后者清单直接 403（同刻 Python 票也 403，见 2026-12-03 那条），分片 reset 的坏窗口过去后起播 3 秒内就出首帧（实测 00:26:50 重启后 `loadfile 后 3402ms`）。判断是否坏窗口：`candidates` 全是 `读 body 失败: Connection reset by peer` 且同一时刻另一套探测（curl/Python）也失败 → CDN 窗口，不是 App 坏了
+
 - **央视频 403 的官方对照**：akira/iptv 作者 issue #247 实锤「央视频 403 是探测太多太频繁」；其 kankanews 模块（commit d8bb3c83）同款 token 限频的官方修法=在途合并+按 token 排队+403 即弃票+换票限频。我们票据层改动先看这套范式，别另起炉灶
 - **风控冷却期的现象不是回归（2026-12-03；2026-12-20 更新）**：买票成功但清单仍 403 会触发 5 分钟冷却，期间 `/ysp/<id>.m3u8` 毫秒级回 502（不撞上游）——这是设计行为，别当成中继挂了。判断是否冷却看日志「疑似上游风控 → 冷却 5 分钟（本频道内不再撞本地）」。刷新间隔已随机化（st.nextRefreshGap 3.5~7s）；`TICKET_GAP`（1500ms）是本地换票的唯一节拍，远程回退相关的 `minTicketGap`/远程缓存已随远程回退在 2026-12-20 一并删除
 
