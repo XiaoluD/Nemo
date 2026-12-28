@@ -100,6 +100,12 @@ jobs:
 
       - name: cargo test
         working-directory: src-tauri
+        # 单线程跑：日志采集夹具（log::tests::capture）是进程级全局状态，并行时别的测试
+        # 随手 emit 的记录会落进断言窗口 —— log::shape_tests::ring_keeps_last_32、
+        # mpv::tests::load_timeout_reports_mpv101_card_and_log 在并行下会随机假红
+        # （2026-12-28 run 52235923782 连跑 3 次、每次红在不同的测试上）。整套只要几秒。
+        env:
+          RUST_TEST_THREADS: "1"
         run: cargo test
 
       - name: 安装 tauri CLI（与 release.yml 同版本）
