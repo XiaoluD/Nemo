@@ -264,28 +264,32 @@ async function playCastRoute(playUrl, ch) {
   mpvPlay(playUrl);
 }
 
-/* 读取投屏 worker 回环端口（/cast/index.json 的 port 字段；未就绪返回 0）。
- * 回看地址要直连 worker（静态服务的 /cast/<台>.m3u8 302 会丢掉 ?playbacktime= 查询串）。 */
-async function castWorkerPort() {
+/* 读取投屏 worker 的基地址（/cast/index.json 的 host+port；未就绪返回 ''）。
+ * 回看地址要直连 worker（静态服务的 /cast/<台>.m3u8 302 会丢掉 ?playbacktime= 查询串）。
+ * host 不能写死 127.0.0.1：本机 WFP 过滤驱动会重置 127.0.0.1 的连接，worker 自己探测后
+ * 可能绑在 127.0.0.2（2026-12-27）；两边必须用同一个地址，否则回看「连不上服务器」。 */
+async function castWorkerBase() {
   try {
     const r = await fetch('/cast/index.json' + castTokenQuery(), { cache: 'no-store' });
     const j = await r.json();
-    return j && j.ready && j.port ? j.port : 0;
-  } catch (e) { return 0; }
+    if (!j || !j.ready || !j.port) return '';
+    const host = /^127\.0\.0\.[12]$/.test(String(j.host || '')) ? j.host : '127.0.0.1';
+    return 'http://' + host + ':' + j.port;
+  } catch (e) { return ''; }
 }
 
-/* 等投屏 worker 就绪（未就绪先 /cast/warm 预热，最多 30 秒），返回端口或 0 */
-async function waitCastWorkerPort() {
-  let port = await castWorkerPort();
-  if (port) return port;
+/* 等投屏 worker 就绪（未就绪先 /cast/warm 预热，最多 30 秒），返回基地址或 '' */
+async function waitCastWorkerBase() {
+  let base = await castWorkerBase();
+  if (base) return base;
   fetch('/cast/warm' + castTokenQuery(), { cache: 'no-store' }).catch(() => {});
   const t0 = Date.now();
   while (Date.now() - t0 < 30000) {
     await new Promise((r) => setTimeout(r, 450));
-    port = await castWorkerPort();
-    if (port) return port;
+    base = await castWorkerBase();
+    if (base) return base;
   }
-  return 0;
+  return '';
 }
 
 /* 回看起播入口（EPG 面板 36 与节目指南 85 共用，2026-12-27）：
@@ -302,10 +306,10 @@ async function startReplay(ch, start, stop, src) {
   if (slug) {
     const seq = castWaitSeq;
     setOverlay('正在准备回看…', hm(start) + '–' + hm(stop) + ' · ' + ch.name, false);
-    const port = await waitCastWorkerPort();
+    const base = await waitCastWorkerBase();
     if (seq !== castWaitSeq) return false;   // 等待期间用户又切了台
-    if (!port) { setOverlay('回看暂不可用', '投屏服务还没就绪，稍后再点一次', true); return false; }
-    const url = 'http://127.0.0.1:' + port + '/' + slug + '.m3u8?playbacktime=' +
+    if (!base) { setOverlay('回看暂不可用', '投屏服务还没就绪，稍后再点一次', true); return false; }
+    const url = base + '/' + slug + '.m3u8?playbacktime=' +
       Math.floor(start / 1000) + '&playbackend=' + Math.floor(stop / 1000);
     try {
       const r = await fetch(url, { cache: 'no-store' });
@@ -522,7 +526,7 @@ function failPlayback(detail) {
   if (typeof uilog === 'function') uilog('播放失败提示：' + (detail || '未知原因'));
   // 浏览器端自动换线路：同频道聚合了多条线路（如 FLV 失败切 HLS），试遍为止
   if (!hasEmbeddedPlayer && tryNextItemOnFail()) return;
-  // 回看地址指向本机 worker（127.0.0.1），别套「内网源只有当地运营商能访问」那句提示
+  // 回看地址指向本机 worker（回环地址 host:port），别套「内网源只有当地运营商能访问」那句提示
   const replay = !!(state.current && /[?&]playbacktime=/.test(state.current.url));
   const hint = state.current && !replay ? urlHint(state.current.url) : '';
   // https 页面下浏览器拦截明文流（mixed content）：清单里 1141 条 http 源会被整体拦截，

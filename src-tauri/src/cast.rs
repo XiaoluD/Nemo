@@ -43,12 +43,20 @@ pub const CHANNELS: &[&str] = &[
 const FAIL_BACKOFF: Duration = Duration::from_secs(15);
 /// 冷启上限：实测首台 7~14 秒（含首次设备初始化）。
 const START_TIMEOUT: Duration = Duration::from_secs(25);
+/// worker 最长服役时长（2026-12-28 加）：长跑的 worker 会僵死——`/health` 还回 ready，
+/// 但每个台都卡十来秒后 503 `device playback unavailable`（实测 01:45 起的 worker 到
+/// 13:47 全线 503，杀掉重拉后 cctv1/cctv2 立刻 200；同一份 cast-device 数据目录在
+/// 新进程里一切正常）。机器睡过一觉 / 换过多轮 2h 的 app_session 之后才出现。
+/// 所以在「每次有人开 /cast 线路」时顺手回收超龄 worker（重拉约 6 秒，前端本来就有
+/// 冷启动等待）；正在播的 mpv 不经这里，不会被打断。
+const WORKER_MAX_AGE: Duration = Duration::from_secs(45 * 60);
 
 #[derive(Default)]
 struct State {
     child: Option<Child>,
     host: Option<String>,
     port: Option<u16>,
+    started: Option<Instant>,
     failed_at: Option<Instant>,
 }
 
@@ -133,21 +141,33 @@ pub fn ensure(web_root: &Path, data_root: &Path) -> Result<(String, u16), String
     let mut st = state().lock().map_err(|_| "cast state poisoned".to_string())?;
 
     // 1) 已经在跑？
+    let mut aged_out = false;
     if let Some(child) = st.child.as_mut() {
         match child.try_wait() {
             Ok(None) => {
                 if let (Some(h), Some(p)) = (st.host.clone(), st.port) {
-                    return Ok((h, p));
+                    let aged = st.started.map(|t| t.elapsed() >= WORKER_MAX_AGE).unwrap_or(false);
+                    if !aged {
+                        return Ok((h, p));
+                    }
+                    aged_out = true;
                 }
             }
             // 已退出（空闲回收/被杀）：清掉状态，按需重拉
-            Ok(Some(_)) | Err(_) => {
-                st.child = None;
-                st.host = None;
-                st.port = None;
-            }
+            Ok(Some(_)) | Err(_) => {}
         }
     }
+    // 走到这里：子进程已退出，或活着但超过 WORKER_MAX_AGE（长跑僵死回收）、或状态不完整。
+    if aged_out {
+        crate::relay::note("[cast] 投屏 worker 已连续运行超过上限，回收重拉（长跑后内部会话可能僵死）");
+    }
+    if let Some(mut old) = st.child.take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    st.host = None;
+    st.port = None;
+    st.started = None;
 
     // 2) 刚失败过：退避
     if let Some(t) = st.failed_at {
@@ -251,6 +271,7 @@ pub fn ensure(web_root: &Path, data_root: &Path) -> Result<(String, u16), String
                     st.child = Some(child);
                     st.host = Some(host.clone());
                     st.port = Some(p);
+                    st.started = Some(Instant::now());
                     st.failed_at = None;
                     crate::relay::note(&format!(
                         "[cast] 投屏 worker 就绪 · {host}:{p} · 设备初始化 {}ms",
@@ -336,6 +357,10 @@ pub fn reply(target: &str, web_root: &Path, data_root: &Path) -> Option<Reply> {
                         "ready": alive,
                         "starting": false,
                         "port": if alive { st.port } else { None },
+                        // 回看地址要直连 worker（不能走 /cast/<台>.m3u8 的 302，查询串会丢），
+                        // 前端拿 host+port 拼 http://host:port/<台>.m3u8?playbacktime=…
+                        // host 只能是 worker 报回来的回环地址（127.0.0.1 / 127.0.0.2）。
+                        "host": if alive { st.host.clone() } else { None },
                     })
                 }
                 Err(TryLockError::WouldBlock) => serde_json::json!({

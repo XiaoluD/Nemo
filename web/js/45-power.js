@@ -19,7 +19,7 @@
  * 原生也读不到进度条当前位置；原生只报事实，符合「下层只报事实、上层处置」的分层约定。
  *
  * 为什么重建不直接对旧地址 loadfile：睡一觉后投屏 worker / 本地中继的端口与会话可能已换，
- * 回看清单地址里写死的 127.0.0.1:<port> 会失效；所以回看走 40-playback 的 startReplay
+ * 回看清单地址里写死的 worker 回环 host:port 会失效；所以回看走 40-playback 的 startReplay
  * 重新等 worker、重拼地址，直播走 playChannel 重新 resolvePlayUrl。
  *
  * ⚠️ web/js/45-power.js 在顶层只做三件事：挂 window.__nemoPower、订阅总线、挂 online；
