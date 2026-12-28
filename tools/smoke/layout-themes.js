@@ -171,11 +171,8 @@ const probe = () => {
     '原生：竖排重排 —— 字标行 52–90（选型 13 两行）→ 搜索框 102–138 → 分类下拉 150–186，行距统一 12',
     n0.head && n0.search && n0.groups
       ? `head ${n0.head.top}+${n0.head.h} / search ${n0.search.top}+${n0.search.h} / groups ${n0.groups.top}` : '');
-  /* 2026-12-28 P03 浮字无底：桌面直播态 .screen 铺到窗口底（信息条改成压在画面下沿的
-     浮字带，不再让出 60px），所以「列表下沿 = 画面下沿」这条旧对齐变成「列表下沿 =
-     画面下沿 − 60」——#list 仍与 rail 的 60px 页脚带同线，浮字带落在同一水平线上。 */
-  ok(n0.list && n0.screen && n0.list.top + n0.list.h === n0.screen.top + n0.screen.h - 60,
-    '原生：列表滚动框下沿在画面下沿之上 60px（P03 浮字带占据画面下沿 60px）',
+  ok(n0.list && n0.screen && n0.list.top + n0.list.h === n0.screen.top + n0.screen.h,
+    '原生：列表滚动框下沿与播放框（.screen）下沿对齐（视口高 − 60）',
     n0.list && n0.screen ? `list 底 ${n0.list.top + n0.list.h} / screen 底 ${n0.screen.top + n0.screen.h}` : '');
   ok(!nIcons.upd && !nIcons.sub && /小丑鱼.*Nemo.*v\d+\.\d+\.\d+/.test(nIcons.title),
     '原生：源更新按钮与「频道」行头已删（头顶只剩字标「小丑鱼·Nemo」+ 版本胶囊）',

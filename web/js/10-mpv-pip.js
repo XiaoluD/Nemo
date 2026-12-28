@@ -482,13 +482,11 @@ function yspRelayHeal(relayUrl, failText) {
  */
 let replayTimer = null;   // 轮询定时器（非空 = 正在回看；链式 setTimeout，见 replayTick）
 let replayGen = 0;        // 停表代际：停表/切台时 +1，旧一轮回调据此退出
-let replayDur = 0;        // 本档总时长（秒），来自 media 快照的 dur（起播前先用 CH 的起止时刻差）
+let replayDur = 0;        // 本档总时长（秒），来自 media 快照的 dur
 let replayPos = 0;        // 当前播放位置（秒，最近一次快照/seek 的目标值）；锁屏/休眠存现场用
 let replayDrag = false;   // 用户正拖着滑块：轮询不回来抢滑块位置（50-bindings 置位）
 let replayNudge = 0;      // 绕开 setopt 去重缓存的递增小尾巴（见上）
 let replayHold = 0;       // seek 后短暂静默：等 mpv 真跳过去，免得旧 pos 把滑块拽回去
-let replayStart = 0;      // 本档起点（epoch 秒，取自回看地址的 playbacktime）；0 = 不知道
-let replayTicksKey = '';  // 已画到 #seekTicks 的刻度指纹（时长|起点），变了才重画
 
 /* 回看当前位置（秒）：45-power 在锁屏/休眠时要把进度存进现场，醒来再跳回这里。
    只读出口，状态仍只有本文件能写（与 failedPlayUrls 同一约定）。 */
@@ -510,67 +508,6 @@ function replayClock(sec) {
   return h > 0 ? h + ':' + p(m) + ':' + p(r) : m + ':' + p(r);
 }
 
-/* 秒 → 绝对钟点（HH:MM）：回看的读数与刻度标签都按「节目单上的钟点」显示
-   （原型 B15：底行「回看 · 20:21 / 20:55」、刻度「20:00 / 20:30」）。
-   起点来自地址的 playbacktime（40-playback startReplay 拼的 epoch 秒）；
-   万一拿不到起点（地址被改过）就退回相对读数 m:ss。 */
-function replayAbsClock(sec) {
-  if (!(replayStart > 0)) return replayClock(sec);
-  const d = new Date(Math.floor(replayStart + (Number(sec) || 0)) * 1000);
-  const p = (n) => (n < 10 ? '0' : '') + n;
-  return p(d.getHours()) + ':' + p(d.getMinutes());
-}
-
-/* 刻度层（B15 第一层）：5 分钟一格，整/半点与首尾（节目起止）加长并带时刻标签。
-   用 innerHTML 一次性重画（刻度只在总长/起点变化时重画，不进轮询路径）。
-   与 mpv 的 media.dur 有出入时以 media 为准（replayOnMedia 抓到新时长会再调一次）。 */
-function replayTicks() {
-  const box = $('seekTicks');
-  if (!box) return;
-  const total = replayDur;
-  if (!(total > 0)) {
-    box.innerHTML = '';
-    replayTicksKey = '';
-    box.dataset.key = '';
-    return;
-  }
-  const key = Math.round(total) + '|' + replayStart;
-  if (replayTicksKey === key) return;
-  replayTicksKey = key;
-  box.dataset.key = key;
-  const marks = [];
-  if (replayStart > 0) {
-    // 绝对时刻对齐：从起点之后第一个 5 分钟整点铺到终点前（首尾单独钉）
-    const step = 300;
-    const first = Math.ceil(replayStart / step) * step;
-    for (let a = first; replayStart + total - a > 2; a += step) {
-      const off = a - replayStart;
-      if (off > 2) marks.push({ off: off, abs: a });
-    }
-    marks.unshift({ off: 0, abs: replayStart });
-    marks.push({ off: total, abs: replayStart + total });
-  } else {
-    const step = total > 3600 ? 600 : 300;
-    for (let off = 0; off < total - 1; off += step) marks.push({ off: off, abs: 0 });
-    marks.push({ off: total, abs: 0 });
-  }
-  let html = '';
-  for (let i = 0; i < marks.length; i++) {
-    const m = marks[i];
-    const pct = Math.max(0, Math.min(100, (m.off / total) * 100)).toFixed(2);
-    const end = m.off >= total - 0.5;
-    // 加长：起点 / 终点 / 绝对时刻的整点或半点（abs 秒数折成分钟能被 30 整除）
-    const half = m.abs > 0 && Math.floor(m.abs / 60) % 30 === 0;
-    const maj = m.off === 0 || end || half;
-    html += '<i class="seek-tick' + (maj ? ' maj' : '') + '" style="left:' + pct + '%"></i>';
-    if (maj) {
-      const lb = m.abs > 0 ? replayAbsClock(m.off) : replayClock(m.off);
-      html += '<span class="seek-tick-lb" style="left:' + pct + '%">' + lb + '</span>';
-    }
-  }
-  box.innerHTML = html;
-}
-
 function replayBarHide() {
   replayGen += 1;
   if (replayTimer) { clearTimeout(replayTimer); replayTimer = null; }
@@ -578,35 +515,20 @@ function replayBarHide() {
   replayPos = 0;
   replayDrag = false;
   replayHold = 0;
-  replayStart = 0;
-  // 回看态标记（B15）：body[data-state="vod"] 才把播放条长成 128px 时间轴、隐藏信息条
-  delete document.body.dataset.state;
   const bar = $('seekbar');
-  if (bar) { bar.hidden = true; bar.classList.remove('drag'); }
-  replayTicks();   // 时长已归零 → 清空刻度层
+  if (bar) bar.hidden = true;
 }
 
-/* 刷新进度条。拖动中（replayDrag）只更新时间读数与预览位置，不回写滑块 value ——
-   否则轮询结果会把用户正拖着的滑块拽回去。滑块 0..10000 是千分比，按总时长换算。
-   B15：位置百分比同时写进 #seekbar 的 --p（轨道填充 / 把手 / 气泡共用），
-   拖动态写 .drag class（气泡与轨道加粗由 CSS 认这个 class）。 */
+/* 刷新进度条。拖动中（replayDrag）只更新时间读数，不回写滑块 value —— 否则轮询结果
+   会把用户正拖着的滑块拽回去。滑块 0..10000 是千分比，按总时长换算成秒。 */
 function replayPaint(pos) {
-  const bar = $('seekbar');
   const rng = $('seekRange');
   const cur = $('seekCur');
   const dur = $('seekDur');
-  const bub = $('seekBubble');
   const sec = Math.max(0, Number(pos) || 0);
-  const pct = replayDur > 0 ? Math.max(0, Math.min(100, (sec / replayDur) * 100)) : 0;
-  if (rng && !replayDrag) rng.value = String(Math.round(pct * 100));
-  if (bar) {
-    bar.style.setProperty('--p', pct.toFixed(2) + '%');
-    bar.classList.toggle('drag', !!replayDrag);
-  }
-  if (cur) cur.textContent = '回看 · ' + replayAbsClock(sec);
-  if (dur) dur.textContent = replayDur > 0 ? replayAbsClock(replayDur) : '--:--';
-  if (bub) bub.textContent = replayAbsClock(sec);
-  if (rng) rng.setAttribute('aria-valuetext', replayAbsClock(sec));
+  if (rng && !replayDrag) rng.value = replayDur > 0 ? String(Math.round((sec / replayDur) * 10000)) : '0';
+  if (cur) cur.textContent = replayClock(sec);
+  if (dur) dur.textContent = replayDur > 0 ? replayClock(replayDur) : '--:--';
 }
 
 /* 轮询一次：向原生要一份 media 快照（异步回 window.__mpv('media', json) → replayOnMedia）。
@@ -629,10 +551,7 @@ function replayOnMedia() {
   const m = window.__mpvMedia;
   if (!m) return;
   const dur = Number(m.dur);
-  if (isFinite(dur) && dur > 0 && (replayDur <= 0 || Math.abs(dur - replayDur) > replayDur * 0.02)) {
-    replayDur = dur;
-    replayTicks();   // 时长校准了 → 刻度重新铺（指纹没变时是空操作）
-  }
+  if (isFinite(dur) && dur > 0 && (replayDur <= 0 || Math.abs(dur - replayDur) > replayDur * 0.02)) replayDur = dur;
   const pos = Number(m.pos);
   if (isFinite(pos) && pos >= 0) {
     replayPos = pos;
@@ -648,27 +567,20 @@ function replayPollArm() {
   replayTimer = setTimeout(replayTick, 0);
 }
 
-/* 换节目/换台时调用（mpvPlay 开头）：先彻底收起，只有回看地址才重新亮起时间轴并清零。
-   网页版（<video>）没有这条链路，自然不显示。
-   B15（2026-12-28）：地址里的 playbacktime / playbackend 是 epoch 秒（40-playback
-   startReplay 拼的），既是刻度标签的绝对钟点来源，也在 media 快照回来之前先当总时长用 ——
-   条一亮就有刻度与 20:21 / 20:55 读数，不用等首帧。 */
+/* 换节目/换台时调用（mpvPlay 开头）：先彻底收起，只有回看地址才重新亮起进度条并清零。
+   网页版（<video>）没有这条链路，自然不显示。 */
 function replayBarReset(url) {
   replayBarHide();
   if (!hasEmbeddedPlayer || !replayIsUrl(url)) return;
   const bar = $('seekbar');
   if (!bar) return;
-  const m1 = /[?&]playbacktime=(\d+)/.exec(url);
-  const m2 = /[?&]playbackend=(\d+)/.exec(url);
-  replayStart = m1 ? Number(m1[1]) : 0;
-  const end = m2 ? Number(m2[1]) : 0;
-  replayDur = replayStart > 0 && end > replayStart ? end - replayStart : 0;
-  document.body.dataset.state = 'vod';
+  const rng = $('seekRange');
+  const cur = $('seekCur');
+  const dur = $('seekDur');
+  if (rng) rng.value = '0';
+  if (cur) cur.textContent = '0:00';
+  if (dur) dur.textContent = '--:--';
   bar.hidden = false;
-  bar.classList.remove('drag');
-  bar.style.setProperty('--buf', '0%');   // 原生 media 快照暂无 buffered 字段：缓冲段先留 0
-  replayTicks();
-  replayPaint(0);
 }
 
 /* 拖动松手后跳到目标秒：夹在 [0, 总时长-0.5]（末尾 0.5s 是 EOF，落到那里会直接「回看结束」），

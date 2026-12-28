@@ -214,7 +214,7 @@ function bindAll() {
     window.__keylog.push(key + '|' + (e.code || '') + '|' + (e.key || '') + '|' + (e.isComposing ? 'C' : ''));
     if (window.__keylog.length > 20) window.__keylog.shift();
 
-    if (handleShortcut(key, e)) e.preventDefault();
+    if (handleShortcut(key)) e.preventDefault();
     pbWake();   // 任何快捷键操作都视为「用户在场」，控制条重新计时
   });
 
@@ -282,32 +282,7 @@ function bindAll() {
       if (!(replayDur > 0)) { replayDrag = false; return; }
       const sec = (Number(seekRange.value) / 10000) * replayDur;
       replayDrag = false;
-      /* 先就地重画一帧再下发：replaySeekTo 在 mpvOn=false（已播完/失败）时会直接 return，
-         不先画的话 .drag（气泡常亮 + 轨道加粗）就停在松手那一刻；正常播放时也早一帧收起气泡。 */
-      replayPaint(sec);
       replaySeekTo(sec);
-      pbWake();
-    });
-  }
-
-  // B15 刻度层（2026-12-28）：点刻度区直跳（拖动源仍是上面的原生 range，这里只是快捷跳转）。
-  // 刻度层在 .seekbar 里、.playbar 内部 —— screenClickTarget 已把 .playbar 排除，不会误触暂停。
-  const seekTicks = $('seekTicks');
-  if (seekTicks) {
-    /* 影院布局（cinema）里点舞台空白会在**捕获阶段**收起频道库浮卡（14-shell-mobile 的
-       setupVariantRailDismiss），播放条立刻从 372px 左缘滑到 64、整条变宽。若在 click 里
-       才量 rect，k 会按收起后的宽轨算 —— 点在 25% 处实际跳到 42%。所以 pointerdown
-       （早于 click 捕获）先把那一刻的 rect 记下来，click 用它。 */
-    let tickDown = null;
-    seekTicks.addEventListener('pointerdown', () => { tickDown = seekTicks.getBoundingClientRect(); });
-    seekTicks.addEventListener('click', (e) => {
-      if (!(replayDur > 0)) { tickDown = null; return; }
-      const live = seekTicks.getBoundingClientRect();
-      const r = tickDown && tickDown.width > 0 ? tickDown : live;
-      tickDown = null;
-      if (!(r.width > 0)) return;
-      const k = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-      replaySeekTo(k * replayDur);
       pbWake();
     });
   }
