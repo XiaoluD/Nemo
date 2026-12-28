@@ -7,7 +7,7 @@
  *   1. 设置里点 TV → data-layout=tv + 强制深色 + 「明暗」行隐藏；设置视图里 Esc 只关设置、不退出 TV
  *      （v1 实测踩坑：Esc 被 TV 当「返回」直接把主题退了）；
  *   2. 首页：预览窗 #screen 与信息覆层 .tv-pv-hit 同框（.stage 的 12px 边已清零，不然错位）；
- *      左列 30 张卡、焦点落在当前台、信息层有真实 EPG（台名/节目/进度/接下来）；
+ *      左列渲染当前分组全部卡（张数 = visibleRows）、焦点落在当前台、信息层有真实 EPG（台名/节目/进度/接下来）；
  *   3. ↓ 换焦点 → 260ms 防抖后真切台（state.current 跟着走）；→ 焦点上预览窗（body.tv-pvfoc）；
  *      首页左列与预览窗里 ← 都弹分组浮层、Esc 关浮层，预览窗 Esc 回左列（2026-12-17 用户反馈：
  *      「预览模式下按左键跳不出分组菜单」→ 预览窗焦点 ← 也认分组，回左列改由 Esc）；
@@ -133,7 +133,21 @@ const ok = (cond, label, extra) => {
   // ── 2. 首页 T03 几何 ────────────────────────────────────────────────────
   ok(!!s.scr && !!s.pv && s.scr.join() === s.pv.join(),
     '首页：预览窗 #screen 与信息覆层 .tv-pv-hit 同框（.stage 12px 边已清零）', JSON.stringify(s.scr) + ' vs ' + JSON.stringify(s.pv));
-  ok(s.cards === 30 && s.foc === 0, '首页：左列 30 张卡、焦点落在当前台', 'cards=' + s.cards + ' foc=' + s.foc);
+  // 2026-12-28：卡片数不再写死 30 —— 默认分组「央视频」现在是 24 台（内置源 L12 更名小丑鱼精选后
+  // 分组频道数变了）。判据换成「左列渲染的卡 = 当前分组全部可见行」，再加一个下限防列表没加载出来时 0===0。
+  ok(s.cards === s.vis && s.cards >= 10 && s.foc === 0,
+    '首页：左列渲染当前分组全部卡、焦点落在当前台', 'cards=' + s.cards + ' / vis=' + s.vis + ' foc=' + s.foc);
+  // 信息层的节目 / 已播 % / 接下来来自 EPG（远程 XMLTV，三个源几 MB）：冷启动到达时间不定
+  // （2026-12-28 同一天两次跑，一次 2s 内到、一次到断言时还没到 → 看网速抽奖）。
+  // TV 收到 epgUpdated 会走 tvPaintProgs 重刷信息层，这里等「焦点台已有正在播节目」再读，不靠固定 sleep。
+  await page.waitForFunction(() => {
+    try {
+      return typeof TV === 'object' && TV.rows && TV.rows[TV.foc] && typeof nowProgram === 'function'
+        && !!nowProgram(TV.rows[TV.foc].ch);
+    } catch (e) { return false; }
+  }, null, { timeout: 25000 }).catch(() => { /* 超时就让下面那条如实红，带上当时的文本 */ });
+  await sleep(200);
+  s = await st();
   ok(/CCTV/.test(s.info || '') && /已播/.test(s.info || '') && /接下来/.test(s.info || ''),
     '首页：信息层有台名 / 节目 / 已播 N% / 接下来', (s.info || '').slice(0, 76));
 
@@ -252,8 +266,8 @@ const ok = (cond, label, extra) => {
   await waitBootGone();
   await sleep(380);
   s = await st();
-  ok(s.layout === 'tv' && /tv-home/.test(s.body) && s.cards === 30,
-    '刷新（重启）后从 localStorage 直接恢复 TV 首页', s.body + ' / cards=' + s.cards);
+  ok(s.layout === 'tv' && /tv-home/.test(s.body) && s.cards === s.vis && s.cards >= 10,
+    '刷新（重启）后从 localStorage 直接恢复 TV 首页', s.body + ' / cards=' + s.cards + ' / vis=' + s.vis);
   await page.setViewportSize({ width: 900, height: 700 }); await sleep(520);
   const narrow = await page.evaluate(() => ({
     active: typeof TV !== 'undefined' ? TV.active : null,
@@ -262,7 +276,8 @@ const ok = (cond, label, extra) => {
   ok(narrow.active === false && narrow.hidden === true, '窗口 ≤960：TV 层自动隐藏（不叠在原生界面上）', JSON.stringify(narrow));
   await page.setViewportSize({ width: 1280, height: 800 }); await sleep(520);
   s = await st();
-  ok(/tv-home/.test(s.body) && s.cards === 30 && s.scr.join() === s.pv.join(), '拉回 >960：TV 自动恢复，预览窗仍同框', s.body);
+  ok(/tv-home/.test(s.body) && s.cards === s.vis && s.cards >= 10 && s.scr.join() === s.pv.join(),
+    '拉回 >960：TV 自动恢复，预览窗仍同框', s.body + ' / cards=' + s.cards);
 
   // ── 8. 分组浮层（换台抽屉里按 ←） ────────────────────────────────────────
   await page.keyboard.press('Enter'); await sleep(620);           // 首页 → 播放态

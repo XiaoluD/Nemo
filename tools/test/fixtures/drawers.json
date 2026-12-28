@@ -1850,6 +1850,102 @@
   },
   {
    "depth": 5,
+   "tag": "div",
+   "id": "setYspSection",
+   "cls": "settings-section",
+   "hidden": true,
+   "text": ""
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "section-label",
+   "hidden": false,
+   "text": "央视频"
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "时移直播（实验性）"
+  },
+  {
+   "depth": 8,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "实时直播播几分钟就被拒时可试：改走官方时移通道，画面比直播晚一分多钟。只对央视频线路生效；正在播的台停播重开后才按新设置走，部分频道或节目不支持时播不了，请改回关闭"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "row-ctl-wrap",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "setYspTimeshift",
+   "cls": "switch",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 9,
+   "tag": "span",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "",
+   "cls": "row-reset",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 9,
+   "tag": "svg",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 10,
+   "tag": "path",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 10,
+   "tag": "path",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 5,
    "tag": "details",
    "id": "setHwdecBox",
    "cls": "adv",
@@ -2110,7 +2206,7 @@
    "id": "",
    "cls": "src-name",
    "hidden": false,
-   "text": "央视"
+   "text": "小丑鱼精选"
   },
   {
    "depth": 11,
@@ -2134,7 +2230,7 @@
    "id": "",
    "cls": "src-meta",
    "hidden": false,
-   "text": "63 个频道 · 仅本地文件"
+   "text": "134 个频道 · 仅本地文件"
   },
   {
    "depth": 9,
@@ -4531,6 +4627,134 @@
   {
    "depth": 5,
    "tag": "div",
+   "id": "diagSection",
+   "cls": "settings-section",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "section-label",
+   "hidden": false,
+   "text": "日志与诊断"
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "诊断模式"
+  },
+  {
+   "depth": 8,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "下次启动生效；把日志级别降到 DEBUG，排查前先开它"
+  },
+  {
+   "depth": 7,
+   "tag": "button",
+   "id": "setDiagMode",
+   "cls": "switch",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "span",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "导出诊断包"
+  },
+  {
+   "depth": 8,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "日志与配置概要（不含明文密码、不含上传）打成 zip，报问题时随包发来"
+  },
+  {
+   "depth": 7,
+   "tag": "button",
+   "id": "diagExport",
+   "cls": "btn",
+   "hidden": false,
+   "text": "导出诊断包…"
+  },
+  {
+   "depth": 6,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "最近日志"
+  },
+  {
+   "depth": 8,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "tick.log 末尾 50 行，看得到刚才那次失败的前因后果"
+  },
+  {
+   "depth": 7,
+   "tag": "button",
+   "id": "logTailBtn",
+   "cls": "btn",
+   "hidden": false,
+   "text": "查看日志"
+  },
+  {
+   "depth": 6,
+   "tag": "pre",
+   "id": "diagLogBox",
+   "cls": "",
+   "hidden": true,
+   "text": ""
+  },
+  {
+   "depth": 5,
+   "tag": "div",
    "id": "",
    "cls": "danger-zone",
    "hidden": false,
@@ -4639,6 +4863,38 @@
    "cls": "btn danger",
    "hidden": false,
    "text": "恢复全部默认"
+  },
+  {
+   "depth": 7,
+   "tag": "div",
+   "id": "",
+   "cls": "row",
+   "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "div",
+   "id": "",
+   "cls": "row-label",
+   "hidden": false,
+   "text": "清空日志"
+  },
+  {
+   "depth": 9,
+   "tag": "em",
+   "id": "",
+   "cls": "",
+   "hidden": false,
+   "text": "删除全部日志文件（含崩溃记录与轮转文件）；不可撤销"
+  },
+  {
+   "depth": 8,
+   "tag": "button",
+   "id": "logClearBtn",
+   "cls": "btn danger",
+   "hidden": false,
+   "text": "清空日志"
   },
   {
    "depth": 4,

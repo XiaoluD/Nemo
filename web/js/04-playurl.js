@@ -53,6 +53,15 @@ function pickDefaultItem(agg) {
   if (!hasEmbeddedPlayer) {
     const web = pool.filter((it) => !routeNeedsEmbedded(it.ch.url));
     if (web.length) pool = web;
+    /* 2026-12-28：一条网页可播线都没有时（内置源里央视频 24 台全是 /cast/ 投屏 + /ysp/ 中继
+       两条），别再原样返回 pool[0] —— 那是 /cast/，App 内置投屏 worker 的私有路由，
+       网页版（静态服务没有这条路由）**永远**打不开，地址行却会把它当成本台默认线显示。
+       退一步选 /ysp/ 中继线：网页只要配了「央视频中继地址」（ENDPOINTS.yspRelay）它就能
+       映射成可播地址，也是这套清单里「网页侧有意义」的那一条。 */
+    else {
+      const relayable = pool.filter((it) => /^\/ysp\/[a-z0-9]+\.m3u8(\?|$)/i.test(String(it.ch.url || '')));
+      if (relayable.length) pool = relayable;
+    }
   }
   const def = pool.find((it) => it.src.default || it.src.name === '默认' || it.src.id === 'self-iptv-api');
   if (def) return def;

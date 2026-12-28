@@ -113,7 +113,9 @@ const ok = (cond, label, extra) => {
     const vol = document.getElementById('vol');
     /* 2026-12-12 五改：控制条去掉「暂停 / 重试 / 画质」三段文案、图标放大到 18px。
        判据换成三样能量出来的：① 按钮里**没有文字节点**（textContent 全空）、
-       ② 每个键都是 34×34 方键、③ 图标 ≥16px 且五个键同尺寸。
+       ② 键的点击区有确定尺寸、③ 图标尺寸固定。具体数值随设计迭代改过几轮
+       （2026-12-15 七改 40×40 / 24px → 2026-12-28 P02 主键 52×52 / 26px + 辅键 36×36 / 22px），
+       以 theme.css `.playbar #pause` / `.playbar .ctl:not(#pause)` 为准，断言见下面。
        旧的 `hqLabel.textContent === '画质'` 那条已随节点一起删掉。 */
     const keys = ['pause', 'retry', 'hqBtn', 'pipBtn', 'fullscreen'].map((id) => {
       const b = document.getElementById(id);
@@ -161,20 +163,28 @@ const ok = (cond, label, extra) => {
   ok(visKeys.every((k) => k.text === '' && !k.label),
     '控制条可见键只剩图标（暂停 / 重试 / 画质的文案已去掉）',
     bar.keys.map((k) => k.id + ':' + JSON.stringify(k.text)).join(' '));
-  ok(visKeys.every((k) => k.ico >= 18 && k.ico === visKeys[0].ico),
-    '控制条图标放大到同一尺寸（≥18px）',
-    bar.keys.map((k) => k.id + ' ' + k.ico + 'px').join(' / '));
-  /* 2026-12-15 七改：图标 20 → 24px，按钮 36 → 40px 同步抬（否则 24 的图形在 36 圆里只剩 6px 边距）。
-     `.playbar .ctl` 在 `web-next/src/theme/theme.css`。 */
-  ok(visKeys.every((k) => k.box === '40x40'),
-    '控制条可见键都是 40×40 的点击区（图标 24 + 四周 8）',
-    bar.keys.map((k) => k.id + ' ' + k.box).join(' / '));
-  /* 「还加了个框，更丑了」的可执行判据：边框 0、底色透明、没有阴影。
-     这三样是 `.ctl` 在浅色面板上的默认外观，画面上必须全部抵消。
+  /* 2026-12-28 P02「主次分明 · 大暂停」（A1 快照）：暂停键升为主角 —— 52×52 白色实心圆、
+     图形 26px，靠一圈柔和的 box-shadow 从画面上「浮」起来；重试 / 画质 / 画中画 / 全屏
+     退成 36×36 辅助键、图形 22px。2026-12-15 七改那套「五键同为 40×40 / 24px 裸图标」
+     被 P02 推翻，旧断言整组作废（数值口径：theme.css `.playbar #pause` /
+     `.playbar .ctl:not(#pause)`）。主键 / 辅键分开断言，别再合成一条「同尺寸」。 */
+  const pauseKey = visKeys.find((k) => k.id === 'pause');
+  const auxKeys = visKeys.filter((k) => k.id !== 'pause');
+  ok(!!pauseKey && pauseKey.box === '52x52' && pauseKey.ico === 26 &&
+    pauseKey.border === '0px' && pauseKey.bg === 'rgb(255, 255, 255)' && pauseKey.shadow !== 'none',
+    '主键（暂停）是 52×52 白色实心圆、图标 26px、带投影（P02 大暂停）',
+    pauseKey
+      ? `${pauseKey.box} / ico ${pauseKey.ico}px / ${pauseKey.border} / ${pauseKey.bg} / ${pauseKey.shadow}`
+      : '缺 #pause');
+  ok(auxKeys.length >= 2 && auxKeys.every((k) => k.box === '36x36' && k.ico === 22),
+    '辅助键（重试 / 画质 / 画中画 / 全屏）是 36×36 点击区、图标 22px',
+    bar.keys.filter((k) => k.id !== 'pause').map((k) => k.id + ' ' + k.box + '/' + k.ico + 'px').join(' / '));
+  /* 辅助键仍是「裸图标」：无边框、无底色、无阴影（.ctl 在浅色面板上的壳全部抵消）。
+     主键的白圆 + 投影是 P02 故意给的「主次」标记，不适用这条 —— 它由上面那条单独守。
      只量 :rest（不 hover）—— hover 时出现的圆形高亮是**故意**的，那是标准播放器的做法。 */
-  ok(visKeys.every((k) => k.border === '0px' && k.bg === 'rgba(0, 0, 0, 0)' && k.shadow === 'none'),
-    '控制条是裸图标：无边框、无底色、无阴影（不再是五个方框）',
-    visKeys.map((k) => `${k.id}[${k.border}/${k.bg}/${k.shadow}]`).join(' '));
+  ok(auxKeys.every((k) => k.border === '0px' && k.bg === 'rgba(0, 0, 0, 0)' && k.shadow === 'none'),
+    '辅助键是裸图标：无边框、无底色、无阴影（不再是五个方框）',
+    auxKeys.map((k) => `${k.id}[${k.border}/${k.bg}/${k.shadow}]`).join(' '));
   ok(bar.volBorder === '0px' && bar.volBg === 'rgba(0, 0, 0, 0)',
     '音量容器也没有壳（只留喇叭键 + 滑条）',
     bar.volBorder + '/' + bar.volBg);

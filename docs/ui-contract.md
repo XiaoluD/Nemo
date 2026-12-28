@@ -416,14 +416,23 @@ data-skin  = default | graphite | paper  ← 配色（中性灰 / 冷灰 / 米�
 - 全屏（`fs-mode`）下 `#nowbar` 隐藏，台名改由 `#screenChip` 承载 —— 两个东西来源同一份数据
   （`#now` 的文本），改一处文案要同步另一处。
 
-### 画面内控制条：裸图标，学标准播放器（2026-12-12 五改 → 六改）
+### 画面内控制条：主次分明 · 大暂停（2026-12-12 五改 → 六改 → 12-15 七改 → 2026-12-28 P02）
 
 ```
-#pause / #retry / #hqBtn / #pipBtn / #fullscreen
-  →  36×36 点击区（8px 内边距 + 20px 图形），border:0 / background:transparent / box-shadow:none
-  →  只有 hover 才出现圆形高亮 rgba(255,255,255,.16)
-音量：.volwrap 同样没有壳，只留 36×36 的喇叭键 + 74px 滑条
+#pause（主键）                                  52×52 白色实心圆 · 图形 26px · 带投影
+#retry / #hqBtn / #pipBtn / #fullscreen（辅键） 36×36 点击区 · 图形 22px
+  → 辅键 border:0 / background:transparent / box-shadow:none
+  → 只有 hover 才浮出圆形高亮 rgba(255,255,255,.16)
+音量：.volwrap 没有壳，只留 36×36 的喇叭键（图形 22px）+ 74px 滑条
 ```
+
+数值口径在 `web-next/src/theme/theme.css`：`.playbar #pause`（主键，id 选择器特异性 1,2,0，
+hover/active 必须一起重写）与 `.playbar .ctl:not(#pause)`（辅键）。`stage.js` 第 2 节按
+「主键 / 辅键 / 辅键裸图标」三条分别断言（P02 把七改那套「五键同 40×40 / 24px」推翻了）。
+
+- **主键白圆是 P02 故意给的主次标记**（用户原型 P02 落地）：暂停是唯一 52px 白底深图标、
+  带柔和投影的键，一眼能找到「停 / 播」；其余四颗退成 36px 无壳辅键。主键**不适用**下面
+  「裸图标」那条，别再拿同一条断言去卡它。
 
 - **分组按语义，不按「谁先写进 DOM」**（2026-12-13 用户要求「重置按钮放在暂停按钮右边」）：
   条子被 `.pb-flex` 弹性空档切成两半 —— 左边是**传输控制**（`#pause` `#retry` + 音量），
@@ -435,13 +444,13 @@ data-skin  = default | graphite | paper  ← 配色（中性灰 / 冷灰 / 米�
   `node tools/smoke/face-style.js --face now --write`。
 
 - **画面上不该有框**。`.ctl` 是给浅色面板上的文字按钮用的（1px 边框 + 面板底 + 阴影），
-  搬到画面里必须**这三条全部抵消**。上一版只去掉文字、留着框，五个方框并排贴在画面上
-  像一条工具栏 —— 用户原话「还加了个框，更丑了」。`stage.js` 有一条断言逐键量
-  `borderTopWidth / backgroundColor / boxShadow`，就是给这个写的。
-- **图标 20px、点击区 36×36**：34 是旧 `.ctl` 的高度，20px 图形塞进去只剩 7px 边；
-  36 让四周各 8px，鼠标好点、视觉也不挤。图标再大就得抬 `.ctl` 高度 → 连带改
+  搬到画面里**辅键**必须把这三条全部抵消。上一版只去掉文字、留着框，五个方框并排贴在画面上
+  像一条工具栏 —— 用户原话「还加了个框，更丑了」。`stage.js` 有断言逐键量
+  `borderTopWidth / backgroundColor / boxShadow`（辅键三样全归零；主键白圆单独量），就是给这个写的。
+- **尺寸两档（P02）**：暂停 52×52 白圆 / 图形 26px；辅键 36×36 / 图形 22px（七改曾统一为
+  40×40 / 24px，P02 起改为主次两档）。图标再大就得抬 `.ctl` 高度 → 连带改
   `.now-main` 的 `min-height:34` 与 `#screen` 高度（连锁反应见下条）。
-- **传输键用实心字形**：播放是实心三角、暂停是两根圆角实心竖条。20px 下 1.8 描边
+- **传输键用实心字形**：播放是实心三角、暂停是两根圆角实心竖条。小尺寸下（22 / 26px）1.8 描边
   会糊成一团，标准播放器（YouTube / IINA / QuickTime）也都是实心块。
   `ICON_PATHS.play` / `pause` 已改成 `fill="currentColor"` 的单条/双条结构
   （path 上的 fill 会覆盖 `<svg fill="none">`，所以 `icon()` 的包装不用动）。
@@ -449,8 +458,9 @@ data-skin  = default | graphite | paper  ← 配色（中性灰 / 冷灰 / 米�
 - **画质档位只剩颜色**：`.playbar .ctl.on` = 白色实心药丸 + 深图标（这颗药丸的底恒为白，
   所以文字色写 `rgba(0,0,0,.86)` 而不是 `--color-ink`，后者在深色主题下会白底白图标）；
   `.hq-sharp` = 品牌色。`syncHqButton()` 里**不许再写 textContent / hqLabel** ——
-  `#hqLabel` 已不存在，往 36×36 的键里塞两个字会把 20px 图形挤歪。
-- **暂停键靠图形表达状态**：`setPauseUI()` 整段重写 `innerHTML` 为 `icon(play|pause, 20)`，
+  `#hqLabel` 已不存在，往 36×36 的键里塞两个字会把 22px 图形挤歪。
+- **暂停键靠图形表达状态**：`setPauseUI()` 整段重写 `innerHTML` 为 `icon(play|pause, 20)`（20 是
+  图形属性里的 viewBox 基准，实际显示尺寸由 CSS `.playbar #pause svg` 的 26px 接管），
   并同步 `aria-label` / `title`（继续 / 暂停）。
 - ⚠️ **`pipBtn` 与 `hqBtn` 是有条件隐藏的**：前者按 `hasEmbeddedPlayer`（网页/PWA 没有原生
   悬浮窗），后者在无硬件加速时也隐藏。隐藏键的 rect 是 0×0 —— 量尺寸的断言必须先判
@@ -971,7 +981,8 @@ web/js/00-core.js
 
 - `node tools/smoke/tv-mode.js <BASE>`（79 条，已进 `tools/smoke/run-web.sh`，紧跟 `layout-themes`）：
   设置里点 TV → 强制深色 + 明暗行隐藏 → 设置视图 Esc 只关设置；首页预览窗与 `.tv-pv-hit` 同框、
-  30 张卡、真实 EPG 文本；首页左列 `←` 弹分组浮层（当前组带「当前」、Esc 只关浮层不弹退出框）、
+  左列卡片数 = 当前分组 visibleRows（默认组「央视频」24 台，原先写死 30 的那条随分组频道数变化改成对账式）、
+  真实 EPG 文本（先等焦点台有正在播节目再断言，EPG 是远程 XMLTV、到达时间不定）；首页左列 `←` 弹分组浮层（当前组带「当前」、Esc 只关浮层不弹退出框）、
   `↓` 防抖真切台（`state.current` 同步）、`→` 上预览窗、预览窗 `←` 同样弹分组（再 `←` 关浮层、`Esc` 回左列）；
   回车铺满整窗、HUD 3.2s 淡出 + 鼠标唤醒；**全屏 `↓`/`↑` 直接切下一台/上一台（不弹抽屉、OSD「已切到 X」）**，
   回车呼出换台抽屉（贴左通高、宽≈`--tv-col-w`、右上浮卡、右下胶囊）、`↓` 浮卡变「即将切换」、回车切台 + OSD；
