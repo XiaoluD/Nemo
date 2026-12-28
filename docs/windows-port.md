@@ -1363,3 +1363,29 @@ pwsh scripts/setup-mpv-win.ps1            # 拉 libmpv 到 third_party/mpv-win64
 - 清单切换后实机重启（PID 2268，01:45:30 经 explorer 启动，用户原数据目录）：启动约 9.7 s `[upd] 检查完成 已是最新 current=2.1.7`，无任何 NEMO-UPD 报错；同时 `[mpv] file-loaded +419ms`、`[mpv] 首帧 1920x1080（wid 自渲染），loadfile 后 1260ms · hwdec=d3d11va`、`boot[now] … v=2.1.7 file=false`、`[health] 启动健康检查通过（页面已就绪）`、`[cast] 投屏 worker 就绪 · 127.0.0.2:3482 · 设备初始化 3ms`。
 
 **未做/说明**：工具会话 `ViewImage` 不可用，无法目视截图确认播放栏淡出，问题 1 按代码路径 + 2.1.7 真机首帧播放正常佐证，最终观感待用户实机确认；应用内「下载并验签安装」链路本轮只核验了清单 `sig`/`setup.sig` 已写入且客户端已接受（`已是最新`），未再跑一次真实升级（2.1.7 即最新）。
+
+### 9.29 第 46 轮：「中央台都不能看了，cctv6 倒是可以看」——投屏 worker 长跑僵死 + 回看地址硬编码 127.0.0.1（2026-12-28 13:50–14:20，`feat/windows`）
+
+**用户反馈**：「怎么中央台现在都不能看了，你检查下。cctv6 倒是可以看。」
+
+**现场（本机 2.1.7，`tick.log` 13:47:22–13:50:36，进程 01:45:30 起未重启）**：
+
+| 台 | 走的线路 | 结果 |
+|---|---|---|
+| cctv2 / cctv3 / cctv5 / cctv8 | `/cast/<台>.m3u8`（投屏 worker） | mpv `HTTP error 503` → `loading failed` → `NEMO-MPV-102` |
+| cctv5（自动回落） | `/ysp/cctv5.m3u8`（央视频中继） | 两个候选 host 均 `HTTP 403` → `NEMO-REL-204` 502，自愈探测 #1 仍 502（上游侧 403，未动它） |
+| cctv8 回看 | `http://127.0.0.1:3482/cctv8.m3u8?playbacktime=…` | `error: Could not connect to server` —— worker 实际绑在 `127.0.0.2:3482` |
+| cctv6 | `/ysp/cctv6.m3u8` | 候选 403 后有一路 200 → 首帧 1920x1080，loadfile 后 2785ms（所以用户看到「cctv6 倒是可以看」） |
+
+**定位过程**：
+- 01:45:31 起的投屏 worker（`py -3 -B web/cast/worker.py`，PID 13428 → python 1500）一直活着，`GET http://127.0.0.2:3482/health` → `{"ready": true}`；但 `GET /cctv2.m3u8` 等 **11.26 s 后 503** `device playback unavailable; retry later or select original source`。即「/health 说就绪，取流全线失败」的僵死态。
+- 诊断副本 `_castdiag/`（复制 `web/cast`、把 `worker.configure` 里静默的 `engine.log = lambda…` 放开、复制 `cast-device` 数据目录起临时进程，不动正在跑的 worker）：`[cctv2] 正在向央视频协议引擎请求直播源…` → `直播源获取成功 (清晰度: 高码率 (10M码率))`，**2.67 s HTTP 200**；另一组把 `session_ttl` 压到 8 s、心跳 3 s 验证「app_session 过期后重建」也正常（6.66 s 再成功）。⇒ 上游设备协议、设备身份、`cast-device` 数据都没坏，坏的是这个跑了 12 小时（机器中途睡过一觉、过了多轮 2 h app_session）的**老进程内部状态**。
+- 处置：结束 PID 13428/1500 → 下一次 `GET /cast/cctv2.m3u8?nt=…` 时 nemo 清掉旧状态 5.88 s 重拉 → 新 worker `127.0.0.2:7909`；`/cctv2.m3u8` 200 2.36 s、`/cctv1.m3u8` 200 0.79 s。**用户端无需重启 App，再点央视即恢复。**
+
+**代码修复（提交 `1310926` → 远端 `3ea1549a`）**：
+- `src-tauri/src/cast.rs`：新增 `WORKER_MAX_AGE = 45 min`、`State.started`。`ensure()` 里若子在跑但超龄 → 记 `[cast] 投屏 worker 已连续运行超过上限，回收重拉（长跑后内部会话可能僵死）`、kill + 重新拉起（约 6 s；前端 `playCastRoute` 本来就会等 `/cast/index.json` ready 再交给 mpv 并显示冷启动提示）。只在有人请求 `/cast/<台>.m3u8` 时判定；正在播的 mpv 直接连 worker，不经过这里，不会被打断。
+- `cast.rs` `/cast/index.json`：新增 `"host"`（worker 报回并白名单化过的回环地址）；`web/js/40-playback.js`：`castWorkerPort/waitCastWorkerPort` → `castWorkerBase/waitCastWorkerBase`，返回 `http://<host>:<port>`（host 只认 `127.0.0.1`/`127.0.0.2`，否则回落 `127.0.0.1`），`startReplay` 用它拼回看地址 —— 修掉昨天引入的「worker 绑 127.0.0.2、回看却写死 127.0.0.1」；`45-power.js`、`40-playback.js` 两处注释同步。
+
+**CI 插曲：cargo test 并行随机假红**：push 触发的 run `52235923782` 连跑 3 次全红，每次红在不同测试上——`log::shape_tests::ring_keeps_last_32`（两次，`src\log\mod.rs:1329`「最新一条应当在环里」）与 `mpv::tests::load_timeout_reports_mpv101_card_and_log`（一次，`src\mpv\mod.rs:2345`「作废的超时不许落任何记录」）。原因是日志采集夹具（`log::tests::capture`）是进程级全局状态，`cargo test` 默认多线程并行时别的测试随手 `emit` 的记录落进断言窗口（合入的 main 代码自带，和本轮改动无关；`cargo check --all-targets` 步骤 9 在三次里都是 success，证明 `cast.rs` 改动可编译）。修法：`.github/workflows/windows.yml` 的 `cargo test` 步骤加 `env: RUST_TEST_THREADS: "1"`（整套测试只需几秒），提交 `07174e8` → 远端 `7c14b106`；run `52237007915`（#51）**success**（步骤 1–17 全绿，含 cargo check、cargo test、打包）。
+
+**未发版**：修正在 `feat/windows`（远端 `7c14b106`），本机 2.1.7 已靠「杀 worker 重拉」恢复；要让修复随客户端安装包下发需发 2.1.8（等用户确认）。
