@@ -352,31 +352,52 @@ const probe = () => {
       grpWrap: groups[0] ? getComputedStyle(groups[0]).display : '',
     };
   });
-  ok(gs.n >= 2 && /^央视频\s+\d+$/.test(gs.texts[0]) && gs.texts.some((x) => /^卫视\s+\d+$/.test(x)),
-    '分组吸顶：全部频道按分类分组，组头带条数（央视频 N / 卫视 M）', gs.texts.join(' | '));
+  /* 组头顺序跟着清单首见顺序走（2026-12-28 实测：海外频道 → 央视频 → 卫视 → 地方台；
+     旧断言写死首组=央视频，内置源加入海外直连后首组变成海外频道 → 改为顺序无关的判据：
+     每组头「分类名 N」且各组条数之和 = 列表频道总数，并保有央视频与卫视这两组）。 */
+  const gsNums = gs.texts.map((x) => { const m = x.match(/^(\S+)\s+(\d+)$/); return m ? [m[1], Number(m[2])] : null; });
+  const gsSum = gsNums.reduce((a, r) => a + (r ? r[1] : 0), 0);
+  ok(gs.n >= 2 && gsNums.every(Boolean) && gsNums.some((r) => r[0] === '央视频') && gsNums.some((r) => r[0] === '卫视')
+      && gsSum === gs.chans,
+    '分组吸顶：全部频道按分类分组，组头带条数（各组分条数之和 = 频道总数；含央视频 / 卫视组）',
+    gs.texts.join(' | ') + ' · 合计 ' + gsSum + '/' + gs.chans);
   ok(gs.pos.length && gs.pos.every((p) => p === 'sticky') && gs.top.every((t) => t === '-2px') && gs.after === gs.listTop,
     '分组吸顶：组头 sticky(-2px)，列表滚动 300px 后仍贴在列表上沿',
     `pos ${gs.pos.join(',')} / top ${gs.top.join(',')} / 滚动后 ${gs.after} vs listTop ${gs.listTop}`);
   ok(gs.groups === gs.n && gs.grpWrap === 'flex' && gs.chans > 50,
     '分组吸顶：每组包一层 .grp（sticky 行程限定在组内）', `groups ${gs.groups} / wrap ${gs.grpWrap} / chans ${gs.chans}`);
 
-  // 频道行 04 淡描边轻卡（2026-12-17 用户选型）：无投影 + 淡描边 55% + 行高 56
+  // 频道列表 2026-12-28 用户选型 L12+L02（list-tone-20；L08 底端渐隐已按要求去掉）：柔光莫兰迪底 + 斑马明暗 + 在播白卡
   const c04 = await page.evaluate(() => {
-    const c = document.querySelector('#list .chan:not(.on)');
+    const list = document.getElementById('list');
+    const rows = [...list.querySelectorAll('.chan:not(.on)')];
+    const c = rows[0];
     const cs = getComputedStyle(c);
+    const lcs = getComputedStyle(list);
     const r = c.getBoundingClientRect();
     return { shadow: cs.boxShadow, bw: cs.borderTopWidth, bc: cs.borderTopColor, bg: cs.backgroundColor,
-      rad: cs.borderTopLeftRadius, h: Math.round(r.height), line: getComputedStyle(document.documentElement).getPropertyValue('--color-line').trim() };
+      rad: cs.borderTopLeftRadius, h: Math.round(r.height), gap: lcs.gap,
+      mask: lcs.maskImage || lcs.webkitMaskImage || '', listRad: lcs.borderTopLeftRadius,
+      bg0: cs.backgroundColor, bg1: rows[1] ? getComputedStyle(rows[1]).backgroundColor : '' };
   });
-  ok(c04.shadow === 'none' && c04.bw === '1px' && /0\.55\)$/.test(c04.bc) && c04.h === 56,
-    '频道行 04 淡描边轻卡：无投影 + 1px 淡描边（line 55%）+ 行高 56',
-    `shadow ${c04.shadow} / border ${c04.bw} ${c04.bc} / h ${c04.h} / radius ${c04.rad}`);
-  // 选中行：品牌 55% 描边 + 5% 品牌淡底（同样无投影）
+  // 去卡片描边：1px 透明占位（保 live-chip 贴角/行高几何，不画线）+ 圆角 0 + 行连续 gap 0 + 斑马奇偶交替
+  ok(c04.shadow === 'none' && c04.bw === '1px' && /rgba\(0, 0, 0, 0\)|transparent/.test(c04.bc) && c04.rad === '0px'
+    && c04.gap === '0px' && c04.bg0 !== c04.bg1,
+    '频道行斑马明暗（L02）：去卡片描边（1px 透明占位）+ 圆角 0 + gap 0 + 奇偶异底',
+    `shadow ${c04.shadow} / border ${c04.bw} ${c04.bc} / r ${c04.rad} / gap ${c04.gap} / h ${c04.h}`);
+  ok((c04.mask === 'none' || c04.mask === '') && c04.listRad === '14px',
+    '柔光面板（L12）：无底端渐隐 mask（L08 已去掉）+ 14 圆角',
+    `mask ${c04.mask.slice(0, 60) || '(none)'} / radius ${c04.listRad}`);
+  // 选中行：白卡 + 左缘 3px 品牌条 + 1px 暖描边 + 左右 6 内缩（14 圆角）；没有在播行就先点第一行造一个
+  await page.evaluate(() => { if (!document.querySelector('#list .chan.on')) { const b = document.querySelector('#list .chan'); if (b) b.click(); } });
+  await sleep(500);
   const c04on = await page.evaluate(() => {
     const c = document.querySelector('#list .chan.on');
     if (!c) return null;
     const cs = getComputedStyle(c);
-    return { shadow: cs.boxShadow, bc: cs.borderTopColor, bg: cs.backgroundColor };
+    const list = document.getElementById('list');
+    return { shadow: cs.boxShadow, bc: cs.borderTopColor, bg: cs.backgroundColor, rad: cs.borderTopLeftRadius,
+      margin: cs.margin, w: Math.round(c.getBoundingClientRect().width), listW: Math.round(list.getBoundingClientRect().width) };
   });
 
   // 播放第 3 个频道 → 正在播放置顶卡出现
@@ -418,8 +439,10 @@ const probe = () => {
   ok(nw.has && nw.eq === 4 && nw.flow === 'nowEdgeScan' && nw.flowH === '2px' && nw.flowTop === '0px' && nw.liveRadius === '999px',
     '置顶卡 12 声波 + 05 顶沿单扫：4 根渐变声波 + 淡红 LIVE 胶囊 + ::before 2px 光带贴顶边（nowEdgeScan 2.4s）',
     nw.has ? `eq ${nw.eq} / flow ${nw.flow} / 光带 ${nw.flowH}@${nw.flowTop} / live 圆角 ${nw.liveRadius}` : '缺 .now-card');
-  ok(c04on && c04on.shadow === 'none' && c04on.bc !== c04.bc && c04on.bg !== c04.bg,
-    '频道行 04 选中态：品牌淡底覆盖 + 无投影', c04on ? `bg ${c04on.bg} / border ${c04on.bc} / shadow ${c04on.shadow}` : '没找到 .chan.on');
+  ok(c04on && /3px 0px 0px 0px inset/.test(c04on.shadow) && c04on.bg !== c04.bg && c04on.rad === '14px'
+    && c04on.margin === '4px 6px' && c04on.w === c04on.listW - 12,
+    '在播行（L02+L12）：白卡 + 左缘 3px 朱砂条 + 1px 暖描边 + 14 圆角 + 左右 6 内缩',
+    c04on ? `bg ${c04on.bg} / r ${c04on.rad} / m ${c04on.margin} / w ${c04on.w}/${c04on.listW} / shadow ${String(c04on.shadow).slice(0, 70)}` : '没找到 .chan.on');
   ok(nw.has && nw.dScroll === 0, '正在播放置顶卡：列表滚动 240px 后卡片不动（不随列表滚走）', `Δtop ${nw.dScroll}`);
 
   // 分割线（2026-12-17 晚；18 日右线改渐隐）：左轨↔中栏 03 渐隐线；中栏↔主区 拖拽感应线 × 渐隐线（无把手）

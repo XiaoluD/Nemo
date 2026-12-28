@@ -321,8 +321,184 @@ function renderTopNow() {
   }
 }
 
+/* ---------- 预览栏 PV（2026-12-28 用户选型 V06 落地） ----------
+ * 只在四个视图态（设置 / 节目指南 / 一起看 / 我的任务）里出现的那条「正在播什么」：
+ * 显隐纯 CSS（theme.css「预览栏 PV」一节按 body 的视图类名切），这里只管填内容。
+ *   ① 文本：台名 / 节目名 / 已播 NN% · 剩余 mm:ss，与 A01 顶栏面包屑同源（state.current +
+ *      nowProgram()），写入点是 renderNowProg()（切台 / EPG 到达 / 30s ticker 三条路都经过）；
+ *   ② 缩略图 =「播放页缩影」（2026-12-28 二改）：网页模式抓 #video 当前帧到 256×144 canvas →
+ *      JPEG dataURL 垫底；抓不到（mpv 原生壳 = 画面在网页层下面取不到帧 / 跨域流 canvas 被污染 /
+ *      video 还没当前台的帧）就垫深色舞台底 + 原色台标水印，台标再缺 / 加载失败就首字块；
+ *      上面一律叠播放页缩影浮层：底部渐变 + 节目名（#pvArtProg）+ 3px 进度线 + 直播角标 +
+ *      右下迷你暂停圆点（随 .pvbar.is-paused 换成三角）—— 有帧没帧都像播放页缩到 128×72；
+ *   ③ 暂停图标 / 音量条由 10-mpv-pip.js 的 setPauseUI() / applyVolume() 同步（单一出口），
+ *      控件接线在 50-bindings.js 的 bindAll()。
+ * 视图开着时每 1s 由 50-bindings 的计时器调一次 renderPv({ clockOnly: true })：只刷新
+ * 「已播% / 剩余 mm:ss / 进度线」，不重复同步台标、不重复抓帧（抓帧另有 4s 节流）。 */
+
+const PV_THUMB_GAP = 4000;   // 缩略图两次抓帧的最小间隔（ms）
+const PV_THUMB_W = 256;      // 抓帧尺寸（16:9；128×72 显示两倍图）
+const PV_THUMB_H = 144;
+let __pvArtKey = '';         // 上次同步的台标识（url || name）：换台才重置缩略图与污染标记
+let __pvArtT = 0;            // 上次抓帧时间
+let __pvArtTaint = false;    // 本台跨域流污染过 → 永久回退台标卡片，不再重试
+let __pvArtCv = null;        // 离屏 canvas（懒建，全页一个）
+
+/* 视图开着、且不是「顶栏本来就隐藏」的布局、且宽于 640（≤640 整条隐藏）。
+   口径与 theme.css 的四条 show 规则 / 两条媒体查询一致 —— 计时器只在 true 时干活。 */
+function pvViewOpen() {
+  const b = document.body;
+  if (!b || !b.classList) return false;
+  if (window.innerWidth <= 640) return false;
+  const cl = b.classList;
+  if (!(cl.contains('settings-view') || cl.contains('guide-view') || cl.contains('notify-view') || cl.contains('watch-view'))) return false;
+  const lay = document.documentElement.dataset.layout;
+  if (lay === 'cinema' || lay === 'tv') return false;
+  if (lay === 'focus' && window.innerWidth >= 961) return false;
+  return true;
+}
+
+/* 当前台的台标地址：与列表在播卡同一套（aggregated 里按线路 URL 找，找不到按台名找）。
+   缩略图是「播放页缩影」的舞台底（恒暗）→ 台标固定用原色版（./logo/tv/ 白图形），
+   不跟主题换墨色版；window.ktLocalLogo 由 web-next/src/lib/ink.js 挂上，清单外的自定义源原样用。 */
+function pvLogoFor(ch) {
+  if (!ch) return '';
+  try {
+    const agg = state.aggregated || [];
+    const cur = ch.liveUrl || ch.url;
+    let a = cur ? agg.find((x) => x.items && x.items.some((it) => it.ch.url === cur)) : null;
+    if (!a) a = agg.find((x) => x.name && normName(x.name) === normName(ch.name));
+    const u = a ? (a.logo || a.fallbackLogo || '') : '';
+    if (!u) return '';
+    const tv = (typeof ktLocalLogo === 'function') ? ktLocalLogo(u) : '';
+    return tv || u;
+  } catch (e) { return ''; }
+}
+
+/* 收起缩略图回到台标卡片：换台（video 换源）时调用，新帧到之前别把上一台的画面留在栏里 */
+function resetPvThumb() {
+  const thumb = $('pvThumb'), fb = $('pvFb');
+  __pvArtT = 0;
+  if (thumb) { thumb.hidden = true; thumb.removeAttribute('src'); }
+  if (fb) fb.hidden = false;
+}
+
+/* 缩略图层 / 台标卡片 / 首字块：同一时刻只露一个；都按当前台重写 */
+function syncPvArt() {
+  const bar = $('pvBar'), art = $('pvArt'), logo = $('pvLogo'), ini = $('pvInitial');
+  if (!bar || !art) return;
+  const ch = state.current;
+  const key = ch ? (ch.url || ch.name || '') : '';
+  if (key !== __pvArtKey) { __pvArtKey = key; __pvArtTaint = false; resetPvThumb(); }
+  bar.classList.toggle('is-idle', !ch);
+  art.setAttribute('aria-label', ch ? '正在播放：' + (ch.name || '') : '未播放');
+  const u = pvLogoFor(ch);
+  if (logo) {
+    if (u) {
+      if (logo.getAttribute('src') !== u) logo.setAttribute('src', u);
+      logo.hidden = false;
+    } else { logo.hidden = true; logo.removeAttribute('src'); }
+  }
+  if (ini) {
+    const nm = ch && ch.name ? String(ch.name).replace(/\s+/g, '') : '';
+    const txt = nm ? nm.charAt(0) : '—';
+    if (ini.textContent !== txt) ini.textContent = txt;
+    ini.hidden = !!u;
+  }
+}
+
+/* 抓一帧：居中裁 16:9 后画进 256×144 离屏 canvas，转 JPEG dataURL 交给 <img>。
+   跨域流会让 canvas 被污染（toDataURL 抛 SecurityError）→ 记 taint 永久回退台标卡片。 */
+function capturePvThumb() {
+  if (mpvOn || __pvArtTaint) return;
+  const video = $('video'), thumb = $('pvThumb'), fb = $('pvFb');
+  if (!video || !thumb || !fb) return;
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  try {
+    if (!__pvArtCv) __pvArtCv = document.createElement('canvas');
+    const cv = __pvArtCv;
+    cv.width = PV_THUMB_W;
+    cv.height = PV_THUMB_H;
+    const ctx = cv.getContext('2d');
+    const vw = video.videoWidth, vh = video.videoHeight;
+    let sw = vw, sh = Math.round(vw * PV_THUMB_H / PV_THUMB_W);
+    if (sh > vh) { sh = vh; sw = Math.round(vh * PV_THUMB_W / PV_THUMB_H); }
+    const sx = Math.round((vw - sw) / 2), sy = Math.round((vh - sh) / 2);
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, PV_THUMB_W, PV_THUMB_H);
+    thumb.setAttribute('src', cv.toDataURL('image/jpeg', 0.72));
+    thumb.hidden = false;
+    fb.hidden = true;
+    __pvArtT = Date.now();
+  } catch (e) {
+    __pvArtTaint = true;
+    thumb.hidden = true;
+    thumb.removeAttribute('src');
+    fb.hidden = false;
+  }
+}
+
+/* 要不要重抓一帧：原生 mpv 取不到帧 / 已污染 / 预览栏没开 / video 还没当前台的帧 → 不抓；
+   force=true（换台首帧 ready、播放/暂停）不看节流，普通调用（timeupdate、1s 计时器）4s 一次。 */
+function refreshPvThumb(force) {
+  if (mpvOn || __pvArtTaint) return;
+  if (!pvViewOpen()) return;
+  const video = $('video');
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  const now = Date.now();
+  if (!force && now - __pvArtT < PV_THUMB_GAP) return;
+  capturePvThumb();
+}
+
+/* 预览栏全量重画（clockOnly: true 只刷新时钟类文字/进度线 —— 1s 计时器用） */
+function renderPv(o) {
+  const chan = $('pvChan'), prog = $('pvProg'), pctEl = $('pvPct'), remEl = $('pvRem'), art = $('pvArt'), artProg = $('pvArtProg');
+  if (!chan || !prog) return;
+  const ch = state.current;
+  const name = ch && ch.name ? ch.name : '未播放';
+  if (chan.textContent !== name) chan.textContent = name;
+  let title = '', artTitle = '', pct = null, rem = null;
+  if (ch) {
+    const p = state.epg ? nowProgram(ch) : null;
+    title = p ? p.title : '暂无节目信息';
+    if (p && p.title) artTitle = String(p.title);
+    if (p && p.stop > p.start) {
+      const now = Date.now();
+      pct = Math.max(0, Math.min(100, ((now - p.start) / (p.stop - p.start)) * 100));
+      if (now < p.stop) rem = Math.max(0, Math.ceil((p.stop - now) / 1000));
+    }
+  }
+  if (prog.textContent !== title) prog.textContent = title;
+  if (prog.title !== title) prog.title = title;
+  // 缩影卡片的节目名（底边下三分之一，像播放页的浮层信息条）：无节目就不占位，只留进度线 / 直播角标 / 迷你暂停
+  if (artProg) {
+    if (artProg.textContent !== artTitle) artProg.textContent = artTitle;
+    artProg.hidden = !artTitle;
+  }
+  if (pctEl) {
+    pctEl.hidden = pct === null;
+    if (pct !== null) {
+      const t = '已播 ' + Math.round(pct) + '%';
+      if (pctEl.textContent !== t) pctEl.textContent = t;
+    }
+  }
+  if (remEl) {
+    remEl.hidden = rem === null;
+    if (rem !== null) {
+      const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+      const ss = String(rem % 60).padStart(2, '0');
+      const t = '剩余 ' + mm + ':' + ss;
+      if (remEl.textContent !== t) remEl.textContent = t;
+    }
+  }
+  if (art) art.style.setProperty('--pct', pct === null ? '0' : (pct / 100).toFixed(4));
+  if (o && o.clockOnly) return;
+  syncPvArt();
+  refreshPvThumb(!!(o && o.force));
+}
+
 function renderNowProg() {
   renderTopNow();   // 顶栏在播面包屑与信息条共源（切台 / EPG 到达 / 30s ticker 都经过这里）
+  renderPv();       // 预览栏（四个视图态里那一条）同源同步（2026-12-28）
   const run = $('nowProgRun'), a = $('nowProgA'), b = $('nowProgB'), box = $('nowProgText');
   if (!run || !a || !b || !box) return;
   const ch = state.current;

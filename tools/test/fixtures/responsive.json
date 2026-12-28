@@ -149,16 +149,16 @@
    "x": 12,
    "y": 478.88,
    "w": 366,
-   "h": 1864,
+   "h": 1308,
    "display": "flex",
    "position": "static",
    "flexDirection": "column",
    "order": "0",
-   "padding": "2px 2px 10px 2px",
+   "padding": "2px 0px 10px 0px",
    "overflowY": "visible",
    "boxSizing": "border-box",
    "fs": "14px",
-   "radius": "0px",
+   "radius": "14px",
    "aspect": "auto"
   },
   ".groups": {
@@ -349,11 +349,11 @@
    "position": "static",
    "flexDirection": "column",
    "order": "0",
-   "padding": "2px 2px 10px 2px",
+   "padding": "2px 0px 10px 0px",
    "overflowY": "auto",
    "boxSizing": "border-box",
    "fs": "14px",
-   "radius": "0px",
+   "radius": "14px",
    "aspect": "auto"
   },
   ".groups": {
@@ -544,11 +544,11 @@
    "position": "static",
    "flexDirection": "column",
    "order": "0",
-   "padding": "2px 2px 10px 2px",
+   "padding": "2px 0px 10px 0px",
    "overflowY": "auto",
    "boxSizing": "border-box",
    "fs": "14px",
-   "radius": "0px",
+   "radius": "14px",
    "aspect": "auto"
   },
   ".groups": {
@@ -739,11 +739,11 @@
    "position": "static",
    "flexDirection": "column",
    "order": "0",
-   "padding": "2px 2px 10px 2px",
+   "padding": "2px 0px 10px 0px",
    "overflowY": "auto",
    "boxSizing": "border-box",
    "fs": "14px",
-   "radius": "0px",
+   "radius": "14px",
    "aspect": "auto"
   },
   ".groups": {
@@ -934,11 +934,11 @@
    "position": "static",
    "flexDirection": "column",
    "order": "0",
-   "padding": "2px 2px 10px 2px",
+   "padding": "2px 0px 10px 0px",
    "overflowY": "auto",
    "boxSizing": "border-box",
    "fs": "14px",
-   "radius": "0px",
+   "radius": "14px",
    "aspect": "auto"
   },
   ".groups": {

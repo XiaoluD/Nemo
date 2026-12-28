@@ -35,6 +35,8 @@ SCRIPTS=(
   "buttons"
   "topbar"
   "topbar-style"
+  # 预览栏（顶栏下 92px，四个视图态出现；2026-12-28）
+  "preview-bar"
   "sidebar"
   "sidebar-race"
   "stage"
