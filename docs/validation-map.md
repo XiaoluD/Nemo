@@ -1125,6 +1125,18 @@ node tools/smoke/ysp-retry.js
   自更新把整个 .app 换回旧快照。**Swift 壳本地验证必须 `APP_VERSION=9.9.9 ./mac-app/build.sh`**；
   Tauri 2 时代本地调试走 `bash tools/smoke/tauri-shell.sh`（debug 版本 2.0.0 与线上相同，`is_newer` 不触发自更新），
   发版走 `bash scripts/package-macos.sh <ver>`（版本三处不一致脚本直接退出）。
+- **⚠️ GitHub macOS arm64 容量紧张：排队 15 分钟被取消（2026-12-28 发 v2.1.8 踩）**：推 `v*` tag 起 release，
+  同一次 push 的 main 又起 smoke-web / tauri-check，几条 macOS 工作流一起排队；annotations 写
+  「Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times」+
+  「The job was not acquired by Runner of type hosted even after multiple attempts」。症状像 macos-14 标签失效
+  （runner 为空、steps 为空），区别是等待约 15 分钟且 annotation 有 capacity 字样。`gh run rerun` 对 cancelled
+  报 "cannot be rerun"，当前 gh token 也无 actions:write 不能 cancel/rerun；**重试办法 = 删远端 tag 再推**
+  （`git push origin :refs/tags/vX` → `git push origin refs/tags/vX`）。CI 不可用时的离线包：
+  `bash scripts/package-macos.sh <ver>`（本机需 tauri CLI、dylibbundler、完整 `~/.nemo/mpv` 前缀；
+  无证书只能 adhoc 签名，**不能代替** CI 的 Developer ID + 公证 + Release + OSS latest.json）。
+  ⚠️ dylibbundler 1.0.5 遇到解析不了的依赖（例如 `@@HOMEBREW_PREFIX@@` 占位符没被重写的 libmpv）会死循环刷
+  `xxx does not exist. Try again`，日志能涨到 GB 级——先跑 `python3 scripts/setup-mpv-local.py` 补齐前缀
+  （缺哪个 bottle 就 `brew fetch --force --bottle-tag=arm64_tahoe <名>`）再打包。
 - **取全局符号**：`state`/`bus`/`EV`/`store`/`watchState` 都是顶层 `const`，不挂 `window`。
   `page.evaluate` 看不见它们（局部 eval），要用 `addScriptTag` 注入 `<script>` 桥接（见 §2.6）
 - **⚠️ 耦合分析器的正则口径坑（2026-12-07 修）**：`coupling.js` 的 `strip()` 原先只认识 `' " ` 三种字符串，
