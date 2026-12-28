@@ -42,7 +42,11 @@
 
   <!-- 中间：节目单入口 + 正在播的节目名（超宽才滚动）。
        两份 .pt 是同一段文本：不滚动时第二份 display:none，滚动时前后衔接成无缝循环。
-       时长由 JS 按文本宽度算（40px/s），所以这里不写死 animation-duration。 -->
+       时长由 JS 按文本宽度算（40px/s），所以这里不写死 animation-duration。
+       2026-12-28 P03 浮字无底：其后追加 .prog-meta（时刻 / 接下来 / 剩余）——
+       仍是 .now-prog 内部的子节点，.nowbar 的四个直接子节点一个没动（stage.js 的
+       nowbarKids 断言）。三个 span 的文案由 31-sources-ui.js 的 renderNowLine() 写，
+       没节目时整个 .prog-meta 隐藏。 -->
   <div class="now-prog">
     <button id="epgBtn" class="prog-ico" type="button" title="节目单 / 回看（E）" aria-label="节目单">
       <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -50,6 +54,11 @@
       ><path d="M4 6.5h9"/><path d="M4 12h14"/><path d="M4 17.5h7"/></svg>
     </button>
     <span class="prog-text" id="nowProgText"><span class="prog-run" id="nowProgRun"><span class="pt" id="nowProgA"></span><span class="pt" id="nowProgB" aria-hidden="true"></span></span></span>
+    <span class="prog-meta" id="nowProgMeta" hidden>
+      <span class="prog-sep" aria-hidden="true">·</span><span class="prog-time" id="nowTime"></span>
+      <span class="prog-sep" aria-hidden="true">·</span><span class="prog-next" id="nowNext"></span>
+      <span class="prog-rem" id="nowRem"></span>
+    </span>
   </div>
 
   <div class="src-switch" id="srcSwitch"></div>

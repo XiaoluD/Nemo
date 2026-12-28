@@ -189,9 +189,11 @@ const probe = () => {
   ok(headGeo && headGeo.headTop === headGeo.topbarBottom && headGeo.headH === 38,
     '字标行下移到顶栏下沿（顶 52 = 顶栏底，行高 38 · 选型 13 两行字标 36 +2）',
     headGeo ? `head 顶 ${headGeo.headTop} / 高 ${headGeo.headH} / topbar 底 ${headGeo.topbarBottom}` : '');
+  /* 2026-12-28 P03 浮字无底：桌面直播态 .screen 铺到窗口底（信息条压在画面下沿 60px），
+     所以列表滚动框下沿改为「画面下沿 − 60」—— 仍与 rail 的 60px 页脚带同线。 */
   ok(headGeo && headGeo.searchTop - headGeo.headBottom === 12 && headGeo.groupsTop - headGeo.searchBottom === 12
-      && headGeo.listBottom === headGeo.screenBottom,
-    '竖排重排：频道库 → 搜索框 → 分类下拉行距统一 12；列表滚动框下沿 = 播放框下沿',
+      && headGeo.listBottom === headGeo.screenBottom - 60,
+    '竖排重排：频道库 → 搜索框 → 分类下拉行距统一 12；列表滚动框下沿在播放框下沿之上 60px（P03 浮字带）',
     headGeo ? `head 底 ${headGeo.headBottom} → search 顶 ${headGeo.searchTop}（${headGeo.searchTop - headGeo.headBottom}）→ groups 顶 ${headGeo.groupsTop}（${headGeo.groupsTop - headGeo.searchBottom}）/ list 底 ${headGeo.listBottom} vs screen 底 ${headGeo.screenBottom}` : '');
   ok(headGeo && headGeo.headVis === 1 && !headGeo.headThemeVis && !headGeo.headNotifyVis,
     '双轨：频道库头顶只剩收起键（外观/提醒已迁到图标轨）',

@@ -65,16 +65,34 @@
        实心而不是描边：20px 下 1.8 描边的细节会糊成一团，标准播放器（YouTube / IINA /
        QuickTime）在两个传输键上都是实心块。 -->
   <div class="playbar" id="playbar">
-    <!-- 回看进度条（2026-12-27）：只在播放回看（节目标题栏/节目指南里点已播节目）时出现，
+    <!-- 回看时间轴（2026-12-27 回看进度条；2026-12-28 B15 重排）：
+         只在播放回看（节目标题栏/节目指南里点已播节目，URL 带 playbacktime）时出现，
          hidden 由 10-mpv-pip 的 replayBarReset / replayBarHide 翻转，读数由 replayPaint 写。
-         绝对定位在 .playbar 顶部的 30px 渐变留白里：不参与下方按钮的 flex 排布，
-         按钮位置一个像素都不动；.playbar 的定位/影院让位/TV 隐藏/pb-idle 淡出自动沿用。
-         保持本组件「全静态」约束（不引 ref），所以这里只有骨架，值是命令式写进去的。 -->
+         2026-12-28 用户从 player-bar-20 选 B15「回看时间轴」：
+           · 三层结构：刻度层（#seekTicks，5 分钟一格 + 整/半点与首尾加长带时刻标签）→
+             轨道层（.seek-rail：6px 轨 + 缓冲段 #seekBuf + 已播段 #seekFill + 16px 把手
+             #seekThumb + 真正的拖动源 <input id=seekRange>）→ 底行读数
+             （#seekCur「回看 · 20:21」/ #seekDur「20:55」）。
+           · 拖动中的时刻气泡 <output id=seekBubble> 浮在栏上方，松手才 seek（沿用 50-bindings
+             既有的 input/change 绑定：input 只预览，change 调 replaySeekTo）。
+           · 位置/宽度全走 CSS 变量 --p（百分比，replayPaint 写）、--buf（缓冲段，先留 0%，
+             原生 media 快照还没有 buffered 字段）。
+         保持本组件「全静态」约束（不引 ref），所以这里只有骨架，值是命令式写进去的。
+         结构上 #seekbar 仍是 #playbar 的子节点（#screen 直接子节点列表一字未动）。 -->
     <div class="seekbar" id="seekbar" hidden>
-      <span class="seek-t" id="seekCur">0:00</span>
-      <input class="seek-range" id="seekRange" type="range" min="0" max="10000" step="1" value="0"
-        aria-label="回看进度" title="拖动调节回看进度">
-      <span class="seek-t" id="seekDur">--:--</span>
+      <div class="seek-ticks" id="seekTicks" aria-hidden="true"></div>
+      <div class="seek-rail" id="seekRail">
+        <div class="seek-track"><span class="seek-buf" id="seekBuf"></span><span class="seek-fill" id="seekFill"></span></div>
+        <span class="seek-thumb" id="seekThumb" aria-hidden="true"></span>
+        <input class="seek-range" id="seekRange" type="range" min="0" max="10000" step="1" value="0"
+          aria-label="回看进度" title="拖动调节回看进度">
+      </div>
+      <output class="seek-bubble" id="seekBubble" aria-hidden="true">0:00</output>
+      <div class="seek-row">
+        <span class="seek-t" id="seekCur">回看 · 0:00</span>
+        <span class="seek-sep" aria-hidden="true">/</span>
+        <span class="seek-t" id="seekDur">--:--</span>
+      </div>
     </div>
     <button id="pause" class="ctl" disabled title="暂停 / 继续（空格）" aria-label="暂停">
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/><rect x="13.2" y="5" width="3.8" height="14" rx="1.7" fill="currentColor"/></svg>

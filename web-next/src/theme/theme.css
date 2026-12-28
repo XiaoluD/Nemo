@@ -7576,3 +7576,422 @@ html body.fs-mode .topbar,
 html body.fs-mode .rb-railbar,
 html body.fs-mode .rail { display: none; }
 html[data-layout=cinema] body.fs-mode .playbar { left: 0; }
+
+/* ============================================================
+   播放界面 P03（浮字无底） + 播放栏 B15（回看时间轴）
+   ------------------------------------------------------------
+   2026-12-28 用户从 player-20 选 P03、从 player-bar-20 选 B15（合体原型见
+   workbuddy 工作区 p03-b15/），这一段落进真实页面：
+
+   · P03（直播态 / 桌面 ≥961px / 非全屏）：信息条（#nowbar）不再是一条实底页面。
+     画面铺到窗口底（.screen 用 margin-bottom:-60px 把信息条那 60px 吃回来，
+     信息条仍在文档流里、只是压在画面下沿上），底部 120px 只留一层功能性蒙版
+     —— 就是 .nowbar 自己的 background-image 渐变（background-size:100% 120px
+     锚在底边，向上溢出 60px 盖住画面），台名 / 节目 / 时刻 / 接下来全部白字浮在
+     画面上，贴底一根 2px 进度线（品牌色填充 = 当前节目已播比例，JS 写 --now-pct）。
+     鼠标一动（body 去掉 pb-idle）→ 线加粗到 4px、「剩余」浮出、信息条上的图标
+     （收藏星 / 节目单 / 线路 / 控件）与播放条一起淡入；静置 2.6s 后淡出（沿用
+     pbWake 那套 body.pb-idle，不另起计时器）。
+
+   · B15（回看态，body[data-state="vod"]，10-mpv-pip 的 replayBarReset/Hide 置清）：
+     信息条隐藏，播放条（.playbar）长成 128px 时间轴 —— 刻度层（5 分钟一格，
+     整/半点与首尾加长带时刻标签）/ 6px 轨道 + 缓冲段 + 已播段 + 16px 把手 /
+     底行「回看 · 20:21 / 20:55」+ 原有控制键。拖动源仍是原生的
+     <input id="seekRange">（50-bindings 的 input/change 绑定一字未改：拖只预览，
+     松手才 replaySeekTo），拖时轨道上方浮出时刻气泡。
+
+   · 闸门：只在「桌面 + 非全屏 + 非回看 + 节目单(#epg)与一起看条(#watchBar)都没
+     展开」时命中（.stage:not(:has(...))）。节目单 / 一起看条一展开，本段整段
+     不命中 → 回到改动前的布局（信息条实底、画面让出 60px、播放条贴底），
+     不用逐条写回退规则。TV 布局（data-layout=tv）不在 :is() 名单里，原样隐藏。
+
+   · 字号按主题八档映射（原型 24/21/18/19 → 18/15/13/13）；颜色只用 token /
+     rgba()；白色浮字压在 background-image 渐变的 .nowbar 里，contrast 闸门对
+     「背景是渐变/图片」的祖先按既定口径跳过（与 scrim 同一语义）。
+   ============================================================ */
+@media (min-width: 961px) {
+  /* ---------- P03 · 经典 / 专注：画面铺到窗口底，信息条压上去 ---------- */
+  html:is([data-layout=classic],[data-layout=focus]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .screen {
+    margin-bottom: -60px;
+  }
+  html:is([data-layout=classic],[data-layout=focus]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .screen > .playbar {
+    bottom: 60px;
+  }
+  html:is([data-layout=classic],[data-layout=focus]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar {
+    position: relative;
+    z-index: 7;
+    flex: none;
+  }
+
+  /* ---------- P03 · 影院：撤掉 48px 预留带与舞台底带，改成同一条浮字带 ---------- */
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .screen {
+    margin-bottom: -60px;
+  }
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .screen > .playbar {
+    bottom: 60px;
+  }
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden])))::after,
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden])))::before {
+    display: none;
+  }
+
+  /* ---------- P03 · 浮字带本体（classic / focus / cinema 共用） ---------- */
+  html:is([data-layout=classic],[data-layout=focus]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar,
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar {
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    width: auto;
+    flex: none;
+    height: 60px;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 2px;
+    padding: 4px 20px 12px;
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+    background-image: linear-gradient(to top, rgba(0,0,0,.62), rgba(0,0,0,0));
+    background-size: 100% 120px;
+    background-position: center bottom;
+    background-repeat: no-repeat;
+    box-shadow: none;
+    --now-pct: 0%;
+  }
+  /* 影院原来的上沿模糊层（::before）在浮字带里不要 */
+  html[data-layout=cinema] body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar::before {
+    display: none;
+  }
+
+  /* 贴底 2px 进度线（.nowbar::after）：品牌色填充到 --now-pct，静止时按比例加粗 */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar::after {
+    content: "";
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    bottom: 8px;
+    height: 2px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(to right, var(--color-brand) 0, var(--color-brand) var(--now-pct), rgba(255,255,255,.2) var(--now-pct), rgba(255,255,255,.2) 100%);
+    transform-origin: 50% 100%;
+    pointer-events: none;
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not(.pb-idle):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar::after {
+    transform: scaleY(2);
+  }
+
+  /* ---------- P03 · 浮字带的字（三布局共用） ---------- */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now {
+    color: var(--color-ink-inv);
+    font-size: var(--text-brand);
+    font-weight: 500;
+    letter-spacing: 0;
+    text-shadow: 0 1px 4px rgba(0,0,0,.45);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-main {
+    flex: 0 0 100%;
+    max-width: none;
+    min-height: 0;
+    height: 24px;
+    gap: 4px;
+    position: relative;
+  }
+  /* 影院在 .now-main 右侧画过一道品牌竖线：浮字带里台名/节目换成上下两行，不需要了 */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-main::after {
+    display: none;
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-fav {
+    color: rgba(255,255,255,.78);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-fav:hover {
+    background: rgba(255,255,255,.16);
+    color: var(--color-ink-inv);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-fav.on {
+    color: var(--color-brand-from);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .now-prog {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    min-height: 0;
+    height: 18px;
+    gap: 8px;
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-ico {
+    order: 9;
+    color: rgba(255,255,255,.78);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-ico:hover {
+    background: rgba(255,255,255,.16);
+    color: var(--color-ink-inv);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-ico.on {
+    background: rgba(255,255,255,.18);
+    color: var(--color-ink-inv);
+  }
+  /* ⚠️ 必须连 .pt 一起写：影院段（theme.css 4582）有更高优先级的
+     `html[data-layout=cinema] .nowbar .prog-text .pt { font-size: var(--text-meta) }`，
+     只写 .prog-text 时节目名继承被 .pt 自己的 12px 盖掉，影院下第二行比经典小一档。 */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-text,
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-text .pt {
+    font-size: var(--text-now);
+    color: rgba(255,255,255,.94);
+    text-shadow: 0 1px 4px rgba(0,0,0,.45);
+  }
+  /* 第二行的时刻 / 接下来 / 剩余（NowBar.vue 里挂在 .now-prog 内部） */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-meta {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: var(--text-page);
+    font-variant-numeric: tabular-nums;
+    color: rgba(255,255,255,.72);
+    text-shadow: 0 1px 4px rgba(0,0,0,.45);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-meta[hidden] {
+    display: none;
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-sep {
+    color: rgba(255,255,255,.42);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-next {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 「-4:31 剩余」只在醒着（非 pb-idle）时浮出：常驻占位，只改 opacity，不挤字 */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-rem {
+    flex: 0 0 auto;
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not(.pb-idle):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar .prog-rem {
+    opacity: 1;
+  }
+
+  /* 信息条上的交互件（收藏星 / 节目单 / 线路 / 外部播放器）随 pb-idle 淡出 —— 默认 0 图标 */
+  html:is([data-layout=classic],[data-layout=focus],[data-layout=cinema]) body:not(.fs-mode):not([data-state="vod"]) .stage:not(:has(#watchBar:not([hidden]))):not(:has(#epg:not([hidden]))) > .nowbar :is(.now-fav, .prog-ico, .src-switch, .controls) {
+    transition: opacity var(--dur-base) var(--ease-out), color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+  }
+  html body.pb-idle:not([data-state="vod"]) .stage > .nowbar :is(.now-fav, .prog-ico, .src-switch, .controls) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* ---------- B15 · 回看时间轴（body[data-state="vod"]） ---------- */
+  html body[data-state="vod"] .stage > .nowbar {
+    display: none;
+  }
+  html body[data-state="vod"] .stage > .screen {
+    margin-bottom: 0;
+  }
+  html[data-layout=cinema] body[data-state="vod"] .stage::after,
+  html[data-layout=cinema] body[data-state="vod"] .stage::before {
+    display: none;
+  }
+  /* 播放条：128px 高，上沿 1px 发丝线，底 = 深色半透明（原型 --ov-chip-2） */
+  html body[data-state="vod"] .playbar {
+    bottom: 0;
+    height: 128px;
+    padding: 76px 14px 12px 168px;
+    background: linear-gradient(to top, rgba(12,14,18,.92), rgba(12,14,18,.82));
+    border-top: 1px solid rgba(255,255,255,.14);
+  }
+  html body[data-state="vod"] .playbar .seekbar {
+    --p: 0%;
+    --buf: 0%;
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    top: 0;
+    bottom: 0;
+    height: auto;
+    display: block;
+    gap: 0;
+    color: rgba(255,255,255,.72);
+    font-size: var(--text-page);
+  }
+  /* ① 刻度层：5 分钟一格，整/半点与首尾加长并带时刻标签（#seekTicks 由 10-mpv-pip 生成） */
+  html body[data-state="vod"] .seek-ticks {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 12px;
+    height: 26px;
+    cursor: pointer;
+  }
+  html body[data-state="vod"] .seek-tick {
+    position: absolute;
+    bottom: 0;
+    width: 1px;
+    height: 6px;
+    background: rgba(255,255,255,.28);
+  }
+  html body[data-state="vod"] .seek-tick.maj {
+    height: 10px;
+    background: rgba(255,255,255,.46);
+  }
+  html body[data-state="vod"] .seek-tick-lb {
+    position: absolute;
+    bottom: 12px;
+    transform: translateX(-50%);
+    font-size: var(--text-meta);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255,255,255,.72);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  /* ② 轨道层：44px 热区；6px 轨 → hover 8px；16px 把手；原生 range 盖满作拖动源 */
+  html body[data-state="vod"] .seek-rail {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 28px;
+    height: 44px;
+    touch-action: none;
+  }
+  html body[data-state="vod"] .seek-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 20px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: rgba(255,255,255,.2);
+    overflow: hidden;
+    transition: height var(--dur-fast) var(--ease-out), top var(--dur-fast) var(--ease-out);
+  }
+  html body[data-state="vod"] .seek-rail:hover .seek-track,
+  html body[data-state="vod"] .seekbar.drag .seek-track {
+    height: 8px;
+    top: 19px;
+  }
+  html body[data-state="vod"] .seek-buf {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--buf);
+    background: rgba(255,255,255,.34);
+  }
+  html body[data-state="vod"] .seek-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--p);
+    background: var(--color-brand);
+    transition: width var(--dur-fast) linear;
+  }
+  html body[data-state="vod"] .seek-thumb {
+    position: absolute;
+    left: var(--p);
+    top: 15px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--color-on-media);
+    box-shadow: 0 0 0 2px var(--color-brand);
+    transform: translateX(-50%);
+    pointer-events: none;
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+  html body[data-state="vod"] .seek-rail:hover .seek-thumb,
+  html body[data-state="vod"] .seekbar.drag .seek-thumb {
+    transform: translateX(-50%) scale(1.15);
+  }
+  html body[data-state="vod"] .playbar .seekbar .seek-range {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+  html body[data-state="vod"] .seek-range::-webkit-slider-runnable-track {
+    height: 44px;
+    background: transparent;
+    border: 0;
+  }
+  html body[data-state="vod"] .seek-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 14px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    box-shadow: none;
+  }
+  html body[data-state="vod"] .seek-range::-moz-range-track {
+    height: 44px;
+    background: transparent;
+    border: 0;
+  }
+  html body[data-state="vod"] .seek-range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    background: transparent;
+  }
+  /* 拖动中的时刻气泡：浮在栏上方 16px，只显在 .drag（replayPaint 随 replayDrag 切） */
+  html body[data-state="vod"] .seek-bubble {
+    position: absolute;
+    left: var(--p);
+    bottom: 144px;
+    padding: 6px 12px;
+    border-radius: var(--radius-player);
+    background: rgba(12,14,18,.92);
+    color: var(--color-on-media);
+    font-size: var(--text-page);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateX(-50%);
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+  html body[data-state="vod"] .seekbar.drag .seek-bubble {
+    opacity: 1;
+  }
+  /* ③ 底行：回看 · 起点时刻 / 终点时刻（文字块在左下，右侧让给原有控制键） */
+  html body[data-state="vod"] .playbar .seekbar .seek-row {
+    position: absolute;
+    left: 0;
+    bottom: 12px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  html body[data-state="vod"] .playbar .seekbar .seek-row .seek-t {
+    flex: none;
+    text-align: left;
+    font-size: var(--text-page);
+    font-variant-numeric: tabular-nums;
+    color: rgba(255,255,255,.76);
+    user-select: none;
+  }
+  html body[data-state="vod"] .seek-sep {
+    color: rgba(255,255,255,.4);
+  }
+}

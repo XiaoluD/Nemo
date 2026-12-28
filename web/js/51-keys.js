@@ -125,8 +125,10 @@ function normKey(e) {
 }
 
 /* 快捷键统一入口：网页 keydown 与原生层兜底（window.__nemoKey）都走这里，
- * 业务只在这一处实现，避免两条路径行为不一致。返回是否处理了该键。 */
-function handleShortcut(key) {
+ * 业务只在这一处实现，避免两条路径行为不一致。返回是否处理了该键。
+ * ev 只有网页 keydown 路径传（原生 __nemoKey 只给键名、没有修饰键信息）——
+ * 目前只用来区分回看态的 Shift+←/→（±60s；不带 Shift ±10s，B15 时间轴）。 */
+function handleShortcut(key, ev) {
   /* TV 模式（data-layout=tv）遥控五键优先：↑↓←→ / 回车 / Esc 在 19b-tv-mode.js 里消费，
      命中即返回 true（不进下面的播放器快捷键，也不受「快捷键总开关」影响——那是 TV 里唯一的操作方式） */
   if (typeof tvKey === 'function' && tvKey(key)) return true;
@@ -138,8 +140,19 @@ function handleShortcut(key) {
     case ' ': $('pause').click(); return true;
     case 'ArrowUp': stepChannel(-1); return true;
     case 'ArrowDown': stepChannel(1); return true;
-    case 'ArrowLeft': applyVolume(Math.max(0, curVol() - 5), true); return true;
-    case 'ArrowRight': applyVolume(Math.min(100, curVol() + 5), true); return true;
+    case 'ArrowLeft':
+    case 'ArrowRight': {
+      const dir = key === 'ArrowRight' ? 1 : -1;
+      /* 回看态（body[data-state="vod"]，10-mpv-pip 的 replayBarReset 置位）：左右键
+         从音量改成 ±10s 拖进度（Shift ±60s）—— B15 时间轴唯一的键盘入口。 */
+      if (document.body.dataset.state === 'vod' && replayDur > 0) {
+        replaySeekTo((replayPos || 0) + dir * (ev && ev.shiftKey ? 60 : 10));
+        pbWake();
+        return true;
+      }
+      applyVolume(Math.max(0, Math.min(100, curVol() + dir * 5)), true);
+      return true;
+    }
     case 'm': toggleMute(); return true;
     case 'f': toggleFullscreen(); return true;
     case 'r': $('retry').click(); return true;

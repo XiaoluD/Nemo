@@ -321,8 +321,63 @@ function renderTopNow() {
   }
 }
 
+/* ---------- P03 浮字无底（2026-12-28）：第二行的时刻 / 接下来 / 剩余 + 底部进度线 ----------
+   信息条在桌面直播态（theme.css 文末 P03 段）是压在画面下沿的浮字带：
+     行一 #now 台名（原样，由 40-playback / 50-bindings 写）
+     行二 #nowProgA/B 节目名（走马灯原逻辑不动）+ .prog-meta：
+          #nowTime  「19:12 / 19:30」= 当前钟点 / 本档结束钟点
+          #nowNext  「接下来 焦点访谈」= 下一档（epgListFor 里当前档的下一条）
+          #nowRem   「-4:31 剩余」= 距本档结束（hover 才浮出，CSS 认 body.pb-idle）
+     底部 2px 进度线（.nowbar::after）：写 #nowbar 的 --now-pct（本档已播百分比）。
+   为什么带一个 1s 的 setTimeout 链：startProgTicker 是 30s 一轮，进度线按 30s 跳格
+   太顿；这条只写 3 个 textContent + 1 个 CSS 变量，没有节目（未播放 / 无 EPG）就停表。
+   与 #now 同源：数据只读 state.current / state.epg / nowProgram()，不新增订阅
+   （layer-probe 锁着「事实事件各 1 个订阅者」，这里一个都不加）。 */
+function fmtSpan(ms) {
+  const t = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  const m = Math.floor(t / 60);
+  const s = t % 60;
+  return m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+let nowLineTimer = null;
+function renderNowLine() {
+  const bar = $('nowbar'), timeEl = $('nowTime'), nextEl = $('nowNext'), remEl = $('nowRem'), meta = $('nowProgMeta');
+  if (!bar || !timeEl) return;
+  clearTimeout(nowLineTimer);
+  nowLineTimer = null;
+  const ch = state.current;
+  const p = ch && state.epg ? nowProgram(ch) : null;
+  let pct = 0;
+  if (p && p.stop > p.start) {
+    const now = Date.now();
+    pct = Math.max(0, Math.min(100, ((now - p.start) / (p.stop - p.start)) * 100));
+    const tm = hm(now) + ' / ' + hm(p.stop);
+    if (timeEl.textContent !== tm) timeEl.textContent = tm;
+    let nextText = '';
+    if (typeof epgListFor === 'function') {
+      const list = epgListFor(ch) || [];
+      const cur = list.find((x) => x && x.start === p.start);
+      const nx = cur ? list[list.indexOf(cur) + 1] : null;
+      if (nx && nx.title) nextText = '接下来 ' + nx.title;
+    }
+    if (nextEl && nextEl.textContent !== nextText) nextEl.textContent = nextText;
+    const rm = '-' + fmtSpan(p.stop - now) + ' 剩余';
+    if (remEl && remEl.textContent !== rm) remEl.textContent = rm;
+    if (meta) meta.hidden = false;
+    nowLineTimer = setTimeout(renderNowLine, 1000);
+  } else {
+    if (timeEl.textContent) timeEl.textContent = '';
+    if (nextEl && nextEl.textContent) nextEl.textContent = '';
+    if (remEl && remEl.textContent) remEl.textContent = '';
+    if (meta) meta.hidden = true;
+  }
+  bar.style.setProperty('--now-pct', pct.toFixed(2) + '%');
+}
+
 function renderNowProg() {
   renderTopNow();   // 顶栏在播面包屑与信息条共源（切台 / EPG 到达 / 30s ticker 都经过这里）
+  renderNowLine();  // P03 第二行与底部进度线（同一个入口，不另订阅事件）
   const run = $('nowProgRun'), a = $('nowProgA'), b = $('nowProgB'), box = $('nowProgText');
   if (!run || !a || !b || !box) return;
   const ch = state.current;
