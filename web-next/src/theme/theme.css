@@ -1355,7 +1355,10 @@ html.native .nowbar { position: relative; z-index: 1; }
   gap: 8px;
   padding: 30px 14px 12px;
   background: linear-gradient(to top, rgba(0,0,0,.78), rgba(0,0,0,.32) 60%, rgba(0,0,0,0));
-  border-top: 2px solid var(--color-danger);
+  /* 2026-12-28 用户：「上面那个红线去掉」—— 原来贴顶有一条 2px 品牌红（--color-danger），
+     压在全宽画面上像一条警戒线，且和栏里任何状态都不对应（静止/播放/出错都常亮）。
+     去掉后栏顶完全靠渐变自然过渡；不要加回 border-top，要分隔就用 1px 白色发丝线。 */
+  border-top: 0;
   transition: opacity var(--dur-slow) var(--ease-out);
 }
 /* 播放器外观（2026-12-12 六改）：**裸图标**，没有边框、没有底色、没有阴影。
