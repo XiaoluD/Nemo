@@ -590,10 +590,49 @@ test('休眠→唤醒重建（模拟）：直播重取流、回看重开并续�
   assert.strictEqual(ev('powerScene'), null);
 });
 
-// v2.1.8 mac 的「时移直播（实验性）」三连用例（resolvePlayUrl ?ts=1 / settings.yspTimeshift /
-// 60-rec 自愈正则）在 Windows 分支**暂缓**：它的后端在 src-tauri/src/relay/ysp.rs（换票时移槽、
-// prefetch 窗口、分片缓存），而 Windows 分支的 ysp.rs 是另一套（2352 行 vs main v2.1.7 的 1395 行），
-// 需要单独移植；前端开关与地址改写一起押后，免得界面上出现一个拨了没用的开关（2026-12-28）。
-test('时移直播（mac v2.1.8）：后端未移植到 Windows 分支，相关开关用例暂缓', {
-  skip: 'relay/ysp.rs 时移槽未移植（见 docs/windows-port.md §9.31）',
-}, () => {});
+test('resolvePlayUrl 时移开关：App 中继地址按设置挂 ?ts=1，关掉回实时', () => {
+  const c = load();
+  c.evalIn("window.__yspRelay = true; yspIds = new Set(['cctv1']);");
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8', '默认关闭＝原样实时中继地址');
+  c.evalIn('settings.yspTimeshift = true;');
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8?ts=1');
+  // 官方形状 ysp-cctv1.m3u8（同源绝对地址）也走同一开关
+  assert.strictEqual(c.evalIn("resolvePlayUrl('http://127.0.0.1:39107/legacy/ysp-cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8?ts=1');
+  // Windows 分支的同源闸门（2026-12-19）：第三方主机上的 ysp-<台>.m3u8 原样放行，
+  // 不被截到本机中继，也不挂 ?ts=1（见 tools/test/playurl-relay.test.js）
+  assert.strictEqual(c.evalIn("resolvePlayUrl('https://live-dtocnc-cdn.ysp.cctv.cn/ysp-cctv1.m3u8')"),
+    'https://live-dtocnc-cdn.ysp.cctv.cn/ysp-cctv1.m3u8');
+  // 不在中继支持名单里的地址不动
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/vip-cctv1.m3u8')"), '/ysp/vip-cctv1.m3u8');
+  c.evalIn('settings.yspTimeshift = false;');
+  assert.strictEqual(c.evalIn("resolvePlayUrl('/ysp/cctv1.m3u8')"),
+    'http://127.0.0.1:39107/ysp/cctv1.m3u8', '关掉后下次起播恢复实时');
+});
+
+test('settings 默认包含 yspTimeshift=false 且可随 SETTINGS_DEFAULTS 重置', () => {
+  const c = load();
+  const out = JSON.parse(c.evalIn(`JSON.stringify({
+    has: Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULTS, 'yspTimeshift'),
+    def: SETTINGS_DEFAULTS.yspTimeshift,
+    now: settings.yspTimeshift,
+  })`));
+  assert.strictEqual(out.has, true);
+  assert.strictEqual(out.def, false, '时移直播是实验开关，默认必须关闭');
+  assert.strictEqual(out.now, false);
+});
+
+test('记录规则里本机 ysp 中继地址的自愈正则接受 ?ts=1', () => {
+  const c = load();
+  const re = /^https?:\/\/127\.0\.0\.1:\d+(\/ysp\/[a-z0-9]+\.m3u8(?:\?ts=1)?)$/;
+  const m1 = re.exec('http://127.0.0.1:39107/ysp/cctv1.m3u8');
+  const m2 = re.exec('http://127.0.0.1:39109/ysp/cctv1.m3u8?ts=1');
+  assert.ok(m1 && m1[1] === '/ysp/cctv1.m3u8');
+  assert.ok(m2 && m2[1] === '/ysp/cctv1.m3u8?ts=1');
+  assert.strictEqual(re.exec('http://127.0.0.1:39107/ysp/cctv1.m3u8?x=1'), null);
+  // 同一套正则口径必须真的写在 60-rec.js 里（防「测试改了源码没改」）
+  const recSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../web/js/60-rec.js'), 'utf8');
+  assert.ok(recSrc.includes('m3u8(?:\\?ts=1)?'), '60-rec.js 的规则自愈正则要接受 ?ts=1');
+});

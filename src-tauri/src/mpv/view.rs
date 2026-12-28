@@ -992,6 +992,28 @@ impl MpvView {
         self.inner.sync()
     }
 
+    /// Windows：预览栏实时镜像落位（DWM 缩略图，见 view_win.rs 的「预览栏实时镜像」）。
+    /// 返回 true 只在镜像窗摆好且缩略图生效时 —— 网页据此决定要不要挖透明洞。
+    #[cfg(windows)]
+    pub fn mirror_place(&self, l: f64, t: f64, right: f64, b: f64, vw: f64, vh: f64) -> bool {
+        self.inner.mirror_place(l, t, right, b, vw, vh)
+    }
+
+    /// 非 Windows（mac 的镜像在另一套实现里，本分支没合并）：恒 false，网页回退台标卡。
+    #[cfg(not(windows))]
+    pub fn mirror_place(&self, _l: f64, _t: f64, _right: f64, _b: f64, _vw: f64, _vh: f64) -> bool {
+        false
+    }
+
+    /// Windows：收起预览栏镜像（幂等）。
+    #[cfg(windows)]
+    pub fn mirror_hide(&self) {
+        self.inner.mirror_hide()
+    }
+
+    #[cfg(not(windows))]
+    pub fn mirror_hide(&self) {}
+
     /// Windows：换跟随目标（画中画 / 回主窗口）。纯 Win32 `SetWindowPos`，可在任意线程调，
     /// 实际调用点都在主线程（画中画建/关窗口与窗口过程 `sync`）。
     #[cfg(windows)]

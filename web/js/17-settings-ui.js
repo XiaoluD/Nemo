@@ -302,7 +302,8 @@ const SETTING_LIVE = {
   recDur: { el: 'setRecDur', text: () => '已生效：新建录制默认时长已更新' },
   bookRemind: { el: 'setBookRemind', text: (v) => Number(v) > 0 ? ('已生效：开播前 ' + Number(v) + ' 分钟提醒') : '已生效：已关闭开播前提醒' },
   autoCheck: { el: 'setAutoCheck', text: (v) => v ? '已生效：启动时自动检查更新' : '已生效：启动时不再检查更新' },
-  autoInstall: { el: 'setAutoInstall', text: (v) => v ? '已生效：自动下载并安装更新' : '已生效：更新前先询问' }
+  autoInstall: { el: 'setAutoInstall', text: (v) => v ? '已生效：自动下载并安装更新' : '已生效：更新前先询问' },
+  yspTimeshift: { el: 'setYspTimeshift', text: (v) => v ? '已生效：央视频下次起播走时移（比直播晚一会儿）' : '已生效：央视频下次起播恢复实时直播' }
 };
 function clearSettingLive() {
   const sc = $('settingsScrim');
@@ -966,6 +967,8 @@ function bindSettingsUI() {
   /* 日志与诊断（2026-12-24 日志体系 P1 #12）：诊断模式 / 导出诊断包 / 查看日志 / 清空日志。
      注入的 DOM 必须在 setupSettingSearch / setupSettingResets 之前落地，那两处会走一遍现有行。 */
   bindDiagSection(syncers);
+  // 央视频「时移直播」开关（2026-12-27）：同样运行时注入，必须在 setupSettingResets 之前落地
+  bindYspTimeshiftSection(syncers);
 
   /* 「打开我的任务 →」（SET-VIEW 2026-12-16，录制页尾；取代原预约页的 #bookOpenList）：
      设置里只放配置，任务清单与新建都在侧栏铃铛「我的任务」面板。先关设置再开浮层 ——
@@ -1001,6 +1004,9 @@ function bindSettingsUI() {
     // SET-V2：硬件解码拆进了高级折叠（#setHwdecBox），与播放内核同属内嵌播放器能力
     const hwBox = $('setHwdecBox');
     if (hwBox) hwBox.hidden = true;
+    // 时移直播走 App 内 /ysp 中继，网页版没有这条路由
+    const yspSec = $('setYspSection');
+    if (yspSec) yspSec.hidden = true;
     const hqb2 = $('hqBtn');
     if (hqb2) hqb2.hidden = true;
   }
@@ -1102,6 +1108,43 @@ function bindConfigFileSection() {
  *     （与 bindConfigFileSection 同一口径：让用户看出「这是 App 才有的功能」）。
  * 清空日志进「数据操作」危险区：那里才有 .btn.danger 的红描边与 .armed 二次确认样式。
  */
+/* ---------- 央视频「时移直播」开关（2026-12-27，实验性） ----------
+ *
+ * 对齐 akiralereal/iptv v5.30：实时直播在某些网络下播几分钟就被拒时，可改走官方时移通道
+ * （取票 playbacktime 改成当前 -20 秒，见 src-tauri/src/relay/ysp.rs）。和 bindDiagSection
+ * 同款运行时注入：设置面板标记源是 web-next 的 SettingsDrawer.vue，产物 b-drawers.js 有
+ * sha256 闸门，所以幂等补齐（已有就跳过）；只改 settings.yspTimeshift，地址改写由
+ * 04-playurl 的 resolvePlayUrl 读取开关完成。
+ */
+function bindYspTimeshiftSection(syncers) {
+  const pane = document.querySelector('#settingsScrim .spane[data-spane="play"]');
+  if (!pane) return;
+  if (!pane.querySelector('#setYspSection')) {
+    const sec = document.createElement('div');
+    sec.className = 'settings-section';
+    sec.id = 'setYspSection';
+    sec.innerHTML = [
+      '<div class="section-label">央视频</div>',
+      '<div class="row">',
+      '  <div class="row-label">时移直播（实验性）<em>实时直播播几分钟就被拒时可试：改走官方时移通道，画面比直播晚一分多钟。只对央视频线路生效；正在播的台停播重开后才按新设置走，部分频道或节目不支持时播不了，请改回关闭</em></div>',
+      '  <button class="switch" id="setYspTimeshift" role="switch" aria-checked="false" aria-label="时移直播" type="button"><span></span></button>',
+      '</div>',
+    ].join('');
+    const hw = pane.querySelector('#setHwdecBox');
+    pane.insertBefore(sec, hw || null);
+  }
+  const sw = document.getElementById('setYspTimeshift');
+  if (!sw || sw._yspTsBound) return;
+  sw._yspTsBound = true;
+  const sync = () => sw.setAttribute('aria-checked', String(!!settings.yspTimeshift));
+  sw.addEventListener('click', () => {
+    saveSettings({ yspTimeshift: !settings.yspTimeshift });
+    sync();
+  });
+  sync();
+  if (syncers) syncers.push(sync);
+}
+
 function bindDiagSection(syncers) {
   const pane = document.querySelector('#settingsScrim .spane[data-spane="data"]');
   if (!pane) return;

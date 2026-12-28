@@ -49,7 +49,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY,
+    DWM_TNP_VISIBLE,
+};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -62,6 +67,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// 自注册窗口类名（`STATIC` 是给子窗口用的，顶层 `WS_POPUP` + `STATIC` 会带对话框底色
 /// 与 `WM_NCHITTEST` 的额外语义；自己注册一个只回 `DefWindowProcW` 的空类最干净）。
 const HOST_CLASS: &str = "NemoMpvHost";
+
+/// 预览栏镜像窗口类名（2026-12-28）：DWM 缩略图的目标窗，黑底 + 默认窗口过程。
+/// 它是**顶层弹窗**（不是宿主子窗口）：DWM 缩略图要求源/目标都是顶层窗；且它要
+/// 像宿主那样靠 z 序垫在主窗口透明洞下面（见下面「预览栏实时镜像」）。
+const MIRROR_CLASS: &str = "NemoMpvMirror";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -114,6 +124,70 @@ fn class_ready() -> bool {
     })
 }
 
+/// 注册镜像窗口类（进程内幂等）：黑底刷子兜住「缩略图还没 / 没帧」的时刻，
+/// 其余全交给默认窗口过程（DWM 把缩略图画在窗口内容之上）。
+fn mirror_class_ready() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| {
+        let cls_name = wide(MIRROR_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: unsafe { GetModuleHandleW(ptr::null()) },
+            hIcon: ptr::null_mut(),
+            hCursor: ptr::null_mut(),
+            hbrBackground: unsafe { GetStockObject(BLACK_BRUSH) as HBRUSH },
+            lpszMenuName: ptr::null(),
+            lpszClassName: cls_name.as_ptr(),
+            hIconSm: ptr::null_mut(),
+        };
+        let ok = unsafe { RegisterClassExW(&wc) } != 0;
+        if !ok {
+            eprintln!(
+                "[pv] 注册镜像窗口类失败（{}）",
+                std::io::Error::last_os_error()
+            );
+        }
+        ok
+    })
+}
+
+/// 建镜像顶层弹窗（初始隐藏：没有 WS_VISIBLE，要等 `mirror_place` 才现形）。
+/// 失败返回 0 —— 预览栏就按老样子回退台标卡片。
+fn create_mirror_window() -> isize {
+    if !mirror_class_ready() {
+        return 0;
+    }
+    let cls = wide(MIRROR_CLASS);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            cls.as_ptr(),
+            ptr::null(),
+            WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            0,
+            0,
+            1,
+            1,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        eprintln!(
+            "[pv] 建镜像窗口失败（get_last_error={}）",
+            std::io::Error::last_os_error()
+        );
+        return 0;
+    }
+    hwnd as isize
+}
+
 pub struct WinView {
     /// 宿主顶层弹窗（mpv 的 `wid` 就是它）。0 = 没建起来。
     host: AtomicIsize,
@@ -130,6 +204,17 @@ pub struct WinView {
     /// 画中画期间主窗口的 Resized / 网页契约仍在往 `apply_geometry` 送内缩量，
     /// 那些坐标是相对主窗口网页视口的，不能拿去摆画中画里的宿主——一律改成铺满新 target。
     pip: AtomicBool,
+    /// 主窗口 HWND（`attach` 时的 target，画中画期间 `target` 会变、这个不变）。
+    /// 预览栏镜像永远挂在主窗口的 `#pvArt` 位置，不跟着宿主去画中画。
+    main: AtomicIsize,
+    /// 预览栏镜像窗口（DWM 缩略图目标窗；与宿主同时在 attach 建好、初始隐藏）。0 = 没建起来。
+    mirror: AtomicIsize,
+    /// DWM 缩略图句柄（0 = 未注册 / 注册失败）。注册一次就长期有效（源窗口宿主不复建）。
+    mirror_thumb: Mutex<isize>,
+    /// 镜像契约：`Some((l, t, r, b, vw, vh))`（CSS px，相对主窗口网页视口）；`None` = 收起。
+    mirror_box: Mutex<Option<(f64, f64, f64, f64, f64, f64)>>,
+    /// 上一次落地的镜像屏幕矩形（物理 px：x,y,w,h），幂等去重。
+    mirror_rect: Mutex<(i32, i32, i32, i32)>,
 }
 
 // 字段全是原子量 / 互斥量 / 整数句柄，天然 Send+Sync；`MpvView` 外面已有 unsafe impl。
@@ -169,6 +254,7 @@ impl WinView {
             );
             return None;
         }
+        let mirror = create_mirror_window();
         let v = WinView {
             host: AtomicIsize::new(hwnd as isize),
             target: AtomicIsize::new(target as isize),
@@ -176,6 +262,11 @@ impl WinView {
             insets: Mutex::new(None),
             rect: Mutex::new((0, 0, 0, 0)),
             pip: AtomicBool::new(false),
+            main: AtomicIsize::new(target as isize),
+            mirror: AtomicIsize::new(mirror),
+            mirror_thumb: Mutex::new(0),
+            mirror_box: Mutex::new(None),
+            mirror_rect: Mutex::new((0, 0, 0, 0)),
         };
         // 初始先按 target 客户区把宿主**尺寸**摆好（不显示：没有 SWP_SHOWWINDOW）：
         // 态放的 mpv 子窗口是按父窗口客户区建的，1×1 起手会让 D3D swapchain 也按 1×1 建，
@@ -214,12 +305,11 @@ impl WinView {
         unsafe { IsWindow(hh) != 0 && IsWindowVisible(hh) != 0 }
     }
 
-    fn scale(&self) -> f64 {
-        let t = self.target.load(Ordering::SeqCst);
-        if t == 0 {
+    fn scale_of(&self, target: isize) -> f64 {
+        if target == 0 {
             return 1.0;
         }
-        let dpi = unsafe { GetDpiForWindow(hwnd_of(t)) };
+        let dpi = unsafe { GetDpiForWindow(hwnd_of(target)) };
         if dpi == 0 {
             1.0
         } else {
@@ -227,9 +317,12 @@ impl WinView {
         }
     }
 
-    /// target 客户区在**屏幕坐标**里的 (x, y, w, h)。
-    fn target_client(&self) -> Option<(i32, i32, i32, i32)> {
-        let t = self.target.load(Ordering::SeqCst);
+    fn scale(&self) -> f64 {
+        self.scale_of(self.target.load(Ordering::SeqCst))
+    }
+
+    /// 任意顶层窗口的客户区在**屏幕坐标**里的 (x, y, w, h)（宿主跟 target；镜像跟主窗口）。
+    fn client_of(&self, t: isize) -> Option<(i32, i32, i32, i32)> {
         if t == 0 {
             return None;
         }
@@ -248,6 +341,11 @@ impl WinView {
             return None;
         }
         Some((pt.x, pt.y, cw, ch))
+    }
+
+    /// target 客户区在**屏幕坐标**里的 (x, y, w, h)。
+    fn target_client(&self) -> Option<(i32, i32, i32, i32)> {
+        self.client_of(self.target.load(Ordering::SeqCst))
     }
 
     /// 由 target 客户区矩形 + 内缩量算出宿主的屏幕矩形。
@@ -296,9 +394,16 @@ impl WinView {
 
     /// 跟住 target：算屏幕矩形、插到 target 正下方、按需显示/隐藏。
     ///
-    /// 幂等：矩形没变、宿主已可见、且 `GetWindow(target, GW_HWNDNEXT) == host`
-    /// （恰好压在 target 下面）时什么都不做。返回「这次真的动了窗口」。
+    /// 幂等：矩形没变、宿主已可见、且 z 序正确（`GetWindow(target, GW_HWNDNEXT) == host`；
+    /// 预览栏镜像开着时是 `target → 镜像 → host` 三明治）时什么都不做。
+    /// 返回「这次真的动了宿主窗口」。镜像自己也跟着主窗口同步（见 `mirror_sync`）。
     pub fn sync(&self) -> bool {
+        let moved = self.sync_host();
+        self.mirror_sync();
+        moved
+    }
+
+    fn sync_host(&self) -> bool {
         let host = self.host.load(Ordering::SeqCst);
         let target = self.target.load(Ordering::SeqCst);
         if host == 0 || target == 0 {
@@ -324,12 +429,27 @@ impl WinView {
         };
         let (x, y, w, h) = self.compute_rect(cx, cy, cw, ch);
         let same = *self.rect.lock().unwrap() == (x, y, w, h);
-        let below_ok = unsafe { GetWindow(hwnd_of(target), GW_HWNDNEXT) == hh };
+        let pip = self.pip.load(Ordering::SeqCst);
+        let mh = self.mirror.load(Ordering::SeqCst);
+        // 预览栏镜像开着（且时刻在主窗口里时）：宿主排在镜像**下面** ——
+        // 设置 / 指南 / 一起看这些视图里预览栏压在视频舞台上沿，镜像低于宿主会被画面盖死。
+        // 画中画时主窗口的 z 序与宿主无关（宿主跟的是 TOPMOST 的画中画窗口）。
+        let mirror_on = !pip
+            && mh != 0
+            && unsafe { IsWindowVisible(hwnd_of(mh)) } != 0
+            && self.mirror_box.lock().unwrap().is_some();
+        let below_ok = if mirror_on {
+            unsafe {
+                GetWindow(hwnd_of(target), GW_HWNDNEXT) == hwnd_of(mh)
+                    && GetWindow(hwnd_of(mh), GW_HWNDNEXT) == hh
+            }
+        } else {
+            unsafe { GetWindow(hwnd_of(target), GW_HWNDNEXT) == hh }
+        };
         let shown = unsafe { IsWindowVisible(hh) } != 0;
         if same && below_ok && shown {
             return false;
         }
-        let pip = self.pip.load(Ordering::SeqCst);
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // 画中画窗口是 TOPMOST 的，宿主必须跟着 TOPMOST；回主窗口时先摘掉 TOPMOST，
         // 否则它会浮在别的应用上面。
@@ -345,9 +465,13 @@ impl WinView {
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
         }
-        let ok = unsafe {
-            SetWindowPos(hh, hwnd_of(target), x, y, w, h, flags) != 0
+        // 插在谁下面：画中画跟 target；主窗口有镜像时插在镜像下面（主窗口 → 镜像 → 宿主）。
+        let insert_after = if pip || !mirror_on {
+            hwnd_of(target)
+        } else {
+            hwnd_of(mh)
         };
+        let ok = unsafe { SetWindowPos(hh, insert_after, x, y, w, h, flags) != 0 };
         if ok {
             *self.rect.lock().unwrap() = (x, y, w, h);
         } else {
@@ -358,6 +482,178 @@ impl WinView {
             );
         }
         ok
+    }
+
+    /// ---------- 预览栏实时镜像（2026-12-28 · Windows 方案：DWM 缩略图） ----------
+    ///
+    /// 目标：设置 / 指南 / 一起看视图里那条 92px 预览栏，缩略图要有**实时画面**（mac 是
+    /// 共享 IOSurface 的第二块 NSView）。Windows 的 mpv 自己往宿主 HWND 的 D3D11 交换链
+    /// 出图，拿不到可共享纹理，也没有离屏回读 —— 但 DWM 本来就握着每个顶层窗口的合成画面：
+    /// `DwmRegisterThumbnail(镜像窗, 宿主)` 之后，DWM 每帧把宿主的画面**零拷贝合成进镜像窗**，
+    /// 帧率跟主画面一致、不占 CPU。
+    ///
+    /// 摆法与宿主同一套路：镜像窗是顶层弹窗，靠 z 序垫在主窗口透明洞下面，
+    /// 顺序 `主窗口 → 镜像 → 宿主`（预览栏在视频舞台上沿，镜像必须在宿主之上）。
+    /// 网页侧 `#pvArt` 的矩形（CSS px 内缩量 + 视口尺寸）由 `mirror_place` 报进来，
+    /// 换算成屏幕物理 px 与视频几何同一个口径（client 原点 + × DPI 缩放）。
+    ///
+    /// 失败语义（重要）：`mirror_place` 只有在**窗口摆好且缩略图真的注册上**才回 true；
+    /// 任何一步失败都收起镜像并回 false —— 网页据此不挂 `body.pv-native`，不挖没人填的洞，
+    /// 缩略图按设计回退台标 / 首字卡片。
+
+    /// 首次落位时注册 DWM 缩略图（源 = mpv 宿主、目标 = 镜像窗）。幂等；失败不缓存，下次重试。
+    fn ensure_thumb(&self) -> bool {
+        let mut t = self.mirror_thumb.lock().unwrap();
+        if *t != 0 {
+            return true;
+        }
+        let dest = self.mirror.load(Ordering::SeqCst);
+        let src = self.host.load(Ordering::SeqCst);
+        if dest == 0 || src == 0 {
+            return false;
+        }
+        let mut th: isize = 0;
+        let hr = unsafe { DwmRegisterThumbnail(hwnd_of(dest), hwnd_of(src), &mut th) };
+        if hr < 0 || th == 0 {
+            eprintln!("[pv] DwmRegisterThumbnail 失败 hr={hr:#010x}（镜像不可用）");
+            return false;
+        }
+        *t = th;
+        true
+    }
+
+    /// 让镜像窗跟住主窗口：算屏幕矩形、插在主窗口正下方（宿主之上）、按需显示/隐藏。
+    /// 返回 true = 此刻镜像在屏上且缩略图生效。
+    fn mirror_sync(&self) -> bool {
+        let main = self.main.load(Ordering::SeqCst);
+        let mh = self.mirror.load(Ordering::SeqCst);
+        if main == 0 || mh == 0 {
+            return false;
+        }
+        let mm = hwnd_of(mh);
+        if unsafe { IsWindow(mm) } == 0 {
+            return false;
+        }
+        let mb = *self.mirror_box.lock().unwrap();
+        let Some((l, t, right, b, vw, vh)) = mb else {
+            if unsafe { IsWindowVisible(mm) } != 0 {
+                unsafe { ShowWindow(mm, SW_HIDE) };
+            }
+            return false;
+        };
+        // 主窗口最小化 / 隐藏 → 镜像跟着藏（不丢契约，恢复时同一矩形再摆一次）
+        let main_hidden = unsafe {
+            IsIconic(hwnd_of(main)) != 0 || IsWindowVisible(hwnd_of(main)) == 0
+        };
+        if main_hidden {
+            if unsafe { IsWindowVisible(mm) } != 0 {
+                unsafe { ShowWindow(mm, SW_HIDE) };
+            }
+            *self.mirror_rect.lock().unwrap() = (0, 0, 0, 0);
+            return false;
+        }
+        let Some((cx, cy, cw, ch)) = self.client_of(main) else {
+            return false;
+        };
+        let s = self.scale_of(main);
+        // 尺寸用网页视口口径（vw/vh）算：`vw-l-r` 就是 #pvArt 的 CSS 宽，× 缩放即物理宽
+        let x = (l.max(0.0) * s).round() as i32;
+        let y = (t.max(0.0) * s).round() as i32;
+        let w = ((vw - l - right).max(1.0) * s).round() as i32;
+        let h = ((vh - t - b).max(1.0) * s).round() as i32;
+        // 不能越出主窗口客户区（迟到的旧契约 / 窗口刚缩小时）
+        let x = x.clamp(0, (cw - 1).max(0));
+        let y = y.clamp(0, (ch - 1).max(0));
+        let w = w.min(cw - x).max(1);
+        let h = h.min(ch - y).max(1);
+        let rect = (cx + x, cy + y, w, h);
+        let same = *self.mirror_rect.lock().unwrap() == rect;
+        let shown = unsafe { IsWindowVisible(mm) } != 0;
+        let z_ok = unsafe { GetWindow(hwnd_of(main), GW_HWNDNEXT) == mm };
+        if same && shown && z_ok && *self.mirror_thumb.lock().unwrap() != 0 {
+            return true;
+        }
+        // 先落位显示（不抢焦点/不激活），再注册缩略图并填目标矩形
+        let ok = unsafe {
+            SetWindowPos(mm, hwnd_of(main), rect.0, rect.1, rect.2, rect.3, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        } != 0;
+        if !ok {
+            eprintln!(
+                "[pv] 镜像 SetWindowPos 失败 ({},{},{},{}) ({})",
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                std::io::Error::last_os_error()
+            );
+            *self.mirror_rect.lock().unwrap() = (0, 0, 0, 0);
+            return false;
+        }
+        *self.mirror_rect.lock().unwrap() = rect;
+        if !self.ensure_thumb() {
+            return false;
+        }
+        let thumb = *self.mirror_thumb.lock().unwrap();
+        if thumb == 0 {
+            return false;
+        }
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_VISIBLE
+                | DWM_TNP_OPACITY
+                | DWM_TNP_SOURCECLIENTAREAONLY
+                | DWM_TNP_RECTDESTINATION,
+            rcDestination: RECT { left: 0, top: 0, right: rect.2, bottom: rect.3 },
+            rcSource: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            opacity: 255,
+            fVisible: 1,
+            fSourceClientAreaOnly: 1,
+        };
+        let hr = unsafe { DwmUpdateThumbnailProperties(thumb, &props) };
+        if hr < 0 {
+            eprintln!("[pv] DwmUpdateThumbnailProperties 失败 hr={hr:#010x}");
+            return false;
+        }
+        true
+    }
+
+    /// 网页 `pvrect {on:true, l,t,r,b,vw,vh}`：镜像落位到 `#pvArt`。
+    /// 返回 true 才允许网页挂 `body.pv-native` 挖洞。
+    pub fn mirror_place(&self, l: f64, t: f64, right: f64, b: f64, vw: f64, vh: f64) -> bool {
+        if !(l.is_finite()
+            && t.is_finite()
+            && right.is_finite()
+            && b.is_finite()
+            && vw.is_finite()
+            && vh.is_finite())
+        {
+            return false;
+        }
+        if l < 0.0 || t < 0.0 || right < 0.0 || b < 0.0 || vw <= 0.0 || vh <= 0.0 {
+            return false;
+        }
+        if vw - l - right < 8.0 || vh - t - b < 8.0 {
+            return false;
+        }
+        if self.host.load(Ordering::SeqCst) == 0 || self.mirror.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        *self.mirror_box.lock().unwrap() = Some((l, t, right, b, vw, vh));
+        if self.mirror_sync() {
+            return true;
+        }
+        // 没落上（窗口/缩略图失败）：清契约 + 藏窗，别把一块黑窗留在预览栏下面
+        self.mirror_hide();
+        false
+    }
+
+    /// 网页 `pvrect {on:false}`：收起镜像（幂等）。
+    pub fn mirror_hide(&self) {
+        *self.mirror_box.lock().unwrap() = None;
+        *self.mirror_rect.lock().unwrap() = (0, 0, 0, 0);
+        let mh = self.mirror.load(Ordering::SeqCst);
+        if mh != 0 && unsafe { IsWindow(hwnd_of(mh)) } != 0 {
+            unsafe { ShowWindow(hwnd_of(mh), SW_HIDE) };
+        }
     }
 
     /// 网页报的四边内缩量（CSS px）→ 宿主屏幕矩形并落地。
@@ -419,6 +715,9 @@ impl WinView {
         *self.rect.lock().unwrap() = (0, 0, 0, 0);
         if self.visible.load(Ordering::SeqCst) {
             self.sync();
+        } else {
+            // 宿主藏着也照样把镜像跟主窗口对齐（镜像不跟画中画搬，永远在主窗口）
+            self.mirror_sync();
         }
         true
     }
@@ -448,8 +747,10 @@ impl WinView {
         let ins = self.insets.lock().unwrap().map(|(l, t, rr, b)| {
             format!("({l:.0},{t:.0},{rr:.0},{b:.0})")
         });
+        let mirror = self.mirror.load(Ordering::SeqCst);
+        let mr = *self.mirror_rect.lock().unwrap();
         format!(
-            "win host={host:#x} target={target:#x} visible={} shown={} rect=({},{},{},{}) insets={} scale={:.2}",
+            "win host={host:#x} target={target:#x} visible={} shown={} rect=({},{},{},{}) insets={} scale={:.2} mirror={mirror:#x} mirror_shown={} mirror_rect=({},{},{},{})",
             self.visible.load(Ordering::SeqCst),
             unsafe { IsWindowVisible(hwnd_of(host)) != 0 },
             r.0,
@@ -457,7 +758,12 @@ impl WinView {
             r.2,
             r.3,
             ins.unwrap_or_else(|| "full".into()),
-            self.scale()
+            self.scale(),
+            mirror != 0 && unsafe { IsWindowVisible(hwnd_of(mirror)) != 0 },
+            mr.0,
+            mr.1,
+            mr.2,
+            mr.3
         )
     }
 
@@ -467,6 +773,19 @@ impl WinView {
     }
 
     pub fn destroy(&self) {
+        // 镜像：先摘缩略图（DWM 侧资源）再销毁窗口
+        let thumb = {
+            let mut t = self.mirror_thumb.lock().unwrap();
+            std::mem::replace(&mut *t, 0)
+        };
+        if thumb != 0 {
+            unsafe { DwmUnregisterThumbnail(thumb) };
+        }
+        let mirror = self.mirror.load(Ordering::SeqCst);
+        if mirror != 0 && unsafe { IsWindow(hwnd_of(mirror)) } != 0 {
+            unsafe { DestroyWindow(hwnd_of(mirror)) };
+        }
+        self.mirror.store(0, Ordering::SeqCst);
         let host = self.host.load(Ordering::SeqCst);
         if host != 0 && unsafe { IsWindow(hwnd_of(host)) } != 0 {
             unsafe { DestroyWindow(hwnd_of(host)) };

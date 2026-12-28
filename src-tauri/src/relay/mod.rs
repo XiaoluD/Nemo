@@ -82,26 +82,39 @@ impl Response {
 /// `ysp::manifest` 就会买票打上游，而单测不该有外部依赖。
 pub enum Route<'a> {
     Index,
-    Manifest(&'a str),
-    Segment(&'a str, &'a str),
+    /// 第二个字段 = 时移直播（查询串带 `ts=1`）。与实时直播各占一份中继槽，
+    /// 切换开关不会互相污染（见 ysp.rs 文件头）。
+    Manifest(&'a str, bool),
+    Segment(&'a str, &'a str, bool),
+}
+
+/// 查询串里是否带 `ts=1`。只认精确值，避免 `ts=10` 之类被误判。
+fn timeshift_in_query(query: &str) -> bool {
+    query.split('&').any(|kv| kv == "ts=1")
 }
 
 pub fn route(path: &str) -> Option<Route<'_>> {
     // 只认路径：播放器/浏览器会给同一条地址挂上 cache-busting 查询串
     // （`?_=1787066630`）甚至 `#` 片段。剥不干净的话，一条完全合法的
     // `/ysp/cctv1.m3u8?x=1` 会落成 404 —— 2026-12-13 真机实测踩到。
-    let path = path.split(['?', '#']).next().unwrap_or(path);
+    // 时移开关走查询串 `?ts=1`（改写后的分片地址同样带它），所以查询串先解析再剥离。
+    let path = path.split('#').next().unwrap_or(path);
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (path, ""),
+    };
+    let ts = timeshift_in_query(query);
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     if parts.as_slice() == ["ysp", "index.json"] {
         return Some(Route::Index);
     }
     if parts.len() == 2 && parts[0] == "ysp" {
         if let Some(id) = parts[1].strip_suffix(".m3u8") {
-            return Some(Route::Manifest(id));
+            return Some(Route::Manifest(id, ts));
         }
     }
     if parts.len() == 3 && parts[0] == "seg" && parts[2].ends_with(".ts") {
-        return Some(Route::Segment(parts[1], parts[2].trim_end_matches(".ts")));
+        return Some(Route::Segment(parts[1], parts[2].trim_end_matches(".ts"), ts));
     }
     None
 }
@@ -119,8 +132,8 @@ pub fn handle(path: &str) -> Option<Response> {
             let ids: Vec<&str> = channels::ALL.iter().map(|c| c.id).collect();
             Some(Response::json(&ids))
         }
-        Route::Manifest(id) => Some(ysp::manifest(id)),
-        Route::Segment(id, sid) => Some(ysp::segment(id, sid)),
+        Route::Manifest(id, ts) => Some(ysp::manifest(id, ts)),
+        Route::Segment(id, sid, ts) => Some(ysp::segment(id, sid, ts)),
     }
 }
 
@@ -141,8 +154,8 @@ mod tests {
     fn routing_is_claimed_without_touching_network() {
         // 迁移未完成时这两条会落成「未接管」→ 静态服务回 501。
         // 现在必须被 route() 认领下来，这才叫中继接上了（能不能播是另一层的事）。
-        assert!(matches!(route("/ysp/cctv1.m3u8"), Some(Route::Manifest("cctv1"))));
-        assert!(matches!(route("/seg/cctv1/1786870356.ts"), Some(Route::Segment("cctv1", "1786870356"))));
+        assert!(matches!(route("/ysp/cctv1.m3u8"), Some(Route::Manifest("cctv1", false))));
+        assert!(matches!(route("/seg/cctv1/1786870356.ts"), Some(Route::Segment("cctv1", "1786870356", false))));
         assert!(matches!(route("/ysp/index.json"), Some(Route::Index)));
     }
 
@@ -150,11 +163,22 @@ mod tests {
     fn query_string_is_not_part_of_the_route() {
         // 真机实测过：`/ysp/cctv1.m3u8?x=1` 曾经落成 404。
         // hls.js 与部分播放器会自己挂查询串，剥不掉就等于「央视频时好时坏」。
-        assert!(matches!(route("/ysp/cctv1.m3u8?x=1"), Some(Route::Manifest("cctv1"))));
-        assert!(matches!(route("/ysp/cctv1.m3u8?_=1787066630"), Some(Route::Manifest("cctv1"))));
-        assert!(matches!(route("/seg/cctv1/42.ts?_=1"), Some(Route::Segment("cctv1", "42"))));
+        assert!(matches!(route("/ysp/cctv1.m3u8?x=1"), Some(Route::Manifest("cctv1", false))));
+        assert!(matches!(route("/ysp/cctv1.m3u8?_=1787066630"), Some(Route::Manifest("cctv1", false))));
+        assert!(matches!(route("/seg/cctv1/42.ts?_=1"), Some(Route::Segment("cctv1", "42", false))));
         assert!(matches!(route("/ysp/index.json?v=2"), Some(Route::Index)));
         assert!(route("/ysp/cctv1.m3u8x?x=1").is_none());
+    }
+
+    #[test]
+    fn timeshift_flag_is_read_from_query() {
+        // 时移开关 `?ts=1` 穿透到路由：清单与分片都要认，且只有精确的 ts=1 算开启
+        assert!(matches!(route("/ysp/cctv1.m3u8?ts=1"), Some(Route::Manifest("cctv1", true))));
+        assert!(matches!(route("/seg/cctv1/42.ts?ts=1"), Some(Route::Segment("cctv1", "42", true))));
+        assert!(matches!(route("/ysp/cctv1.m3u8?x=1&ts=1"), Some(Route::Manifest("cctv1", true))));
+        assert!(matches!(route("/ysp/cctv1.m3u8?ts=10"), Some(Route::Manifest("cctv1", false))));
+        assert!(matches!(route("/ysp/cctv1.m3u8?ts=1#frag"), Some(Route::Manifest("cctv1", true))));
+        assert!(matches!(route("/ysp/index.json?ts=1"), Some(Route::Index)));
     }
 
     #[test]

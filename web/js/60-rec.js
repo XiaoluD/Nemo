@@ -189,7 +189,7 @@ async function recRuleTick() {
     }
     // 规则里存的若是本机 ysp 中继地址，校正到当前 origin（中继端口万一变化时自动跟随）
     if (rule.url && window.__yspRelay) {
-      const m = /^https?:\/\/127\.0\.0\.1:\d+(\/ysp\/[a-z0-9]+\.m3u8)$/.exec(rule.url);
+      const m = /^https?:\/\/127\.0\.0\.1:\d+(\/ysp\/[a-z0-9]+\.m3u8(?:\?ts=1)?)$/.exec(rule.url);
       if (m && location.origin + m[1] !== rule.url) {
         rule.url = location.origin + m[1];
         dirty = true;

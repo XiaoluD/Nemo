@@ -1060,6 +1060,21 @@ impl Player {
         self.shared.view.host_live()
     }
 
+    /// 预览栏实时镜像落位（2026-12-28 · 对齐 mac A2；Windows 走 DWM 缩略图，见 view_win.rs）。
+    ///
+    /// 网页 `pvrect {on:true, l,t,r,b,vw,vh}` 调到这里：把 `#pvArt` 的 CSS px 矩形落到
+    /// 镜像窗上。**不排主线程**：镜像窗在 `attach` 时就随宿主一起建好（消息泵在主线程），
+    /// 这里只是跨线程的 `SetWindowPos` / `ShowWindow` / `DwmUpdateThumbnailProperties`，
+    /// 同步拿结果回给网页（false → 网页不挂 `pv-native`、不挖洞）。
+    pub fn mirror_place(&self, l: f64, t: f64, right: f64, b: f64, vw: f64, vh: f64) -> bool {
+        self.shared.view.mirror_place(l, t, right, b, vw, vh)
+    }
+
+    /// 收起预览栏镜像（网页 `pvrect {on:false}` / 视图关了 / 太窄）。
+    pub fn mirror_hide(&self) {
+        self.shared.view.mirror_hide();
+    }
+
     /// 【契约入口 · 网页唯一能调的几何接口】发布一份新几何。
     ///
     /// 网页只在**布局形状变化**时调（#screen 尺寸变：影院/侧栏/全屏/画中画归位）。

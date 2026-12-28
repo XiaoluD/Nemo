@@ -818,11 +818,33 @@ fn handle_mpv(app: &AppHandle, state: &State<'_, AppState>, msg: &Value) -> Resu
             pip_set(app, player, on)?;
             Ok(json!({ "ok": true }))
         }
-        // 预览栏原生镜像（mac 2026-12-28 A2）：mac 在主视图下再挂一块只读镜像 NSView
-        // 共享 IOSurface 做实时缩略图。Windows 的 mpv 画面挂在宿主 HWND 的子窗口里（wid），
-        // 没有可共享的纹理，暂不支持镜像 —— 回 ok:false，网页据此不挂 pv-native（不留透明洞），
-        // 预览栏缩略图按设计退回「舞台底 + 台标 / 首字」卡片，节目名 / 进度线 / 控件照常可用。
-        "pvrect" => Ok(json!({ "ok": false, "reason": "windows-no-mirror" })),
+        // 预览栏原生镜像（mac 2026-12-28 A2；Windows 2026-12-28 落地）：
+        // mac 是共享 IOSurface 的第二块 NSView；Windows 走 DWM 缩略图 —— 一块无激活的
+        // 顶层镜像窗垫在主窗口透明洞下面、mpv 宿主上面，DwmRegisterThumbnail 把宿主的
+        // 画面实时合成进去（零拷贝、跟主画面同帧率，见 view_win.rs「预览栏实时镜像」）。
+        // 入 {on, l, t, r, b, vw, vh}（#pvArt 的 CSS px 内缩量 + 视口尺寸，与视频几何同口径）。
+        // 回 ok:true 只在镜像真的摆好且缩略图生效时；否则 ok:false，网页不挂 pv-native、
+        // 不挖透明洞，缩略图按设计回退台标 / 首字卡片。
+        "pvrect" => {
+            let on = msg.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !on {
+                player.mirror_hide();
+                append_line(app, "[pv] 镜像收起");
+                return Ok(json!({ "ok": true }));
+            }
+            let (l, t, r, b) = (f(msg, "l"), f(msg, "t"), f(msg, "r"), f(msg, "b"));
+            let (vw, vh) = (f(msg, "vw"), f(msg, "vh"));
+            let ok = player.mirror_place(l, t, r, b, vw, vh);
+            // 与 mac 同一行日志口径：落位/收起各一行，排查「预览栏没画面」时先看这两行
+            append_line(
+                app,
+                &format!(
+                    "[pv] 镜像{} l={l:.0} t={t:.0} r={r:.0} b={b:.0} vp={vw:.0}x{vh:.0}",
+                    if ok { "落位" } else { "落位失败" }
+                ),
+            );
+            Ok(json!({ "ok": ok }))
+        }
         // 台标已改由网页 DOM 叠加层实现（web/js/11-overlay.js），原生这条 op 退役。
         // 保留它不是为了兼容，是让「谁还在调 mpv logo」立刻暴露，而不是静默 200。
         "logo" => Err(

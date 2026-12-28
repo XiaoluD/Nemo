@@ -53,7 +53,7 @@
     { "name": "getopt", "callers": ["js"], "note": "回读 mpv 选项（验证画质档是否生效）" },
     { "name": "fullscreen", "callers": ["none"], "note": "已停发 Swift 壳的旧全屏入口（2026-12-16 清掉 JS 调用点）；全屏走 window-fs，Rust 保留 Err 作墓碑" },
     { "name": "pip", "callers": ["js"], "note": "画中画开关" },
-    { "name": "pvrect", "callers": ["js"], "note": "预览栏原生镜像（App）：入 {on, l, t, r, b, vw, vh}，网页层下面那块镜像视图按 #pvArt 矩形落位/收起" },
+    { "name": "pvrect", "callers": ["js"], "note": "预览栏原生镜像（App）：入 {on, l, t, r, b, vw, vh}，网页层下面那块镜像视图按 #pvArt 矩形落位/收起；Windows 走 DWM 缩略图（view_win.rs），回 ok:false 时网页不挂 pv-native、不留透明洞" },
     { "name": "logo", "callers": ["legacy"], "note": "台标原生 op 已退役（改网页叠加）；保留 Err 以暴露误用" }
   ],
   "watchWinOps": [
