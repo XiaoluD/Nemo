@@ -381,15 +381,21 @@ function guideOnGridSelect(info) {
 /* 行渲染完成（85 通过 egHooks.onRows 通知）：计数、上限提示、选中恢复/首播自动选中 */
 function guideAfterRows() {
   if (!guideRootEl || guideRootEl.hidden) return;
-  const counts = (typeof egGuideCounts === 'function') ? egGuideCounts() : { total: 0, shown: 0 };
+  const counts = (typeof egGuideCounts === 'function') ? egGuideCounts() : { channels: 0, total: 0, shown: 0 };
   const cat = EG.guideCat || 'all';
   const cnt = $('gCatCount');
-  if (cnt) cnt.textContent = cat === 'all' ? ('共 ' + counts.total + ' 个频道') : ('「' + cat + '」· ' + counts.total + ' 个频道');
+  /* 2026-12-29 口径：「共 N 个频道」= 该分类聚合后的频道数（与侧栏分类下拉一致）；有节目单的另报一个数。
+     没有 EPG（或该分类暂无节目单）时只报频道数，不报「· 0 个有节目单」。 */
+  if (cnt) {
+    let s = (cat === 'all' ? '共 ' : '「' + cat + '」· ') + counts.channels + ' 个频道';
+    if (counts.total > 0) s += ' · ' + counts.total + ' 个有节目单';
+    cnt.textContent = s;
+  }
   const cap = $('gCapNote');
   if (cap) {
     const over = counts.total > counts.shown;
     cap.hidden = !over;
-    cap.textContent = over ? ('仅显示前 ' + counts.shown + ' 个有节目表的频道（共 ' + counts.total + ' 个）') : '';
+    cap.textContent = over ? ('仅显示前 ' + counts.shown + ' 个有节目单的频道（共 ' + counts.total + ' 个）') : '';
   }
   guideSyncHead();
   if (guideSel) {

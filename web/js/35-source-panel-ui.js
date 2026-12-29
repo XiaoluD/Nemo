@@ -42,7 +42,8 @@ function renderSourceList() {
     if (s.enabled === false) {
       meta.textContent = '已停用 · 重新打开后参与聚合';
     } else {
-      const n = s.channelCount ? s.channelCount + ' 个频道' : '待加载';
+      // 2026-12-29 口径：channelCount 是源内 #EXTINF 行数（线路数），不是去重后的频道数
+      const n = s.channelCount ? s.channelCount + ' 条线路' : '待加载';
       meta.textContent = n + (s.url ? ' · 支持一键更新' : ' · 仅本地文件');
     }
     main.append(nm, meta);

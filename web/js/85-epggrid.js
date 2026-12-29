@@ -106,17 +106,21 @@ function closeEpgGrid() {
   EG.seq++;
 }
 
-/* 分类下有节目表的频道总数（工作区计数用；与 egCollectRows 同一套「有 EPG 才算」口径） */
+/* 分类下的频道总数与有节目单的频道数（工作区计数用；「有节目单」与 egCollectRows 同一套「有 EPG 才算」口径）。
+ * channels = 该分类聚合后的频道数（与侧栏分类下拉一致），total = 其中有节目单的个数 ——
+ * 2026-12-29 口径：头部同时显示两个数，避免「共 79 个频道」和侧栏 97 对不上。 */
 function egGuideCounts() {
-  if (!state.epg) return { total: 0, shown: 0 };
   const cat = EG.guideCat || 'all';
   let total = 0;
+  let channels = 0;
   for (const a of state.aggregated) {
     if (cat !== 'all' && a.cat !== cat) continue;
+    channels += 1;
+    if (!state.epg) continue;
     const pick = pickDefaultItem(a);
     if (epgListFor(pick.ch).length) total += 1;
   }
-  return { total, shown: Math.min(total, EG_MAX_ROWS) };
+  return { channels, total, shown: Math.min(total, EG_MAX_ROWS) };
 }
 
 /* 收集频道行：工作区按 EG.guideCat（'all' 或 CATS 之一）筛，与侧栏 activeCat/收藏过滤无关；

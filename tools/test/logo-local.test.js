@@ -67,7 +67,7 @@ test('台标素材：卫视去文字 256 方形；央视频/剧场/国学保持�
   assert.strictEqual(origCount, 25, '原版整幅应为 25 个：央视频 21 + 3 剧场 + 国学频道');
 });
 
-test('内置清单 99 个频道全部能落到随包台标（按 URL 或按频道名）', () => {
+test('内置清单 134 条线路（去重 97 个频道）全部能落到随包台标（按 URL 或按频道名）', () => {
   const m3u = fs.readFileSync(path.join(ROOT, 'web', 'playlists', 'nemo.m3u'), 'utf8');
   const entries = m3u.split(/\r?\n/).filter((l) => l.startsWith('#EXTINF'))
     .map((l) => ({
@@ -75,7 +75,7 @@ test('内置清单 99 个频道全部能落到随包台标（按 URL 或按频�
       name: l.slice(l.lastIndexOf(',') + 1).trim(),
     }))
     .filter((e) => e.name);
-  assert.strictEqual(entries.length, 134, 'nemo.m3u 应有 134 条（99 个频道：海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 35 + 地方台 34；不含已删除的东方卫视测试信号线路 155）');
+  assert.strictEqual(entries.length, 134, 'nemo.m3u 应有 134 条线路 / 去重后 97 个频道（海外 6（CGTN 六语 + 纪录，与央视频同名合并）+ 央视频 24 + 卫视 33（4K 频点并入同名台）+ 地方台 34；不含已删除的东方卫视测试信号线路 155）');
   for (const e of entries) {
     const loc = (e.logo && ink.localLogo(e.logo)) || ink.localLogoForName(e.name);
     assert.match(loc, /^\.\/logo\/tv\//, `${e.name} 没有随包台标（logo=${e.logo || '无'}）`);
