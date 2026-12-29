@@ -94,7 +94,8 @@
     <button id="hqBtn" class="ctl" title="画质增强：关 → 标准 → 锐化（点击切换）" aria-label="画质增强" aria-pressed="false">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M3.6 8h6.6M14.4 8h6M3.6 16h8.4M17.4 16h3"/><circle cx="12" cy="8" r="2.3" fill="currentColor" stroke="none"/><circle cx="15" cy="16" r="2.3" fill="currentColor" stroke="none"/></svg>
     </button>
-    <button id="pipBtn" class="ctl" title="画中画：悬浮小窗边看边干活（⇧⌘P）" aria-label="画中画">
+    <!-- title 里的键帽不写死：启动后 ktHelpEnhanceTitles()（19z-cinema-help.js）会按端用 kbd() 重写（Windows = Shift+Ctrl+P） -->
+    <button id="pipBtn" class="ctl" title="画中画：悬浮小窗边看边干活" aria-label="画中画">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="4.4" width="18.8" height="15.2" rx="2.6"/><rect x="12" y="12" width="7" height="5" rx="1.2" fill="currentColor" stroke="none"/></svg>
     </button>
     <button id="fullscreen" class="ctl" title="全屏 / 退出全屏（F）" aria-label="全屏">

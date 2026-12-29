@@ -142,7 +142,23 @@
    "id": "",
    "cls": "settings-view-hint",
    "hidden": false,
-   "text": "点齿轮或按 ⌘, 进来，Esc 回播放 · 改动即时生效并保存"
+   "text": "点齿轮或按 进来，Esc 回播放 · 改动即时生效并保存"
+  },
+  {
+   "depth": 4,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
+   "text": "⌘,"
+  },
+  {
+   "depth": 4,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl+,"
   },
   {
    "depth": 2,
@@ -486,7 +502,23 @@
    "id": "",
    "cls": "pane-desc",
    "hidden": false,
-   "text": "配色与明暗是两条独立轴：配色决定色相冷暖，明暗决定底色深浅；Dock 图标在浅色 / 深色下各选各的（都有 8 个可选）。"
+   "text": "配色与明暗是两条独立轴：配色决定色相冷暖，明暗决定底色深浅；在浅色 / 深色下各选各的（都有 8 个可选）。"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
+   "text": "Dock 图标"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "任务栏图标"
   },
   {
    "depth": 6,
@@ -510,7 +542,23 @@
    "id": "",
    "cls": "scope-chip",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 8,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "Dock 图标"
+  },
+  {
+   "depth": 8,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "任务栏图标"
   },
   {
    "depth": 7,
@@ -990,7 +1038,23 @@
    "id": "",
    "cls": "adv-sub",
    "hidden": false,
-   "text": "Dock 图标（8 个图标，浅色 / 深色各选一个）"
+   "text": "（8 个图标，浅色 / 深色各选一个）"
+  },
+  {
+   "depth": 8,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
+   "text": "Dock 图标"
+  },
+  {
+   "depth": 8,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "任务栏图标"
   },
   {
    "depth": 7,
@@ -1030,7 +1094,7 @@
    "id": "",
    "cls": "",
    "hidden": false,
-   "text": "浅色界面下 Dock 显示的图标，8 个里任选一个（默认「满屏大鱼 · 浅色」：20 浅水气泡 + 左上柔光）"
+   "text": "浅色界面下 Dock / 任务栏显示的图标，8 个里任选一个（默认「满屏大鱼 · 浅色」：20 浅水气泡 + 左上柔光）"
   },
   {
    "depth": 8,
@@ -1230,7 +1294,7 @@
    "id": "",
    "cls": "",
    "hidden": false,
-   "text": "深色界面下 Dock 显示的图标，8 个里任选一个（默认「满屏大鱼 · 深色」：03 松石墨绿 + 左上柔光）"
+   "text": "深色界面下 Dock / 任务栏显示的图标，8 个里任选一个（默认「满屏大鱼 · 深色」：03 松石墨绿 + 左上柔光）"
   },
   {
    "depth": 8,
@@ -3574,7 +3638,23 @@
    "id": "",
    "cls": "pane-desc",
    "hidden": false,
-   "text": "原先塞在通用页底部的整张键位表独立成页；开关只管网页层，⌘ 系列由系统菜单栏接管。"
+   "text": "原先塞在通用页底部的整张键位表独立成页；开关只管网页层，。"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
+   "text": "⌘ 系列由系统菜单栏接管"
+  },
+  {
+   "depth": 7,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl 组合键由系统菜单接管"
   },
   {
    "depth": 6,
@@ -3622,7 +3702,23 @@
    "id": "",
    "cls": "",
    "hidden": false,
-   "text": "输入框聚焦时不生效，不影响打字和搜索；⌘ 系列不受此开关影响"
+   "text": "输入框聚焦时不生效，不影响打字和搜索；不受此开关影响"
+  },
+  {
+   "depth": 9,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
+   "text": "⌘ 系列"
+  },
+  {
+   "depth": 9,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl 组合键"
   },
   {
    "depth": 7,
@@ -3782,7 +3878,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⌘P"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl+P"
   },
   {
    "depth": 8,
@@ -3854,7 +3966,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⌘="
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl+="
   },
   {
    "depth": 10,
@@ -3862,7 +3990,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⌘-"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl+-"
   },
   {
    "depth": 8,
@@ -4094,7 +4238,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⌘F"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Ctrl+F"
   },
   {
    "depth": 8,
@@ -4126,7 +4286,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘P"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+P"
   },
   {
    "depth": 8,
@@ -4158,7 +4334,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘D"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+D"
   },
   {
    "depth": 8,
@@ -4190,7 +4382,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘T"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+T"
   },
   {
    "depth": 8,
@@ -4222,7 +4430,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘A"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+A"
   },
   {
    "depth": 8,
@@ -4254,7 +4478,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘W"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+W"
   },
   {
    "depth": 8,
@@ -4286,7 +4526,23 @@
    "id": "",
    "cls": "kbd",
    "hidden": false,
+   "text": ""
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-mac",
+   "hidden": false,
    "text": "⇧⌘G"
+  },
+  {
+   "depth": 11,
+   "tag": "span",
+   "id": "",
+   "cls": "k-win",
+   "hidden": false,
+   "text": "Shift+Ctrl+G"
   },
   {
    "depth": 4,

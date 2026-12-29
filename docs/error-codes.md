@@ -174,9 +174,9 @@
 
 | code | 子域 | 触发条件（代码锚点） | 级别 | 用户可见文案 | 恢复动作 | 可重试 | 上报 | event |
 |------|------|--------------------|------|-------------|---------|:---:|:---:|-------|
-| NEMO-WIN-901 | 全屏 | `set_fullscreen` 失败（`bridge.rs:136`「切换全屏失败」）；键盘全屏失败（`hotkeys.rs:327`） | ERROR | 切换到全屏没有成功 | 重试 · 用系统绿灯按钮 | ✅（一次） | 是 | `win.fs.failed` |
+| NEMO-WIN-901 | 全屏 | `set_fullscreen` 失败（`bridge.rs:136`「切换全屏失败」）；键盘全屏失败（`hotkeys.rs:327`） | ERROR | 切换到全屏没有成功 | 重试 · 用窗口的全屏 / 最大化按钮 | ✅（一次） | 是 | `win.fs.failed` |
 | NEMO-WIN-902 | 窗口记忆 | `setFrameAutosaveName("NemoMainWindow")` 返回未启用（`hotkeys.rs:298-310`；smoke 断言 `[window] … → 已启用`） | WARN | 窗口位置和大小不会被记住 | 无 | ❌ | 是 | `win.autosave.disabled` |
-| NEMO-WIN-903 | 键盘兜底 | 拿不到 NSWindow，键盘监视器没装上（`hotkeys.rs:163`「键盘兜底未装」） | ERROR | 快捷键（⌘ 表）可能不生效 | 重启应用 · 菜单仍可用 | ❌ | 是 | `hotkey.fallback.missing` |
+| NEMO-WIN-903 | 键盘兜底 | 拿不到 NSWindow，键盘监视器没装上（`hotkeys.rs:163`「键盘兜底未装」） | ERROR | 快捷键可能不生效 | 重启应用 · 菜单仍可用 | ❌ | 是 | `hotkey.fallback.missing` |
 | NEMO-WIN-904 | 画中画 | `contentView` 缺失（`bridge.rs:720`）/ 非 macOS 内嵌（`bridge.rs:788`） | WARN | 画中画当前不可用 | 无 | ❌ | 是 | `pip.unavailable` |
 | NEMO-WIN-905 | 一起看 | `watch-win open` 缺 url（`bridge.rs:819`）、会议窗材质未生效（`bridge.rs:900`） | WARN | 一起看房间没能打开 | 重试 | ✅ | 是 | `watch.open.failed` |
 | NEMO-WIN-906 | 外部播放器 | 找不到 IINA / VLC / Infuse（`bridge.rs:1105`） | WARN | 本机没装 IINA / VLC / Infuse | 安装播放器 · 无 | ❌ | 否 | `open.no_player` |

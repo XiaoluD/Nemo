@@ -57,6 +57,8 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
 const IS_MAC = /Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints === 0;
 if (IS_MAC) document.body.classList.add('mac');
+// IS_WIN 在 00-core.js（比本文件先加载）—— 这里只按它挂 body.win 给样式层用
+if (IS_WIN) document.body.classList.add('win');
 if (IS_TOUCH) document.body.classList.add('touch');
 if (IS_IOS) document.body.classList.add('ios');
 

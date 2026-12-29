@@ -792,6 +792,7 @@ F 面板 + 左列淡底），用户选 **B**。★ 必须并排 17px —— 原�
 
 **① 设置面板：左侧分类栏 + 六页**（860 宽 / 82vh / `overflow:hidden`）。`nav#setNav` 172px，
 六颗 `[data-stab]`（通用 / 外观 / 播放 / 录制 / 连接 / 关于），右侧 `.settings-body` 688px 自己滚。
+> 历史记录（12-12 十改当时）。2026-12-16 SET-V2 重划后为 **2 组 7 项**：日常 5（外观 / 播放与频道 / 录制与预约 / 智能 / 快捷键）+ 系统 2（数据与更新 / 关于）。
 切换只走 `showSettingsTab(id)`：切 `hidden` + 同步 `.on` 与 `aria-selected` + 滚回顶部，
 找不到对应页时不改状态。**导航键刻意不放图标** —— bundle 排在所有 `js/` 之前，静态模板首帧
 `icon()` 不存在，而导航栏没有第二次渲染机会（页脚那组能放，是因为它去掉了 `v-once`）。
@@ -824,7 +825,7 @@ AI / 设置键变成两个空方块（不报错）。`stage.js` 跨面比对 AI 
 |---|---|
 | 单测 | **78/78**，0 fail |
 | `RUN-ALL` | **OK**（`rail-manage` 36 → **37 条**、`topbar` 18 条、`drawers-shape` **22 条**、`buttons` 7 条、`focus-ring --deep` 114 个可聚焦元素） |
-| 设置面板几何 | 860 × 496；nav 172、body 688；六颗分类键 32px 高、间距 2、无内容溢出（六页 `scroll.sh === scroll.ch`） |
+| 设置面板几何 | 860 × 496；nav 172、body 688；六颗分类键 32px 高、间距 2、无内容溢出（六页 `scroll.sh === scroll.ch`）——**12-12 十改当时的数据；SET-V2 后为 7 项** |
 | 侧栏三键 | 183 / 219 / 255（各 32、间距 4、右缘 **287** = 300 − 1 − 12）；搜索框 x12 w275 y185；`#updSourcesBtn` 24×24 落在「频道」行头 |
 | `headerrects` | **5** 个可见控件（2 顶栏按钮 + 侧栏头顶 3 键） |
 | 基线重采 4 份 | `topbar-style` 42 → **18** 元素（搜索/预约/录制/AI 键全搬走 + `padding 0 12 0 18 → 0 18` 是修左右不对称的真 bug）；`face-style-rail` 414 → **439**（新增 27 全是提醒键 + 搜索框 + AI 键的节点，消失 2 是旧页脚两枚裸 `svg` 换成 `svg.ico`）；`face-style-drawers` settings 182 → **221**（新增 39、消失 **0**、非几何属性变化 **0**）+ 新增 `notifyBook` 81 / `notifyRec` 76 两步；`responsive` 锚点 13 → **15**（`.rail-search` / `.rail-notify` / `.rail-title-sub`），差异 5 类全部可归因 |

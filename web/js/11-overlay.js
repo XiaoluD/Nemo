@@ -107,7 +107,7 @@ function ovEnsurePipNotice() {
     '<rect x="12.5" y="12" width="6.5" height="5" rx="1.2" fill="currentColor" stroke="none"/>' +
     '</svg></div>' +
     '<div class="pn-title">画面在画中画小窗</div>' +
-    '<div class="pn-sub">小窗可拖动 · ⇧⌘P 或 Esc 返回</div>';
+    '<div class="pn-sub">小窗可拖动 · ' + kbd('⇧⌘P') + ' 或 Esc 返回</div>';
   host.appendChild(el);
   return el;
 }
