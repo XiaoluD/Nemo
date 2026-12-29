@@ -24,7 +24,7 @@
   <img src="docs/shots/main.png" width="880" alt="小丑鱼主界面：左侧频道栏 + 正在播放的画面">
 </p>
 
-小丑鱼（Nemo）是一个开箱即用的桌面直播客户端：内嵌 libmpv 播放内核，HLS / FLV / RTMP / MPEG-TS 直连源站，不套浏览器、不挂广告。2.0 起外壳迁移到 Tauri 2（Rust + 系统 WebView），冷启动通常 1–2 秒，安装包约 40 MB。个人使用免费，**禁止商用**。
+小丑鱼（Nemo）是一个开箱即用的桌面直播客户端：内嵌 libmpv 播放内核，HLS / FLV / RTMP / MPEG-TS 直连源站，内置「小丑鱼精选」134 条线路 / 去重后 97 个频道，不套浏览器、不挂广告。2.0 起外壳迁移到 Tauri 2（Rust + 系统 WebView），冷启动通常 1–2 秒，安装包约 40 MB。个人使用免费，**禁止商用**。
 
 **目录** · [特性](#特性) · [截图](#截图) · [安装](#安装) · [快捷键](#快捷键) · [技术栈](#技术栈) · [文档](#文档与开发) · [许可](#许可) · [English](#english)
 
@@ -85,6 +85,7 @@ Windows 版在 `feat/windows` 分支维护，自 v2.1.4 起随 Release 提供 `n
 - **外壳**：Tauri 2（Rust）+ 系统 WebView，透明网页层下方垫原生 mpv 视图
 - **内核**：libmpv（GL GPU 优先，软件渲染回退）
 - **界面**：经典 JavaScript（`web/`，零运行时依赖）+ Vue 主题源（`web-next/`，构建产物 vendor 进仓库）
+- **内置源**：小丑鱼精选 134 条线路 / 去重后 97 个频道；央视频投屏 worker（`web/cast/worker.py`）+ 本地中继，长江云线路由原生按主机下发 Referer
 - **更新**：阿里云 OSS 版本清单 + SHA-256 校验
 
 ## 文档与开发

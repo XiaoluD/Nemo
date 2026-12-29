@@ -122,13 +122,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       && JSON.stringify(head.optT.slice(1).slice().sort()) === JSON.stringify(setup.cats.slice().sort()),
     '分类下拉 = 全部频道 + 清单里真实存在的分类（不列写死的空分类）',
     head.optCount + ' 项：' + head.optT.join(' / '));
-  ok(head.cat === 'all' && /^共 \d+ 个频道$/.test(head.count), '默认「全部频道」并显示计数', head.count);
+  ok(head.cat === 'all' && /^共 \d+ 个频道 · \d+ 个有节目单$/.test(head.count), '默认「全部频道」并显示计数（频道数 · 有节目单数）', head.count);
   ok(/^\d+月\d+日 周[日一二三四五六]$/.test(head.date) && head.day === '今天' && head.zoom === '缩放：粗',
     '头部日期/今天/缩放文案', `${head.date} · ${head.day} · ${head.zoom}`);
   ok(head.aiPressed === 'true' && head.aiOn === true, 'AI 栏开关默认展开');
   ok(head.rows === Math.min(60, setup.total) && head.blocks > 0, '网格行数 = min(60, 有节目表频道数)', `${head.rows} 行 / ${head.blocks} 块`);
   ok(head.nowBlocks > 0 && head.selected === 1, '打开即选中首播节目（≥1 档正在播，选中恰好 1 块）', `now=${head.nowBlocks} sel=${head.selected}`);
-  ok(head.capHidden === !head.capNote && (!head.capNote || /仅显示前 60 个有节目表的频道（共 \d+ 个）/.test(head.capText)),
+  ok(head.capHidden === !head.capNote && (!head.capNote || /仅显示前 60 个有节目单的频道（共 \d+ 个）/.test(head.capText)),
     '>60 行时显示上限提示，否则隐藏', head.capNote ? head.capText : 'hidden');
   ok(Math.abs(head.aiWidth - 372) <= 1 && head.rootW <= 1440, '1440 宽下 AI 栏 372px、工作区不超视口', `${head.aiWidth}px / root ${head.rootW}px`);
 
@@ -223,7 +223,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     };
   }, setup.present);
   ok(catRes.rows > 0 && catRes.blocks > 0 && catRes.wrong === 0, `分类「${setup.present}」下只显示该分类节目块`, `${catRes.blocks} 块，越界 ${catRes.wrong}`);
-  ok(catRes.count === `「${setup.present}」· ${catRes.rows} 个频道`, '分类计数改为「「X」· N 个频道」', catRes.count);
+  const catCountM = /^「(.+?)」· (\d+) 个频道 · (\d+) 个有节目单$/.exec(catRes.count) || [];
+  ok(catCountM[1] === setup.present && Number(catCountM[2]) >= catRes.rows && Number(catCountM[3]) === catRes.rows,
+    '分类计数 = 「「X」· 该分类频道数 个频道 · 有节目单数 个有节目单」', catRes.count);
   ok(catRes.sx === catRes.before[0] && catRes.sy === catRes.before[1], '切换分类保留滚动位置', `${catRes.before.join(',')} → ${catRes.sx},${catRes.sy}`);
   if (catRes.stillSelectedAcrossCat) {
     ok(catRes.selAfter === true && catRes.barVisible === true && catRes.barWarn === false, '同分类内选中保持（网格高亮 + 选中条）');
@@ -255,7 +257,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(catsRes.out.length === setup.cats.length && catsRes.out.every((r) => r[1] > 0 && !r[2]),
     '下拉里每个分类都有频道、不出现空分类（空态三件套不可从下拉触发）',
     catsRes.out.map((r) => r[0] + ':' + r[1]).join(' · '));
-  ok(catsRes.all > 0 && catsRes.cur === 'all' && /^共 \d+ 个频道$/.test(catsRes.count),
+  ok(catsRes.all > 0 && catsRes.cur === 'all' && /^共 \d+ 个频道 · \d+ 个有节目单$/.test(catsRes.count),
     '切回「全部频道」恢复整张网格', `${catsRes.all} 行 · ${catsRes.count}`);
 
   // ---------- 4. 缩放 / 翻日 / 现在 ----------

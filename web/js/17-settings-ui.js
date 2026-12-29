@@ -125,12 +125,22 @@ function pushDockTheme() {
   const artDark = m ? m[2] === 'dark' : themeDark;   // 选的是深色图稿还是浅色图稿
   const key = (themeDark ? 'tD' : 'tL') + pick + (artDark ? 'aD' : 'aL');
   if (dockThemeApplied === key) return;
-  dockThemeApplied = key;
-  // 纯网页 / Windows 没有 Dock 图标，也没有 nativeBridge，直接跳过
+  /* 2026-12-29：只有纯网页 / PWA（没有 nativeBridge）才跳过 —— 跳过时**不记** dockThemeApplied，
+     桥就绪后再调还能生效。Windows 桌面版有桥、也走这条逻辑：feat/windows 的 bridge.rs
+     "theme" → win_icon::apply（任务栏 / Alt-Tab / 标题栏 / 托盘图标），不是「Windows 没有 Dock」。
+     原先这里写「Windows 没有 Dock 图标，也没有 nativeBridge」是错的（Windows 有桥）。 */
   if (typeof nativeBridge === 'undefined' || !nativeBridge) return;
+  dockThemeApplied = key;
   try {
     nativeBridge.postMessage({ action: 'theme', dark: artDark, pick }).catch(() => {});
   } catch (e) {}
+}
+
+/* 应用图标切换后的「已生效」提示：按端与桥实况取词。
+ * 纯网页 / PWA 没有 nativeBridge（pushDockTheme 直接 return），旧文案仍报「已生效」是假成功。 */
+function dockIconToast() {
+  if (typeof nativeBridge === 'undefined' || !nativeBridge) return '已保存：仅桌面应用能更换应用图标';
+  return IS_WIN ? '已生效：任务栏图标已更新' : '已生效：Dock 图标已更新';
 }
 
 /* 设置→外观「应用图标」两行（#setAppIconLight / #setAppIconDark）的缩略图：
@@ -294,8 +304,10 @@ const SETTING_LIVE = {
   skin: { el: 'setSkin', text: () => '已生效：整个应用已切换' },
   layout: { el: 'setLayout', text: () => '已生效：整个应用已切换' },
   density: { el: 'setDensity', text: () => '已生效：左侧频道栏密度已切换' },
-  appIconLight: { el: 'setAppIconLight', text: () => '已生效：Dock 图标已更新' },
-  appIconDark: { el: 'setAppIconDark', text: () => '已生效：Dock 图标已更新' },
+  /* 2026-12-29：图标 toast 按端与桥实况报 —— 纯网页 / PWA 没有 nativeBridge，pushDockTheme 提前
+     return 什么都没做，旧文案仍报「已生效」是假成功；macOS 叫 Dock、Windows 叫任务栏。 */
+  appIconLight: { el: 'setAppIconLight', text: () => dockIconToast() },
+  appIconDark: { el: 'setAppIconDark', text: () => dockIconToast() },
   hwdec: { el: 'setHwdec', text: () => '已生效：播放器解码已应用' },
   hq: { el: 'setHq', text: () => '已生效：播放画质已应用' },
   hotkeys: { el: 'setHotkeys', text: (v) => v ? '已生效：快捷键已启用' : '已生效：快捷键已停用' },
@@ -346,10 +358,13 @@ function markSettingsApplied(patch) {
   });
 }
 
-/* ---------- 设置面板的分类切换（2026-12-12 十改） ----------
- * 左侧六个分类（通用 / 外观 / 播放 / 录制 / 连接 / 关于）与右侧六块 .spane 一一对应。
+/* ---------- 设置面板的分类切换（2026-12-12 十改；2026-12-16 SET-V2 重划为 7 类） ----------
+ * 现状（2026-12-29 核对）：左侧 2 组 7 项 —— 日常 5（外观 / 播放与频道 / 录制与预约 / 智能 / 快捷键）
+ * + 系统 2（数据与更新 / 关于），与右侧 7 块 .spane 一一对应。12-12 十改当时的「六个分类
+ * （通用 / 外观 / 播放 / 录制 / 连接 / 关于）」已在 SET-V2 拆散：通用 → 播放与频道 / 快捷键 / 数据与更新，
+ * 连接 → 智能，录制 → 录制与预约，另加 外观 / 关于。
  * 用 data 属性配、不用 id 配：id 那一列已经被旧代码占满了（#setTheme / #srcList …），
- * 再加六个 id 只是多六个要维护的标识符；data-stab / data-spane 一眼能看出是同一套。
+ * 再加 7 个 id 只是多 7 个要维护的标识符；data-stab / data-spane 一眼能看出是同一套。
  *
  * 切换只做两件事：翻 .on（导航）与 hidden（内容）。**不碰任何控件状态** ——
  * 那些是 syncSettingsUI() 的活，两处都管就会互相抹。

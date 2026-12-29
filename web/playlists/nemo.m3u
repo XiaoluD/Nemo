@@ -1,5 +1,5 @@
 #EXTM3U x-tvg-url="https://fastly.jsdelivr.net/gh/fanmingming/live@master/e.xml http://epg.51zmt.top:8000/e.xml https://peterhchina.github.io/iptv/EPG.xml"
-# 小丑鱼 · 精选默认源（99 个频道 / 134 条线路）
+# 小丑鱼 · 精选默认源（134 条线路 / 去重后 97 个频道）
 # 2026-12-24 上午（三）：地方台在荆州垄上之后再加两台（同走 cjyun Referer）——
 #   ①松滋综合（长江云官方签名 720p25，s10194-songzi-tv1，参考江汉风/网友同批 key，有效期到 2026-12-31 23:59:59）；
 #   ②公安慢直播（gongan-live21.cjyun.org/10088/s10088-gatv3.m3u8，1080p30 景区摄像头画面，不是公安综合频道——

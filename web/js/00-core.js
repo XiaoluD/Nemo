@@ -12,6 +12,18 @@
 
 const $ = (id) => document.getElementById(id);
 
+/* ---------- 平台判定与快捷键键帽（2026-12-29） ----------
+ * Windows 键盘没有 ⌘ / ⇧，系统菜单加速键是 CmdOrCtrl → Ctrl（feat/windows menu.rs）；
+ * 旧文案直接写死「⌘F / ⇧⌘P / ⌘,」在 Windows 上是错的。
+ * 所有**由脚本生成的**键帽文字（toast / title / 键位表 / tooltip）一律过 kbd()：
+ *   kbd('⇧⌘P') → macOS '⇧⌘P'；Windows 'Shift+Ctrl+P'（先 ⇧ 后 ⌘，否则会拼成 Shift+Ctrl+ 乱序）
+ * 模板里的静态文案走 CSS 成对类（.k-mac / .k-win，见 theme.css），不引响应式数据。
+ * body.win 由 03-bridge.js 按这里的 IS_WIN 挂上，样式层要分端时用 body.win 选择器。 */
+const IS_WIN = /Windows/i.test(navigator.userAgent || '');
+function kbd(s) {
+  return IS_WIN ? String(s).replace(/⇧/g, 'Shift+').replace(/⌘/g, 'Ctrl+') : s;
+}
+
 /* ---------- 线性图标表（2026-12-11 图标选型） ----------
  *
  * 原先界面上的"图标"有 21 处是字符：符号字形（★ ✕ ✓ ● ↺ ▶ ⏸ ■ ⇤ ⇥ ✦ ☰ ↻ ✗）与
@@ -187,9 +199,9 @@ const KT_SHORTCUTS = [
     ['全屏', 'F'], ['重试', 'R']
   ]},
   { group: '频道', keys: [
-    ['上 / 下一台', '↑ ↓'], ['数字跳台', '1-9'], ['节目单', 'E'], ['搜索频道', '⌘F']
+    ['上 / 下一台', '↑ ↓'], ['数字跳台', '1-9'], ['节目单', 'E'], ['搜索频道', kbd('⌘F')]
   ]},
-  { group: '窗口', keys: [['画中画', '⇧⌘P']] }
+  { group: '窗口', keys: [['画中画', kbd('⇧⌘P')]] }
 ];
 /* 空状态说明书只放「找台 + 重试」4 个核心键，其余空态下无意义或属进阶 */
 const KT_EMPTY_KEYS = [

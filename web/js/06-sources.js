@@ -119,7 +119,7 @@ async function loadAllSourcesOnce() {
   const totalLines = results.reduce((n, r) => n + r.channels.length, 0);
   const byName = new Map();
   for (const { src, channels } of results) {
-    src.channelCount = channels.length;   // 源管理面板显示源内行数，与去重无关
+    src.channelCount = channels.length;   // 源管理面板显示源内线路数（#EXTINF 行数），与去重后的频道数无关
     for (const ch of channels) {
       const k = normName(ch.name);
       if (!k) continue;
@@ -147,8 +147,8 @@ async function loadAllSourcesOnce() {
     }
   }
 
-  // 台标本地化（2026-12-15）：内置清单频道的台标共 61 张（2026-12-23 补延边/西藏藏语、地方台 3；21 央视/CGTN/CETV1
-  // + 4 个剧场/国学 + 33 省级卫视；CGTN 系 6 条共用 CGTN.png）已全部随包在 web/logo/tv/。
+  // 台标本地化（2026-12-15）：内置清单频道的台标共 92 张（21 央视/CGTN/CETV1 + 4 个剧场/国学 + 33 省级卫视
+  // + 34 地方台；CGTN 系 6 条共用 CGTN.png）已全部随包在 web/logo/tv/ 与 web/logo/ink/（各 92 个文件）。
   // 远程 jsdelivr 会 301 去 GitHub raw，在
   // WKWebView 里几乎必挂 —— 卫视整列没图标就是这个原因（央视是被上面 premiumLogo 改写
   // 成 raw 直连才侥幸有图）。这里把聚合结果里的远程地址统一改写成随包相对路径：
@@ -157,7 +157,7 @@ async function loadAllSourcesOnce() {
   // logoSrc（Vue 侧）/ window.ktLogoSrc（老 JS 侧）在渲染期按主题换。
   if (typeof ktLocalLogo === 'function') {
     for (const a of state.aggregated) {
-      // ① URL 认得出是随包 61 张之一（fanmingming `/tv/<名>.png` 形态；CCTV 经 premiumLogo 改写后即此）
+      // ① URL 认得出是随包 92 张之一（fanmingming `/tv/<名>.png` 形态；CCTV 经 premiumLogo 改写后即此）
       const uLoc = a.logo && ktLocalLogo(a.logo);
       if (uLoc) {
         a.logo = uLoc;

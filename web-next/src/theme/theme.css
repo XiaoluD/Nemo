@@ -749,6 +749,10 @@ html[data-theme='dark'] .sources .src:hover { background: var(--color-surface-2)
 }
 .cat-sel:hover { background: var(--color-surface-2); border-color: var(--color-line-strong); }
 html[data-theme='dark'] .cat-sel { color-scheme: dark; }
+/* 2026-12-29：深色弹层覆盖**全应用原生 select**。原先只有 .cat-sel 一行 →
+   节目指南分类、AI 模型、预约/录制规则等 7 个 select 在深色主题下弹层仍是系统白菜单
+   （option 的 CSS 在 WKWebView / WebView2 上不生效，只有 color-scheme 管用）。 */
+html[data-theme='dark'] select { color-scheme: dark; }
 .cat-sel option { background: var(--color-surface); color: var(--color-ink); }
 .sel-caret {
   position: absolute;
@@ -2559,7 +2563,9 @@ html[data-theme='dark'] {
      内容高 605（网页版没有源，只有 209 —— 按网页版定尺寸会在真机上少 23px 露滚动条），
      加上 58 的面板头 = 663；取 680 让六页都不滚、底边也不再动。
      `min(680px, 82vh)` 的第二项是给「App 最小窗口 900×600」兜底：那一档 82vh = 492，
-     面板收到 492 后由 .settings-body 自己滚（分类栏固定不动）。源特别多时同理。 */
+     面板收到 492 后由 .settings-body 自己滚（分类栏固定不动）。源特别多时同理。
+     注（2026-12-29）：上面「六个分页 / 六页」是 12-12 十改时的 6 页数据；12-16 SET-V2 重划后
+     是 2 组 7 页（日常 5 + 系统 2），680 是否仍够高未重新量过。 */
   height: min(680px, 82vh);
   max-height: none;
 }
@@ -2615,7 +2621,7 @@ html[data-theme='dark'] {
 .settings-tabbed .settings-body {
   flex: 1;
   min-width: 0;
-  display: block;              /* 覆盖 .settings-body 的 flex+gap：这里的两层是「六个分类」 */
+  display: block;              /* 覆盖 .settings-body 的 flex+gap：这里的两层是「7 个分类」（SET-V2：日常 5 + 系统 2） */
   overflow-y: auto;
   padding: 6px 20px 20px;      /* 与 .set-nav 的上内衬对齐：两列的第一项同一条水平线 */
   scroll-padding: 6px;
@@ -6499,6 +6505,13 @@ details.adv .settings-section { border: 0; border-top: 1px solid var(--color-lin
   font-weight: 600;
   color: var(--color-ink);
 }
+
+/* 2026-12-29：模板里的平台文案切换（Windows 键帽 Ctrl / Shift+Ctrl、任务栏、菜单）。
+   设置与播放模板必须全静态（抽屉结构快照 + 旧代码按 id 命令式写入，不能挂响应式数据），
+   所以成对写两套 span，由 body.win（03-bridge.js 按 UA 挂）决定显隐；macOS / 未识别平台默认显示 .k-mac。 */
+.k-win { display: none; }
+body.win .k-win { display: inline; }
+body.win .k-mac { display: none; }
 
 /* 每项重置：控件右侧一颗 ↺（SVG），改过的行常驻可见并挂绿边 */
 .row-ctl-wrap { display: inline-flex; align-items: center; gap: 6px; flex: none; }

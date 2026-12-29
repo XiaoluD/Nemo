@@ -51,7 +51,7 @@
         </button>
       </div>
       <span class="set-search-count" id="setSearchCount" hidden></span>
-      <span class="settings-view-hint">点齿轮或按 ⌘, 进来，Esc 回播放 · 改动即时生效并保存</span>
+      <span class="settings-view-hint">点齿轮或按 <span class="k-mac">⌘,</span><span class="k-win">Ctrl+,</span> 进来，Esc 回播放 · 改动即时生效并保存</span>
     </div>
 
     <div class="set-shell">
@@ -96,9 +96,9 @@
         <div class="spane" data-spane="appearance">
           <div class="pane-head">
             <div class="pane-title">外观</div>
-            <div class="pane-desc">配色与明暗是两条独立轴：配色决定色相冷暖，明暗决定底色深浅；Dock 图标在浅色 / 深色下各选各的（都有 8 个可选）。</div>
+            <div class="pane-desc">配色与明暗是两条独立轴：配色决定色相冷暖，明暗决定底色深浅；<span class="k-mac">Dock 图标</span><span class="k-win">任务栏图标</span>在浅色 / 深色下各选各的（都有 8 个可选）。</div>
             <div class="pane-chips" aria-label="这一页影响哪里">
-              <span class="scope-chip">影响：整个应用</span><span class="scope-chip">Dock 图标</span><span class="scope-chip">左侧频道栏</span>
+              <span class="scope-chip">影响：整个应用</span><span class="scope-chip"><span class="k-mac">Dock 图标</span><span class="k-win">任务栏图标</span></span><span class="scope-chip">左侧频道栏</span>
             </div>
           </div>
           <div class="settings-section">
@@ -141,12 +141,12 @@
             <summary>
               <span class="adv-car" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
               <span class="adv-t">高级设置</span>
-              <span class="adv-sub">Dock 图标（8 个图标，浅色 / 深色各选一个）</span>
+              <span class="adv-sub"><span class="k-mac">Dock 图标</span><span class="k-win">任务栏图标</span>（8 个图标，浅色 / 深色各选一个）</span>
               <span class="adv-hint">通常不用动</span>
             </summary>
             <div class="settings-section">
               <div class="row">
-                <div class="row-label">应用图标 · 浅色<em>浅色界面下 Dock 显示的图标，8 个里任选一个（默认「满屏大鱼 · 浅色」：20 浅水气泡 + 左上柔光）</em></div>
+                <div class="row-label">应用图标 · 浅色<em>浅色界面下 Dock / 任务栏显示的图标，8 个里任选一个（默认「满屏大鱼 · 浅色」：20 浅水气泡 + 左上柔光）</em></div>
                 <div class="seg icon-seg" id="setAppIconLight">
                   <button type="button" data-v="g0-light" title="经典 · 浅色：18 水波 + 三竖条"><img data-icon="g0-light" alt=""></button>
                   <button type="button" data-v="g0-dark" title="经典 · 深色：A11"><img data-icon="g0-dark" alt=""></button>
@@ -159,7 +159,9 @@
                 </div>
               </div>
               <div class="row">
-                <div class="row-label">应用图标 · 深色<em>深色界面下 Dock 显示的图标，8 个里任选一个（默认「满屏大鱼 · 深色」：03 松石墨绿 + 左上柔光）</em></div>
+                <!-- 这一行夹在 #setAppIconLight 与 #setAppIconDark 之间：logo-local 契约要求这段不许出现 span 标签
+                     （图标按钮只留 img），所以两端措辞写在一起「Dock / 任务栏」，不用 k-mac / k-win 双写 -->
+                <div class="row-label">应用图标 · 深色<em>深色界面下 Dock / 任务栏显示的图标，8 个里任选一个（默认「满屏大鱼 · 深色」：03 松石墨绿 + 左上柔光）</em></div>
                 <div class="seg icon-seg" id="setAppIconDark">
                   <button type="button" data-v="g0-light" title="经典 · 浅色：18 水波 + 三竖条"><img data-icon="g0-light" alt=""></button>
                   <button type="button" data-v="g0-dark" title="经典 · 深色：A11"><img data-icon="g0-dark" alt=""></button>
@@ -439,14 +441,14 @@
         <div class="spane" data-spane="keys" hidden>
           <div class="pane-head">
             <div class="pane-title">快捷键</div>
-            <div class="pane-desc">原先塞在通用页底部的整张键位表独立成页；开关只管网页层，⌘ 系列由系统菜单栏接管。</div>
+            <div class="pane-desc">原先塞在通用页底部的整张键位表独立成页；开关只管网页层，<span class="k-mac">⌘ 系列由系统菜单栏接管</span><span class="k-win">Ctrl 组合键由系统菜单接管</span>。</div>
             <div class="pane-chips" aria-label="这一页影响哪里">
               <span class="scope-chip">影响：整个应用</span>
             </div>
           </div>
           <div class="settings-section">
             <div class="row">
-              <div class="row-label">启用键盘快捷键<em>输入框聚焦时不生效，不影响打字和搜索；⌘ 系列不受此开关影响</em></div>
+              <div class="row-label">启用键盘快捷键<em>输入框聚焦时不生效，不影响打字和搜索；<span class="k-mac">⌘ 系列</span><span class="k-win">Ctrl 组合键</span>不受此开关影响</em></div>
               <button class="switch" id="setHotkeys" role="switch" aria-checked="true"><span></span></button>
             </div>
           </div>
@@ -456,9 +458,9 @@
               <div class="kb-grp">
                 <div class="kb-grp-t">播放</div>
                 <div class="kb-row"><span class="kb-name">暂停 / 继续</span><span class="kb-keys"><span class="kbd">空格</span></span></div>
-                <div class="kb-row"><span class="kb-name">暂停 / 继续（菜单）</span><span class="kb-keys"><span class="kbd">⌘P</span></span></div>
+                <div class="kb-row"><span class="kb-name">暂停 / 继续（菜单）</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⌘P</span><span class="k-win">Ctrl+P</span></span></span></div>
                 <div class="kb-row"><span class="kb-name">音量 ±5</span><span class="kb-keys"><span class="kbd">←</span><span class="kbd">→</span></span></div>
-                <div class="kb-row"><span class="kb-name">音量 ±5（菜单）</span><span class="kb-keys"><span class="kbd">⌘=</span><span class="kbd">⌘-</span></span></div>
+                <div class="kb-row"><span class="kb-name">音量 ±5（菜单）</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⌘=</span><span class="k-win">Ctrl+=</span></span><span class="kbd"><span class="k-mac">⌘-</span><span class="k-win">Ctrl+-</span></span></span></div>
                 <div class="kb-row"><span class="kb-name">静音</span><span class="kb-keys"><span class="kbd">M</span></span></div>
                 <div class="kb-row"><span class="kb-name">全屏</span><span class="kb-keys"><span class="kbd">F</span></span></div>
                 <div class="kb-row"><span class="kb-name">重试</span><span class="kb-keys"><span class="kbd">R</span></span></div>
@@ -467,13 +469,13 @@
                 <div class="kb-grp-t">频道与窗口</div>
                 <div class="kb-row"><span class="kb-name">上 / 下一台</span><span class="kb-keys"><span class="kbd">↑</span><span class="kbd">↓</span></span></div>
                 <div class="kb-row"><span class="kb-name">数字连按切台</span><span class="kb-keys"><span class="kbd">1</span>–<span class="kbd">9</span><span class="kbd">0</span></span></div>
-                <div class="kb-row"><span class="kb-name">查找频道</span><span class="kb-keys"><span class="kbd">⌘F</span></span></div>
-                <div class="kb-row"><span class="kb-name">画中画</span><span class="kb-keys"><span class="kbd">⇧⌘P</span></span></div>
-                <div class="kb-row"><span class="kb-name">收藏当前</span><span class="kb-keys"><span class="kbd">⇧⌘D</span></span></div>
-                <div class="kb-row"><span class="kb-name">录制任务</span><span class="kb-keys"><span class="kbd">⇧⌘T</span></span></div>
-                <div class="kb-row"><span class="kb-name">AI 管家</span><span class="kb-keys"><span class="kbd">⇧⌘A</span></span></div>
-                <div class="kb-row"><span class="kb-name">一起看</span><span class="kb-keys"><span class="kbd">⇧⌘W</span></span></div>
-                <div class="kb-row"><span class="kb-name">节目指南</span><span class="kb-keys"><span class="kbd">⇧⌘G</span></span></div>
+                <div class="kb-row"><span class="kb-name">查找频道</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⌘F</span><span class="k-win">Ctrl+F</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">画中画</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘P</span><span class="k-win">Shift+Ctrl+P</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">收藏当前</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘D</span><span class="k-win">Shift+Ctrl+D</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">录制任务</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘T</span><span class="k-win">Shift+Ctrl+T</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">AI 管家</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘A</span><span class="k-win">Shift+Ctrl+A</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">一起看</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘W</span><span class="k-win">Shift+Ctrl+W</span></span></span></div>
+                <div class="kb-row"><span class="kb-name">节目指南</span><span class="kb-keys"><span class="kbd"><span class="k-mac">⇧⌘G</span><span class="k-win">Shift+Ctrl+G</span></span></span></div>
               </div>
             </div>
           </div>

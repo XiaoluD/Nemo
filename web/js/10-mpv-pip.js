@@ -45,7 +45,7 @@ async function togglePip() {
     // 【2026-12-15 模块化】进入 PiP：暂停几何发布即可。观察器保留，
     // 返回时 resume() 不必重新绑 #screen（Screen.vue 的挂载点一生只建一次）。
     if (typeof VideoGeometry !== 'undefined') VideoGeometry.suspend();
-    toast('已进入画中画 · ⇧⌘P 或双击顶条返回');
+    toast('已进入画中画 · ' + kbd('⇧⌘P') + ' 或双击顶条返回');
   } else {
     restoreGeometry();     // 强发一份契约，播放视图立刻回到 #screen
     toast('已返回主窗口');

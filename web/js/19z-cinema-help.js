@@ -109,7 +109,7 @@ function ktHelpOpen() { ktHelpToggle(); }
  * 在 macOS 要等 ~1.5s，观感太慢）。键名映射与 KT_SHORTCUTS 一致，集中在这里。 */
 const KT_TITLE_KEYS = {
   pause: '空格', retry: 'R', volico: 'M', fullscreen: 'F',
-  hqBtn: '', pipBtn: '⇧⌘P', epgBtn: 'E', streamInfoBtn: ''
+  hqBtn: '', pipBtn: kbd('⇧⌘P'), epgBtn: 'E', streamInfoBtn: ''
 };
 function ktHelpEnhanceTitles() {
   const patches = {

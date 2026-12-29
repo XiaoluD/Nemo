@@ -42,7 +42,8 @@ function renderSourceList() {
     if (s.enabled === false) {
       meta.textContent = '已停用 · 重新打开后参与聚合';
     } else {
-      const n = s.channelCount ? s.channelCount + ' 个频道' : '待加载';
+      // 2026-12-29 口径：channelCount 是源内 #EXTINF 行数（线路数），不是去重后的频道数
+      const n = s.channelCount ? s.channelCount + ' 条线路' : '待加载';
       meta.textContent = n + (s.url ? ' · 支持一键更新' : ' · 仅本地文件');
     }
     main.append(nm, meta);
@@ -162,12 +163,12 @@ function bindSourceManager(syncers) {
         const { count, urlChanged } = await updateCustomSource(editing, name, url);
         setFormOpen(false);
         toast(urlChanged
-          ? '已更新源「' + name + '」：' + count + ' 个频道'
+          ? '已更新源「' + name + '」：' + count + ' 条线路'
           : '已改名「' + name + '」');
       } else {
         const n = await addCustomSource(name, url);
         setFormOpen(false);
-        toast('已添加源「' + name + '」：' + n + ' 个频道');
+        toast('已添加源「' + name + '」：' + n + ' 条线路');
       }
     } catch (e) {
       // 网页/PWA 最常见的失败是跨域（源站不给 Access-Control-Allow-Origin），

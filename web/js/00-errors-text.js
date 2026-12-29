@@ -578,7 +578,7 @@ window.NEMO_ERR_TEXT = {
     "why": "",
     "next": [
       "重试",
-      "用系统绿灯按钮"
+      "用窗口的全屏 / 最大化按钮"
     ]
   },
   "NEMO-WIN-902": {
@@ -589,7 +589,7 @@ window.NEMO_ERR_TEXT = {
     ]
   },
   "NEMO-WIN-903": {
-    "title": "快捷键（⌘ 表）可能不生效",
+    "title": "快捷键可能不生效",
     "why": "",
     "next": [
       "重启应用",

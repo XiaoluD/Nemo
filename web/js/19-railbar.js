@@ -75,7 +75,7 @@ const RB_ITEMS = [
   },
   { div: true },
   {
-    key: 'epg', title: '节目指南（⇧⌘G）', label: '节目指南', short: '指南',
+    key: 'epg', title: '节目指南（' + kbd('⇧⌘G') + '）', label: '节目指南', short: '指南',
     icon: '#groups .qbtn[data-guide]',
     act: function () { clickEl('#groups .qbtn[data-guide]'); }
   },
