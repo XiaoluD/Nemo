@@ -163,12 +163,12 @@ function bindSourceManager(syncers) {
         const { count, urlChanged } = await updateCustomSource(editing, name, url);
         setFormOpen(false);
         toast(urlChanged
-          ? '已更新源「' + name + '」：' + count + ' 个频道'
+          ? '已更新源「' + name + '」：' + count + ' 条线路'
           : '已改名「' + name + '」');
       } else {
         const n = await addCustomSource(name, url);
         setFormOpen(false);
-        toast('已添加源「' + name + '」：' + n + ' 个频道');
+        toast('已添加源「' + name + '」：' + n + ' 条线路');
       }
     } catch (e) {
       // 网页/PWA 最常见的失败是跨域（源站不给 Access-Control-Allow-Origin），
